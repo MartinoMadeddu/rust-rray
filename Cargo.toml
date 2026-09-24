@@ -21,6 +21,10 @@ stl_io = "0.8"
 
 # PNG export, HDRIs, and texture formats
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "tga", "hdr", "exr"] }
+# OpenEXR textures read directly: half-float storage, channel selection, mip levels
+exr = "1.72"
+# Process memory for the stats bar
+memory-stats = "1"
 
 [profile.release]
 opt-level = 3

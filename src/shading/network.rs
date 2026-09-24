@@ -22,6 +22,8 @@ pub type Nv = [f32; 4];
 pub struct EvalContext {
     /// Primary texture coordinates (USD `primvars:st`, OBJ `vt`)
     pub uv: [f32; 2],
+    /// Width of the ray cone at the hit, in UV units (selects texture mip levels)
+    pub footprint: f32,
 }
 
 /// Which part of a node's output feeds a connection.
@@ -218,7 +220,8 @@ impl ShadingNetwork {
                     None => ctx.uv,
                 };
                 let uv = [uv[0] * tiling[0] + offset[0], uv[1] * tiling[1] + offset[1]];
-                match texture.as_ref().and_then(|t| t.sample(uv, *uaddress, *vaddress)) {
+                let footprint = ctx.footprint * tiling[0].abs().max(tiling[1].abs());
+                match texture.as_ref().and_then(|t| t.sample(uv, footprint, *uaddress, *vaddress)) {
                     Some(s) => std::array::from_fn(|c| s[c] * scale[c] + bias[c]),
                     None => ev(default),
                 }
@@ -290,6 +293,14 @@ impl ShadingNetwork {
             }
             Node::TexCoord => {}
         }
+    }
+
+    /// Every loaded texture this network uses (for memory accounting).
+    pub fn textures(&self) -> impl Iterator<Item = &Arc<Texture>> {
+        self.nodes.iter().filter_map(|n| match n {
+            Node::Image { texture: Some(t), .. } => Some(t),
+            _ => None,
+        })
     }
 
     /// All texture requests in this network (for parallel loading).

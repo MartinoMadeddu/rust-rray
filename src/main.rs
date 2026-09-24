@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -158,6 +158,11 @@ struct App {
 
     status: String,
     render_info: String,
+    /// Bytes of the displayed image + the last final render kept for saving
+    image_bytes: usize,
+    /// Process memory (resident), refreshed a couple of times per second
+    process_mem: Option<usize>,
+    process_mem_at: Option<Instant>,
 }
 
 fn make_pool(n: usize) -> Arc<rayon::ThreadPool> {
@@ -216,6 +221,9 @@ impl App {
             frame_on_build: true,
             status: String::new(),
             render_info: String::new(),
+            image_bytes: 0,
+            process_mem: None,
+            process_mem_at: None,
         };
         // Build shared shading data on the main thread before any render/load job exists
         // (doing it on the render pool can deadlock it; see render::warm_up).
@@ -609,9 +617,11 @@ impl App {
                         out.rays as f64 / secs / 1e6,
                         self.threads,
                     );
+                    let shown = out.pixels.len();
                     if !out.preview {
                         self.last_final = Some(out);
                     }
+                    self.image_bytes = shown + self.last_final.as_ref().map_or(0, |f| f.pixels.len());
                 }
                 WorkerMsg::Loaded { path, result } => {
                     self.loading = self.loading.saturating_sub(1);
@@ -953,24 +963,66 @@ impl App {
 }
 
 impl App {
+    /// Memory breakdown for the stats bar: (label, bytes) plus process total.
+    fn memory_report(&mut self) -> (Option<usize>, Vec<(&'static str, usize)>) {
+        // Process memory is a syscall: refresh it at most twice a second
+        let stale = self.process_mem_at.map_or(true, |t| t.elapsed() > Duration::from_millis(500));
+        if stale {
+            self.process_mem = memory_stats::memory_stats().map(|m| m.physical_mem);
+            self.process_mem_at = Some(Instant::now());
+        }
+        let source_geo: usize =
+            self.objects.iter().map(|o| o.geoms.capacity() * std::mem::size_of::<scene::Geom>()).sum();
+        let (shapes, bvh_nodes) = self.scene.memory();
+        // Textures are shared between materials: count each once
+        let mut seen: HashSet<*const texturing::Texture> = HashSet::new();
+        let mut textures = 0usize;
+        for net in self.objects.iter().filter_map(|o| o.network.as_ref()) {
+            for t in net.textures() {
+                if seen.insert(Arc::as_ptr(t)) {
+                    textures += t.bytes();
+                }
+            }
+        }
+        let env = self.env.as_ref().map_or(0, |e| e.bytes());
+        (
+            self.process_mem,
+            vec![
+                ("geometry", source_geo + shapes),
+                ("BVH", bvh_nodes),
+                ("textures", textures),
+                ("env map", env),
+                ("image", self.image_bytes),
+            ],
+        )
+    }
+
     /// Status bar under the render view (5 rows, white on black):
-    /// scene · BVH · last frame · progress · messages/controls.
+    /// scene/BVH · memory · last frame · progress/status · controls.
     fn stats_ui(&mut self, ui: &mut egui::Ui) {
         const SIZE: f32 = 13.5;
         let label = |t: &str| egui::RichText::new(t).size(SIZE).color(egui::Color32::from_gray(150));
         let value = |t: String| egui::RichText::new(t).size(SIZE).monospace().color(egui::Color32::WHITE);
+        let (process, parts) = self.memory_report();
         let s = &self.scene;
         ui.spacing_mut().item_spacing = egui::vec2(10.0, 4.0);
 
-        // 1: scene
+        // 1: scene + acceleration structure
         ui.horizontal(|ui| {
             ui.label(label("Primitives"));
             ui.label(value(format!("{} tris · {} spheres · {} objects", fmt_count(s.triangles), fmt_count(s.spheres), self.objects.len())));
-        });
-        // 2: acceleration structure
-        ui.horizontal(|ui| {
             ui.label(label("BVH"));
-            ui.label(value(format!("{} nodes · {:.1} ms build (parallel)", fmt_count(s.node_count), s.build_time.as_secs_f64() * 1000.0)));
+            ui.label(value(format!("{} nodes · {:.1} ms build", fmt_count(s.node_count), s.build_time.as_secs_f64() * 1000.0)));
+        });
+        // 2: memory
+        ui.horizontal(|ui| {
+            ui.label(label("Memory"));
+            let total = process.map_or("n/a".to_string(), fmt_bytes);
+            let breakdown: Vec<String> = parts.iter().map(|(n, b)| format!("{n} {}", fmt_bytes(*b))).collect();
+            ui.label(value(format!("{total} process")))
+                .on_hover_text("Resident memory of the whole application, as reported by the OS");
+            ui.label(value(format!("· {}", breakdown.join(" · "))))
+                .on_hover_text("Estimated sizes of the main renderer data structures");
         });
         // 3: last frame
         ui.horizontal(|ui| {
@@ -1286,6 +1338,20 @@ impl App {
     }
 }
 
+/// Human-readable byte count.
+fn fmt_bytes(b: usize) -> String {
+    let b = b as f64;
+    if b >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.2} GB", b / (1024.0 * 1024.0 * 1024.0))
+    } else if b >= 1024.0 * 1024.0 {
+        format!("{:.0} MB", b / (1024.0 * 1024.0))
+    } else if b >= 1024.0 {
+        format!("{:.0} KB", b / 1024.0)
+    } else {
+        format!("{b:.0} B")
+    }
+}
+
 /// One row of the stage hierarchy (recursive). Children are only laid out when expanded,
 /// so even very large stages stay responsive.
 fn tree_node_ui(
@@ -1495,7 +1561,7 @@ impl eframe::App for App {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     painter.image(tex.id(), img_rect, uv, egui::Color32::WHITE);
                     if self.res_mode == ResMode::Fixed {
-                        painter.rect_stroke(img_rect, 0.0, egui::Stroke::new(1.0, egui::Color32::from_gray(70)), egui::StrokeKind::Outside);
+                        painter.rect_stroke(img_rect, 0.0, egui::Stroke::new(1.0_f32, egui::Color32::from_gray(70)), egui::StrokeKind::Outside);
                     }
                     // Mode badge
                     let label = match self.view_mode {

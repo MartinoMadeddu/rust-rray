@@ -213,7 +213,9 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     let (w, h) = (job.width, job.height);
     let s = &job.settings;
     let lights: &[Light] = if s.usd_lights { &job.lights } else { &[] };
-    let tracer = Tracer::new(&job.scene, &job.materials, &job.networks, s, job.env.as_deref(), lights, job.fast);
+    // Ray-cone spread per pixel (radians), for texture mip selection
+    let pixel_spread = 2.0 * (job.camera.fov_deg.to_radians() * 0.5).tan() / h as f32;
+    let tracer = Tracer::new(&job.scene, &job.materials, &job.networks, s, job.env.as_deref(), lights, job.fast, pixel_spread);
 
     let eye = job.camera.eye();
     let (fwd, right, up) = job.camera.basis();
@@ -311,6 +313,8 @@ struct Hit {
     front: bool,
     /// Interpolated texture coordinates
     uv: [f32; 2],
+    /// UV units per world unit at the hit (for texture footprints)
+    uv_density: f32,
     surf: Surf,
 }
 
@@ -359,6 +363,8 @@ struct Tracer<'a> {
     lights: &'a [Light],
     /// Fast viewport integrator instead of the path tracer
     fast: bool,
+    /// Angular width of one pixel's ray cone (radians)
+    pixel_spread: f32,
     /// (sin, cos) of environment rotation around +Y
     env_rot: (f32, f32),
     light_dir: V3,
@@ -376,6 +382,7 @@ impl<'a> Tracer<'a> {
         env: Option<&'a Environment>,
         lights: &'a [Light],
         fast: bool,
+        pixel_spread: f32,
     ) -> Self {
         let (az, el) = (s.light_azimuth.to_radians(), s.light_elevation.to_radians());
         let light_dir = V3::new(el.cos() * az.sin(), el.sin(), el.cos() * az.cos()).normalize();
@@ -397,6 +404,7 @@ impl<'a> Tracer<'a> {
             env_scale,
             lights,
             fast,
+            pixel_spread,
             env_rot: if env_is_hdri { s.env_rotation.to_radians().sin_cos() } else { (0.0, 1.0) },
             light_dir,
             eps: radius * 1e-4,
@@ -471,13 +479,15 @@ impl<'a> Tracer<'a> {
 
         let mut hit = best.map(|(shape, u, v)| {
             let p = ray.origin + ray.direction * best_t;
+            let (st, density) = shape.texcoord(&p, u, v);
             Hit {
                 t: best_t,
                 p,
                 n: shape.normal(&p, u, v),
                 ng: shape.geometric_normal(&p),
                 front: true,
-                uv: shape.texcoord(&p, u, v),
+                uv: st,
+                uv_density: density,
                 surf: Surf::Mat(shape.material),
             }
         });
@@ -493,6 +503,7 @@ impl<'a> Tracer<'a> {
                     ng: V3::y(),
                     front: true,
                     uv: [0.0, 0.0],
+                    uv_density: 0.0,
                     surf: Surf::Ground,
                 });
             }
@@ -530,14 +541,16 @@ impl<'a> Tracer<'a> {
         self.occluded_dist(origin, dir, f32::INFINITY, stats)
     }
 
-    fn material(&self, h: &Hit) -> Material {
+    /// Material at a hit. `cone_width` = world-space width of the ray cone at the
+    /// hit; with the UV density it gives the texture footprint for mip selection.
+    fn material(&self, h: &Hit, cone_width: f32) -> Material {
         match h.surf {
             Surf::Mat(i) => {
                 let mut m = self.materials.get(i as usize).copied().unwrap_or_default();
                 // Texture/node network overrides its bound parameters at this hit
                 if self.s.textures {
                     if let Some(Some(net)) = self.networks.get(i as usize) {
-                        net.apply(&mut m, &EvalContext { uv: h.uv });
+                        net.apply(&mut m, &EvalContext { uv: h.uv, footprint: cone_width * h.uv_density });
                     }
                 }
                 m
@@ -586,12 +599,14 @@ impl<'a> Tracer<'a> {
         let mut ray = Ray::new(primary.origin, primary.direction);
         let mut throughput = V3::repeat(1.0);
         let mut color = V3::zeros();
+        let mut travelled = 0.0f32;
         for pass in 0..6 {
             let Some(h) = self.closest_hit(&ray, stats) else {
                 let bg = if pass == 0 { self.camera_background(&ray.direction) } else { self.env_light(&ray.direction) };
                 return color + throughput.component_mul(&bg);
             };
-            let mat = self.material(&h);
+            travelled += h.t;
+            let mat = self.material(&h, travelled * self.pixel_spread);
             if mat.geometry_opacity < 0.5 {
                 ray = Ray::new(self.offset(&h, &ray.direction), ray.direction);
                 continue;
@@ -668,6 +683,9 @@ impl<'a> Tracer<'a> {
         let mut medium: Option<V3> = None;
         let mut channel: Option<usize> = None;
         let mut cutouts = 0;
+        // Ray cone: width at the current origin and angular spread (grows after bounces)
+        let mut cone_width = 0.0f32;
+        let mut cone_spread = self.pixel_spread;
 
         loop {
             let Some(h) = self.closest_hit(&ray, stats) else {
@@ -687,7 +705,8 @@ impl<'a> Tracer<'a> {
                 throughput = throughput.component_mul(&mu.map(|m| (-m * h.t).exp()));
             }
 
-            let mat = self.material(&h);
+            cone_width += cone_spread * h.t;
+            let mat = self.material(&h, cone_width);
 
             // geometry_opacity: stochastic cutout
             if mat.geometry_opacity < 1.0 && rng.f32() >= mat.geometry_opacity {
@@ -717,6 +736,8 @@ impl<'a> Tracer<'a> {
             let Some(sample) = bsdf.sample([rng.f32(), rng.f32(), rng.f32(), rng.f32()]) else { break };
             throughput = throughput.component_mul(&sample.weight);
             last_pdf = sample.pdf;
+            // Secondary rays see textures through wider cones (cheap ray-cone heuristic)
+            cone_spread += if sample.pdf < 50.0 { 0.2 } else { self.pixel_spread };
             if sample.transmitted && !bsdf.thin_walled() {
                 medium = if h.front { bsdf.interior_absorption } else { None };
             }

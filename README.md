@@ -104,8 +104,9 @@ against all of them. The Mrays/s readout shows the scaling.
 
 - **Left:** the scene, meaning Open/Demo/Clear, import options, the USD stage hierarchy and the
   OBJ/STL object list.
-- **Middle:** the render view, with a status bar under it. The bar shows primitive counts, the
-  BVH, last-frame timing and throughput, render progress and messages.
+- **Middle:** the render view, with a status bar under it. The bar shows primitive counts and the
+  BVH, memory (process total plus geometry, BVH, textures, environment map and image), last-frame
+  timing and throughput, render progress and messages.
 - **Right:** Viewport/Render, output size, render settings, lighting, camera and output.
 
 ## Materials: OpenPBR Surface
@@ -148,6 +149,8 @@ stage.
 
 - **Texturing (`src/texturing/`):**
   - Formats: PNG, JPEG, TIFF, TGA, EXR and HDR.
+  - OpenEXR is read with the `exr` crate directly, not through `image`. Half-float files stay
+    half in memory, only R/G/B/A (or Y) are kept, and every mip level in the file is loaded.
   - 8- and 16-bit images keep their native precision; float images stay float.
   - sRGB is decoded on fetch.
   - Sampling is bilinear, with MaterialX address modes (periodic, clamp, mirror, constant) and
@@ -167,11 +170,14 @@ stage.
   - Unknown node types and missing textures are listed under *Import notes*.
 - **UVs elsewhere:** OBJ files use their `vt` coordinates, and spheres get a lat-long mapping.
   **Texture…** on an OBJ or demo object binds an image to its base color.
+- **Mip filtering:** each hit's texture footprint comes from a ray cone (pixel spread × distance,
+  widened after diffuse bounces) and the triangle's UV density. Mip-mapped EXRs are sampled
+  trilinearly; other images use their single level.
 - **Textures toggle:** the **Textures** checkbox in Render settings turns networks off to compare
   against constant values.
 
-Not yet supported: normal and bump maps, mipmapping (distant textures can shimmer in the
-viewport), multiple UV sets, and texture-driven displacement.
+Not yet supported: normal and bump maps, generating mips for images that don't contain them,
+multiple UV sets, and texture-driven displacement.
 
 ## Viewport vs Render
 

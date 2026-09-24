@@ -289,6 +289,14 @@ impl Environment {
         })
     }
 
+    /// Approximate memory held (pixels, sampling tables, irradiance, thumbnail).
+    pub fn bytes(&self) -> usize {
+        self.pixels.capacity() * 12
+            + (self.dist.func.capacity() + self.dist.cond_cdf.capacity() + self.dist.marg_cdf.capacity()) * 4
+            + self.irradiance.capacity() * 12
+            + self.thumb.2.capacity()
+    }
+
     /// Radiance arriving from env-space direction `d`.
     #[inline]
     pub fn radiance(&self, d: &V3) -> V3 {

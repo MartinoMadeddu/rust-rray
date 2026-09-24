@@ -27,10 +27,13 @@ impl AddressMode {
     }
 }
 
+/// One image's mip chain (level 0 = full resolution).
+type Chain = Vec<Image>;
+
 enum Kind {
-    Single(Image),
+    Single(Chain),
     /// UDIM number (1001…) → tile
-    Udim(HashMap<u32, Image>),
+    Udim(HashMap<u32, Chain>),
 }
 
 pub struct Texture {
@@ -48,8 +51,8 @@ const UDIM_TOKENS: [&str; 3] = ["<UDIM>", "<udim>", "%(UDIM)d"];
 /// Extensions tried when a `.tx` (OIIO tiled TIFF) can't be decoded directly
 const TX_FALLBACKS: [&str; 8] = ["exr", "tif", "tiff", "png", "jpg", "jpeg", "tga", "hdr"];
 
-fn load_image(path: &Path, srgb: bool) -> Result<Image, String> {
-    match Image::load(path, srgb) {
+fn load_image(path: &Path, srgb: bool) -> Result<Chain, String> {
+    match Image::load_levels(path, srgb) {
         Ok(img) => Ok(img),
         Err(e) => {
             let is_tx = path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("tx"));
@@ -57,7 +60,7 @@ fn load_image(path: &Path, srgb: bool) -> Result<Image, String> {
                 for ext in TX_FALLBACKS {
                     let alt = path.with_extension(ext);
                     if alt.exists() {
-                        return Image::load(&alt, srgb);
+                        return Image::load_levels(&alt, srgb);
                     }
                 }
             }
@@ -97,39 +100,61 @@ impl Texture {
     }
 
     pub fn bytes(&self) -> usize {
+        let chain = |c: &Chain| c.iter().map(Image::bytes).sum::<usize>();
         match &self.kind {
-            Kind::Single(i) => i.bytes(),
-            Kind::Udim(t) => t.values().map(Image::bytes).sum(),
+            Kind::Single(c) => chain(c),
+            Kind::Udim(t) => t.values().map(chain).sum(),
         }
     }
 
     pub fn describe(&self) -> String {
+        let mips = |c: &Chain| if c.len() > 1 { format!(", {} mips", c.len()) } else { String::new() };
         match &self.kind {
-            Kind::Single(i) => format!("{} ({}×{})", self.name, i.width, i.height),
+            Kind::Single(c) => format!("{} ({}×{}{})", self.name, c[0].width, c[0].height, mips(c)),
             Kind::Udim(t) => format!("{} ({} UDIM tiles)", self.name, t.len()),
         }
     }
 
-    /// Bilinearly filtered, linear RGBA at `uv` (v up, like USD/MaterialX).
+    /// Filtered, linear RGBA at `uv` (v up, like USD/MaterialX). `footprint` is
+    /// the width of the lookup in UV units (from the ray cone); it selects and
+    /// blends mip levels when the texture has them (trilinear). 0 = sharpest.
     /// `None` means "outside the texture": the caller uses its default value.
-    pub fn sample(&self, uv: [f32; 2], ua: AddressMode, va: AddressMode) -> Option<[f32; 4]> {
+    pub fn sample(&self, uv: [f32; 2], footprint: f32, ua: AddressMode, va: AddressMode) -> Option<[f32; 4]> {
         let [u, v] = uv;
         if !u.is_finite() || !v.is_finite() {
             return None;
         }
         match &self.kind {
-            Kind::Single(img) => sample_image(img, u, v, ua, va),
+            Kind::Single(chain) => sample_chain(chain, u, v, footprint, ua, va),
             Kind::Udim(tiles) => {
                 let (tu, tv) = (u.floor(), v.floor());
                 if !(0.0..10.0).contains(&tu) || tv < 0.0 {
                     return None;
                 }
                 let tile = 1001 + tu as u32 + 10 * tv as u32;
-                let img = tiles.get(&tile)?;
-                sample_image(img, u - tu, v - tv, AddressMode::Clamp, AddressMode::Clamp)
+                let chain = tiles.get(&tile)?;
+                sample_chain(chain, u - tu, v - tv, footprint, AddressMode::Clamp, AddressMode::Clamp)
             }
         }
     }
+}
+
+/// Trilinear lookup across the mip chain.
+fn sample_chain(chain: &[Image], u: f32, v: f32, footprint: f32, ua: AddressMode, va: AddressMode) -> Option<[f32; 4]> {
+    let base = chain.first()?;
+    if chain.len() == 1 || !(footprint > 0.0) {
+        return sample_image(base, u, v, ua, va);
+    }
+    let res = base.width.max(base.height) as f32;
+    let lod = (footprint * res).max(1e-8).log2().clamp(0.0, (chain.len() - 1) as f32);
+    let l0 = lod.floor() as usize;
+    let t = lod - l0 as f32;
+    let a = sample_image(&chain[l0], u, v, ua, va)?;
+    if t < 1e-3 || l0 + 1 >= chain.len() {
+        return Some(a);
+    }
+    let b = sample_image(&chain[l0 + 1], u, v, ua, va)?;
+    Some(std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t))
 }
 
 fn address(i: i64, n: usize, mode: AddressMode) -> usize {

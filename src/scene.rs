@@ -144,19 +144,25 @@ impl Shape {
         }
     }
 
-    /// Texture coordinates at a hit with barycentrics (u, v).
+    /// Texture coordinates at a hit with barycentrics (u, v), plus the UV density
+    /// (UV units per world unit) used to turn a ray-cone width into a UV footprint.
     #[inline]
-    pub fn texcoord(&self, p: &P3, u: f32, v: f32) -> [f32; 2] {
+    pub fn texcoord(&self, p: &P3, u: f32, v: f32) -> ([f32; 2], f32) {
         match &self.geom {
-            Geom::Triangle { uv: Some([t0, t1, t2]), .. } => {
+            Geom::Triangle { uv: Some([t0, t1, t2]), e1, e2, .. } => {
                 let w = 1.0 - u - v;
-                [w * t0[0] + u * t1[0] + v * t2[0], w * t0[1] + u * t1[1] + v * t2[1]]
+                let st = [w * t0[0] + u * t1[0] + v * t2[0], w * t0[1] + u * t1[1] + v * t2[1]];
+                let uv_area = ((t1[0] - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (t1[1] - t0[1])).abs();
+                let world_area = e1.cross(e2).norm();
+                let density = if world_area > 0.0 { (uv_area / world_area).sqrt() } else { 0.0 };
+                (st, density)
             }
-            Geom::Triangle { .. } => [0.0, 0.0],
+            Geom::Triangle { .. } => ([0.0, 0.0], 0.0),
             // Spherical (lat-long) mapping, v up
             Geom::Sphere { center, radius } => {
                 let n = (p - center) / *radius;
-                [0.5 + n.z.atan2(n.x) / std::f32::consts::TAU, 0.5 + n.y.clamp(-1.0, 1.0).asin() / std::f32::consts::PI]
+                let st = [0.5 + n.z.atan2(n.x) / std::f32::consts::TAU, 0.5 + n.y.clamp(-1.0, 1.0).asin() / std::f32::consts::PI];
+                (st, 1.0 / (4.44 * radius.max(1e-6)))
             }
         }
     }
@@ -260,6 +266,13 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// Approximate memory held by the render-side scene: (primitives, BVH nodes).
+    pub fn memory(&self) -> (usize, usize) {
+        let shapes = self.shapes.capacity() * std::mem::size_of::<Shape>();
+        let nodes = self.bvh.as_ref().map_or(0, |b| b.nodes.capacity() * std::mem::size_of::<bvh::bvh::BvhNode<f32, 3>>());
+        (shapes, nodes)
+    }
+
     pub fn empty() -> Self {
         Self {
             shapes: Vec::new(),
