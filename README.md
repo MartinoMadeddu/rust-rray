@@ -1,0 +1,233 @@
+# bvh-raytracer
+
+A small interactive raytracer built on the [`bvh`](https://crates.io/crates/bvh) crate (0.12),
+parallelized with rayon, with an egui window for loading and viewing geometry.
+
+## Run
+
+```sh
+cargo run --release
+```
+
+Linux needs the usual windowing and file-dialog dependencies. On Debian/Ubuntu:
+`sudo apt install libgtk-3-dev libxkbcommon-dev libwayland-dev`.
+
+## Use
+
+Click **Open mesh…** or drag `.obj` / `.stl` files onto the window. Each file becomes an
+object with its own color, reflectivity, and roughness, which you can change without
+rebuilding the BVH. Many STL files are Z-up; tick "Import as Z-up" before loading them.
+
+Camera controls: left-drag orbits, right- or middle-drag pans, the wheel zooms, and a
+double-click frames the whole scene.
+
+Render modes:
+
+- **Shaded**: diffuse and Blinn lighting, hard shadows, and glossy reflections.
+- **Normals**: surface normals as colors.
+- **BVH heatmap**: how many primitives the BVH handed back for testing on each pixel.
+
+## OpenUSD
+
+Open or drop `.usd`, `.usda`, `.usdc` or `.usdz` files. The stage is opened with the pure-Rust
+[`openusd`](https://crates.io/crates/openusd) crate, which handles composition (sublayers,
+references, payloads, variants, inherits, instancing). The importer then flattens everything the
+raytracer can draw.
+
+Supported:
+
+- **Geometry:** `Mesh` (n-gons, holes, left-handed winding, normals with any interpolation, indexed
+  primvars; smooth normals are computed when a subdivision mesh has none), `Sphere` (kept as an
+  analytic sphere), `Cube`, `Cylinder`, `Cone`, `Capsule`, `Plane`, and `Points` (drawn as spheres).
+- **Transforms:** the full `xformOpOrder`, including `!invert!` and `!resetXformStack!`, plus the stage
+  `upAxis` (Z-up stages are rotated to Y-up).
+- **Instancing:** native instanceable prototypes and `PointInstancer`. Prototypes are extracted once
+  and then transformed per instance.
+- **Filtering:** `active`, `visibility`, and `purpose` (guide and proxy prims are skipped).
+- **Materials:** `material:binding` (inherited, and per-face via `GeomSubset`); UsdPreviewSurface
+  and OmniPBR-style inputs (diffuse, metallic, roughness, emissive); connections through material
+  interface inputs; and `displayColor` when nothing is bound. Imported objects are grouped per
+  material, so the side panel stays usable.
+- **Lights:** Distant, with soft shadows from its angle; Sphere, with soft shadows from its radius;
+  and Rect, Disk and Cylinder, approximated as sphere emitters. A **USD light scale** slider
+  compensates for DCC unit differences.
+- **DomeLight:** becomes the environment map (its texture, or its constant color if it has none).
+- **Cameras:** listed in the panel; click **View** to look through one.
+- **Stage hierarchy:** instead of a flat object list, the side panel shows the composed prim tree,
+  like usdview. It includes Xforms, meshes, lights, cameras, material networks, and instance
+  proxies under each instance. Invisible, guide, inactive and shading prims are dimmed.
+  - The checkbox hides or shows a prim and its whole subtree.
+  - Clicking a prim selects it and shows its path, type, primitive count and materials; material
+    edits apply everywhere that material is used.
+  - **Frame** zooms to the selected prim, **Isolate** hides everything else, **Show all** resets
+    visibility, and camera prims get **View through**.
+  - Toggles and the selection survive **Reload at frame**.
+- **Time samples:** evaluated at the stage start frame. Pick another frame and hit
+  **Reload at frame**.
+
+Not yet supported (listed under *Import notes* when encountered): texture sampling (texture
+fallbacks are used instead), UsdSkel skinning, curves, volumes, `invisibleIds`, collection-based
+material bindings, and textures packed inside `.usdz` archives.
+
+## HDRI / image-based lighting
+
+Click **Load HDRI…** in the Lighting section, or drop a `.exr`, `.hdr`, or `.hdri` file on
+the window. The map must be equirectangular (lat-long). The format is detected from the
+file's contents, so a `.hdri` file works whether it's actually EXR or Radiance.
+
+- **Sampled IBL** (the default for final renders) fires shadow rays toward the map, so you
+  get occlusion and contact shadows. It picks directions two ways (by the map's brightness
+  and by the usual cosine spread) and blends them (MIS). That keeps a small, bright sun in
+  the map from turning into speckle noise.
+- **Irradiance lookup** uses a precomputed 64×32 map. It's noise-free but has no occlusion,
+  and it's what the interactive previews always use.
+- Reflections and the background sample the map directly. "Show as background" only hides
+  the map from camera rays, so reflections still show it.
+- Loading an HDRI turns the procedural sun off, since most maps already contain one. You can
+  turn it back on.
+- Exposure, the ACES filmic tonemap, and the firefly clamp are in the same section.
+
+## Where the parallelism is
+
+| Stage              | How                                                                  |
+|--------------------|----------------------------------------------------------------------|
+| BVH build          | `Bvh::build_par` (bvh's own `rayon` feature, SAH build via `rayon::join`) |
+| Shape creation     | `par_iter().flat_map_iter()` over objects                            |
+| Rendering          | `par_chunks_mut` per scanline; rayon work-stealing balances rows     |
+| Loading            | each file is parsed as a task on the pool                            |
+
+The crate itself doesn't parallelize ray traversal. Each query is single-threaded, so the
+speedup comes from tracing many rays at once. Use the **Threads** slider to compare 1 thread
+against all of them. The Mrays/s readout shows the scaling.
+
+## Layout
+
+- **Left:** the scene, meaning Open/Demo/Clear, import options, the USD stage hierarchy and the
+  OBJ/STL object list.
+- **Middle:** the render view, with a status bar under it. The bar shows primitive counts, the
+  BVH, last-frame timing and throughput, render progress and messages.
+- **Right:** Viewport/Render, output size, render settings, lighting, camera and output.
+
+## Materials: OpenPBR Surface
+
+Every surface uses the [OpenPBR Surface](https://academysoftwarefoundation.github.io/OpenPBR/)
+uber-material with the full 1.1 parameter set. The layer/mix structure (fuzz over coat over a
+base mixing metal, glass and glossy-diffuse) is reduced to a fixed lobe stack using the spec's
+albedo-scaling formulas, like Adobe's reference implementation:
+
+- **Metal:** F82-tint Fresnel with Turquin multiple-scattering compensation.
+- **Gloss / glass:** rough GGX dielectric (reflection plus refraction), anisotropy, the
+  `specular_weight` IOR modulation and coat-aware IOR with the TIR fix.
+- **Diffuse:** EON (energy-preserving Oren-Nayar).
+- **Coat:** view-dependent absorption, albedo scaling, darkening and base roughening.
+- **Fuzz:** a sheen lobe.
+- **Thin film:** RGB interference.
+- **Glass:** Beer-law absorption (`transmission_depth`) and dispersion (Abbe number; each path is
+  locked to one RGB channel).
+- **Geometry:** thin-walled mode and opacity cutout.
+- **Energy compensation:** directional-albedo tables are integrated numerically at startup.
+
+The material editor groups parameters like the spec and has presets (metals, glass, diamond, car
+paint, velvet, soap bubble, …). USD import maps UsdPreviewSurface, OmniPBR, Autodesk Standard
+Surface and MaterialX `open_pbr_surface` shaders onto OpenPBR.
+
+Known approximations:
+
+- Subsurface is rendered as diffuse; there is no volumetric random walk yet.
+- `transmission_scatter` is ignored, so glass interiors only absorb.
+- Fuzz uses the Charlie sheen lobe, not the Zeltner LTC fit.
+- Thin film uses an RGB Airy model, not the spectral Belcour-Barla model.
+- Without mesh tangents, the anisotropy direction is arbitrary.
+- Shadow rays treat glass and cutouts as opaque.
+
+## Textures and shader networks
+
+Texturing follows MoonRay's split. A texturing library holds the images. Shader nodes ("Maps")
+are bound to material attributes. The USD translation layer builds these networks from the
+stage.
+
+- **Texturing (`src/texturing/`):**
+  - Formats: PNG, JPEG, TIFF, TGA, EXR and HDR.
+  - 8- and 16-bit images keep their native precision; float images stay float.
+  - sRGB is decoded on fetch.
+  - Sampling is bilinear, with MaterialX address modes (periodic, clamp, mirror, constant) and
+    UDIM tiles (`<UDIM>`).
+  - For a `.tx` file that can't be read, the same-named `.exr`/`.tif`/`.png`/… next to it is used.
+  - Every texture is loaded once, in parallel, at import.
+- **Shader networks (`src/shading/network.rs`):** nodes named after MaterialX. They are
+  `image`, `tiledimage`, `texcoord`, `constant`, `multiply`, `add`, `subtract`, `mix`, `extract`,
+  `dot`/`convert` and `place2d`, plus UsdPreviewSurface's `UsdUVTexture`,
+  `UsdPrimvarReader_float2` and `UsdTransform2d`. Network outputs are bound to OpenPBR
+  parameters and evaluated at every hit before the BSDF is built.
+- **USD translation:** connected inputs of MaterialX OpenPBR, Standard Surface and
+  UsdPreviewSurface shaders are followed through NodeGraphs and interface inputs.
+  - Color space comes from the `colorSpace` metadata or `sourceColorSpace`; otherwise color
+    outputs are sRGB and float/vector outputs are raw data.
+  - UVs come from `primvars:st` (or a common alias) with any interpolation and indices.
+  - Unknown node types and missing textures are listed under *Import notes*.
+- **UVs elsewhere:** OBJ files use their `vt` coordinates, and spheres get a lat-long mapping.
+  **Texture…** on an OBJ or demo object binds an image to its base color.
+- **Textures toggle:** the **Textures** checkbox in Render settings turns networks off to compare
+  against constant values.
+
+Not yet supported: normal and bump maps, mipmapping (distant textures can shimmer in the
+viewport), multiple UV sets, and texture-driven displacement.
+
+## Viewport vs Render
+
+The **Viewport** / **Render** buttons at the top of the left panel switch between two integrators.
+
+- **Viewport** is fast and interactive. It traces one camera ray per pixel and lights the hit
+  from each light's centre, with an optional shadow ray per light. The environment comes from
+  the prefiltered irradiance map plus one blurred mirror lookup. There are no secondary bounces,
+  MIS, area-light or environment sampling. Glass shows what's behind it without refraction. It
+  uses the same OpenPBR material, collapsed to diffuse, specular and transmission terms, so
+  colors match the final render. **AA samples** adds antialiasing once the view settles.
+- **Render** runs the full path tracer with the render settings below. While the camera moves
+  you see the fast preview; when it stops, the full render restarts. Click **Render** again to
+  restart it by hand.
+
+## Output size
+
+Below the Viewport/Render switch you choose how big the image is.
+
+- **Resolution** (the default, 1280×720) renders viewport and final images at exactly that size.
+  Type a size, pick a preset (720p, 1080p, 1440p, 4K, DCI 2K, scope, square, portrait, 4:5) or
+  swap width and height with ⇄.
+  - The image is fitted into the view with neutral bars around it, and never enlarged past 1:1.
+  - Resizing the window doesn't re-render.
+  - Interaction previews drop to a lower resolution at the same aspect ratio.
+  - Save PNG writes the exact size.
+- **Free mode** follows the panel size (times **Resolution scale**), the original behaviour.
+
+## Integrator
+
+The renderer is a unidirectional path tracer:
+
+- Next-event estimation for the sun and USD lights.
+- Importance-sampled environment lighting (the HDRI, or the procedural sky), combined with BSDF
+  sampling by MIS.
+- Russian roulette after 3 bounces.
+- **Max bounces** limits path length. Previews use 1 bounce at 1 sample per pixel.
+
+## Source structure
+
+The structure loosely follows MoonRay (`lib/rendering/{shading,pbr,rt,...}`):
+
+| File | Role | MoonRay analogue |
+|---|---|---|
+| `src/shading/material.rs` | `Material`: the OpenPBR parameter set and presets | material attributes (`.json`) |
+| `src/shading/openpbr.rs` | `OpenPbrBsdf`: layer/mix structure turned into a lobe stack; `eval` / `sample` / `pdf` | material `shade()` + `BsdfBuilder` |
+| `src/shading/microfacet.rs`, `fresnel.rs`, `diffuse.rs`, `fuzz.rs` | lobe building blocks (GGX, Fresnel/F82/thin film, EON, sheen) | `shading/bsdf/*` lobes |
+| `src/shading/tables.rs` | directional-albedo lookup tables | energy-compensation tables |
+| `src/shading/frame.rs` | shading frame | `ReferenceFrame` |
+| `src/shading/state.rs` | shading-point geometry | `shading::State` |
+| `src/shading/maps.rs` | procedural patterns (ground checkerboard) | Maps |
+| `src/render.rs` | camera, integrator, lights, rayon image loop | `pbr` / `rndr` |
+| `src/scene.rs` | primitives, BVH build, OBJ/STL loaders | `geom` / `rt` |
+| `src/envmap.rs` | HDR environment, importance sampling, irradiance | EnvLight |
+| `src/usd.rs` | OpenUSD import (hierarchy, geometry, materials, lights, cameras) | hdMoonray / UsdGeometry |
+| `src/main.rs` | egui application and panels | moonray_gui |
+
+The integrator never reads material parameters. It prepares an `OpenPbrBsdf` at each hit and
+only calls `eval`, `sample` and `pdf`, so shading changes stay inside `src/shading/`.

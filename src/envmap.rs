@@ -1,0 +1,327 @@
+//! HDR equirectangular environment maps for image-based lighting.
+//!
+//! Provides:
+//!  - bilinear radiance lookup (background + reflections)
+//!  - a small precomputed irradiance map (noise-free diffuse IBL, used for previews)
+//!  - a 2D luminance distribution for importance sampling (sampled IBL with shadows)
+
+use std::f32::consts::PI;
+use std::path::Path;
+
+use rayon::prelude::*;
+
+use crate::scene::V3;
+
+pub fn is_env_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+        Some("exr" | "hdr" | "hdri")
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Direction <-> equirect UV
+// ---------------------------------------------------------------------------
+
+/// +Y is up. u wraps around the horizon, v goes 0 (top) .. 1 (bottom).
+#[inline]
+pub fn dir_to_uv(d: &V3) -> (f32, f32) {
+    let u = 0.5 + d.x.atan2(-d.z) / (2.0 * PI);
+    let v = d.y.clamp(-1.0, 1.0).acos() / PI;
+    (u, v)
+}
+
+#[inline]
+pub fn uv_to_dir(u: f32, v: f32) -> V3 {
+    let (st, ct) = (v * PI).sin_cos();
+    let (sp, cp) = ((u - 0.5) * 2.0 * PI).sin_cos();
+    V3::new(st * sp, ct, -st * cp)
+}
+
+#[inline]
+fn luminance(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+// ---------------------------------------------------------------------------
+// Piecewise-constant 2D distribution (PBRT-style marginal/conditional CDFs)
+// ---------------------------------------------------------------------------
+
+struct Distribution2D {
+    w: usize,
+    h: usize,
+    func: Vec<f32>,
+    /// h rows of (w + 1) normalized CDF entries
+    cond_cdf: Vec<f32>,
+    /// h + 1 normalized entries
+    marg_cdf: Vec<f32>,
+    total: f32,
+}
+
+/// Index i such that cdf[i] <= u < cdf[i+1] (cdf has n+1 entries).
+#[inline]
+fn find_interval(cdf: &[f32], u: f32) -> usize {
+    let n = cdf.len() - 1;
+    cdf.partition_point(|&c| c <= u).saturating_sub(1).min(n - 1)
+}
+
+impl Distribution2D {
+    fn new(func: Vec<f32>, w: usize, h: usize) -> Self {
+        let mut cond_cdf = vec![0.0f32; h * (w + 1)];
+        let mut row_sums = vec![0.0f64; h];
+        cond_cdf
+            .par_chunks_mut(w + 1)
+            .zip(row_sums.par_iter_mut())
+            .enumerate()
+            .for_each(|(j, (cdf, row_sum))| {
+                let row = &func[j * w..(j + 1) * w];
+                let mut acc = 0.0f64;
+                cdf[0] = 0.0;
+                for (i, &f) in row.iter().enumerate() {
+                    acc += f as f64;
+                    cdf[i + 1] = acc as f32;
+                }
+                *row_sum = acc;
+                if acc > 0.0 {
+                    cdf.iter_mut().for_each(|c| *c = (*c as f64 / acc) as f32);
+                } else {
+                    cdf.iter_mut().enumerate().for_each(|(i, c)| *c = i as f32 / w as f32);
+                }
+            });
+
+        let total: f64 = row_sums.iter().sum();
+        let mut marg_cdf = vec![0.0f32; h + 1];
+        let mut acc = 0.0f64;
+        for (j, &s) in row_sums.iter().enumerate() {
+            acc += s;
+            marg_cdf[j + 1] = if total > 0.0 { (acc / total) as f32 } else { (j + 1) as f32 / h as f32 };
+        }
+        Self { w, h, func, cond_cdf, marg_cdf, total: total.max(1e-20) as f32 }
+    }
+
+    /// Returns (u, v, pdf over the unit square).
+    fn sample(&self, u1: f32, u2: f32) -> (f32, f32, f32) {
+        let j = find_interval(&self.marg_cdf, u1);
+        let (m0, m1) = (self.marg_cdf[j], self.marg_cdf[j + 1]);
+        let dv = if m1 > m0 { (u1 - m0) / (m1 - m0) } else { 0.5 };
+
+        let cdf = &self.cond_cdf[j * (self.w + 1)..(j + 1) * (self.w + 1)];
+        let i = find_interval(cdf, u2);
+        let (c0, c1) = (cdf[i], cdf[i + 1]);
+        let du = if c1 > c0 { (u2 - c0) / (c1 - c0) } else { 0.5 };
+
+        let pdf = self.func[j * self.w + i] / self.total * (self.w * self.h) as f32;
+        ((i as f32 + du) / self.w as f32, (j as f32 + dv) / self.h as f32, pdf)
+    }
+
+    fn pdf(&self, u: f32, v: f32) -> f32 {
+        let i = ((u.rem_euclid(1.0) * self.w as f32) as usize).min(self.w - 1);
+        let j = ((v * self.h as f32) as usize).min(self.h - 1);
+        self.func[j * self.w + i] / self.total * (self.w * self.h) as f32
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Environment
+// ---------------------------------------------------------------------------
+
+pub struct Environment {
+    pub name: String,
+    pub width: usize,
+    pub height: usize,
+    pixels: Vec<[f32; 3]>,
+    dist: Distribution2D,
+    irr_w: usize,
+    irr_h: usize,
+    irradiance: Vec<[f32; 3]>,
+    /// Tonemapped RGBA thumbnail for the UI: (w, h, pixels)
+    pub thumb: (usize, usize, Vec<u8>),
+}
+
+pub fn load(path: &Path) -> Result<Environment, String> {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "environment".into());
+    let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+
+    // Guess from file contents first (a ".hdri" may be EXR or Radiance), fall back to extension.
+    let mut reader = image::ImageReader::open(path)
+        .map_err(|e| format!("Can't open: {e}"))?
+        .with_guessed_format()
+        .map_err(|e| format!("Can't read: {e}"))?;
+    if reader.format().is_none() {
+        match ext.as_str() {
+            "exr" => reader.set_format(image::ImageFormat::OpenExr),
+            "hdr" | "hdri" => reader.set_format(image::ImageFormat::Hdr),
+            other => return Err(format!("Unsupported environment format: .{other}")),
+        }
+    }
+    reader.no_limits(); // big EXRs exceed the default allocation limit
+
+    let img = reader.decode().map_err(|e| format!("Decode failed: {e}"))?.into_rgb32f();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let clean = |v: f32| if v.is_finite() && v > 0.0 { v.min(65504.0) } else { 0.0 };
+    let pixels: Vec<[f32; 3]> = img
+        .into_raw()
+        .par_chunks_exact(3)
+        .map(|c| [clean(c[0]), clean(c[1]), clean(c[2])])
+        .collect();
+
+    Environment::from_pixels(name, w, h, pixels)
+}
+
+/// Area-average resample to (ow, oh).
+fn downsample(src: &[[f32; 3]], w: usize, h: usize, ow: usize, oh: usize) -> Vec<[f32; 3]> {
+    (0..ow * oh)
+        .into_par_iter()
+        .map(|k| {
+            let (i, j) = (k % ow, k / ow);
+            let x0 = i * w / ow;
+            let x1 = ((i + 1) * w / ow).max(x0 + 1).min(w);
+            let y0 = j * h / oh;
+            let y1 = ((j + 1) * h / oh).max(y0 + 1).min(h);
+            let mut acc = [0.0f64; 3];
+            for y in y0..y1 {
+                for p in &src[y * w + x0..y * w + x1] {
+                    acc[0] += p[0] as f64;
+                    acc[1] += p[1] as f64;
+                    acc[2] += p[2] as f64;
+                }
+            }
+            let n = ((x1 - x0) * (y1 - y0)) as f64;
+            [(acc[0] / n) as f32, (acc[1] / n) as f32, (acc[2] / n) as f32]
+        })
+        .collect()
+}
+
+fn bilinear(data: &[[f32; 3]], w: usize, h: usize, u: f32, v: f32) -> V3 {
+    let x = u * w as f32 - 0.5;
+    let y = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let xi0 = (x0 as i64).rem_euclid(w as i64) as usize;
+    let xi1 = (xi0 + 1) % w;
+    let yi0 = y0 as usize;
+    let yi1 = (yi0 + 1).min(h - 1);
+    let p = |xi: usize, yi: usize| {
+        let c = data[yi * w + xi];
+        V3::new(c[0], c[1], c[2])
+    };
+    p(xi0, yi0) * ((1.0 - fx) * (1.0 - fy))
+        + p(xi1, yi0) * (fx * (1.0 - fy))
+        + p(xi0, yi1) * ((1.0 - fx) * fy)
+        + p(xi1, yi1) * (fx * fy)
+}
+
+impl Environment {
+    pub fn from_pixels(name: String, w: usize, h: usize, pixels: Vec<[f32; 3]>) -> Result<Self, String> {
+        if w < 2 || h < 2 || pixels.len() != w * h {
+            return Err("Environment image is too small or malformed".into());
+        }
+
+        // --- Importance sampling distribution (on a <=1024-wide grid) ---
+        let factor = w.div_ceil(1024).max(1);
+        let (dw, dh) = ((w / factor).max(1), (h / factor).max(1));
+        let small = downsample(&pixels, w, h, dw, dh);
+        let mean_lum = small.iter().map(|&c| luminance(c) as f64).sum::<f64>() as f32 / small.len() as f32;
+        let func: Vec<f32> = (0..dw * dh)
+            .into_par_iter()
+            .map(|k| {
+                let j = k / dw;
+                let sin_theta = ((j as f32 + 0.5) / dh as f32 * PI).sin();
+                // small floor keeps pdf > 0 everywhere (unbiased MIS)
+                (luminance(small[k]) + 0.01 * mean_lum + 1e-8) * sin_theta
+            })
+            .collect();
+        let dist = Distribution2D::new(func, dw, dh);
+
+        // --- Diffuse irradiance map (brute-force cosine convolution) ---
+        let (sw, sh) = (128usize, 64usize);
+        let src = downsample(&pixels, w, h, sw, sh);
+        let texel_dirs: Vec<(V3, f32)> = (0..sw * sh)
+            .map(|k| {
+                let (i, j) = (k % sw, k / sw);
+                let v = (j as f32 + 0.5) / sh as f32;
+                let d_omega = (2.0 * PI / sw as f32) * (PI / sh as f32) * (v * PI).sin();
+                (uv_to_dir((i as f32 + 0.5) / sw as f32, v), d_omega)
+            })
+            .collect();
+        let (irr_w, irr_h) = (64usize, 32usize);
+        let irradiance: Vec<[f32; 3]> = (0..irr_w * irr_h)
+            .into_par_iter()
+            .map(|k| {
+                let (i, j) = (k % irr_w, k / irr_w);
+                let n = uv_to_dir((i as f32 + 0.5) / irr_w as f32, (j as f32 + 0.5) / irr_h as f32);
+                let mut acc = V3::zeros();
+                for (s, (dir, d_omega)) in texel_dirs.iter().enumerate() {
+                    let c = n.dot(dir);
+                    if c > 0.0 {
+                        let l = src[s];
+                        acc += V3::new(l[0], l[1], l[2]) * (c * d_omega);
+                    }
+                }
+                acc /= PI; // store E/π so shading is just albedo * value
+                [acc.x, acc.y, acc.z]
+            })
+            .collect();
+
+        // --- UI thumbnail ---
+        let (tw, th) = (256usize, 128usize);
+        let thumb_px: Vec<u8> = downsample(&pixels, w, h, tw, th)
+            .iter()
+            .flat_map(|c| {
+                let t = |v: f32| ((v / (1.0 + v)).powf(1.0 / 2.2) * 255.0) as u8;
+                [t(c[0]), t(c[1]), t(c[2]), 255]
+            })
+            .collect();
+
+        Ok(Self {
+            name,
+            width: w,
+            height: h,
+            pixels,
+            dist,
+            irr_w,
+            irr_h,
+            irradiance,
+            thumb: (tw, th, thumb_px),
+        })
+    }
+
+    /// Radiance arriving from env-space direction `d`.
+    #[inline]
+    pub fn radiance(&self, d: &V3) -> V3 {
+        let (u, v) = dir_to_uv(d);
+        bilinear(&self.pixels, self.width, self.height, u, v)
+    }
+
+    /// Cosine-convolved radiance (E/π) for env-space normal `n`.
+    #[inline]
+    pub fn irradiance(&self, n: &V3) -> V3 {
+        let (u, v) = dir_to_uv(n);
+        bilinear(&self.irradiance, self.irr_w, self.irr_h, u, v)
+    }
+
+    /// Importance-sample a direction proportional to luminance. Returns (env-space dir, solid-angle pdf).
+    #[inline]
+    pub fn sample(&self, u1: f32, u2: f32) -> Option<(V3, f32)> {
+        let (u, v, pdf_uv) = self.dist.sample(u1, u2);
+        let sin_theta = (v * PI).sin();
+        if sin_theta <= 1e-6 || pdf_uv <= 0.0 {
+            return None;
+        }
+        Some((uv_to_dir(u, v), pdf_uv / (2.0 * PI * PI * sin_theta)))
+    }
+
+    /// Solid-angle pdf of `sample` generating env-space direction `d`.
+    #[inline]
+    pub fn pdf(&self, d: &V3) -> f32 {
+        let (u, v) = dir_to_uv(d);
+        let sin_theta = (v * PI).sin();
+        if sin_theta <= 1e-6 {
+            return 0.0;
+        }
+        self.dist.pdf(u, v) / (2.0 * PI * PI * sin_theta)
+    }
+}
