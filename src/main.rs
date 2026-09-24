@@ -18,6 +18,7 @@ use envmap::Environment;
 use render::{Camera, Light, RenderJob, RenderMode, RenderOutput, RenderSettings};
 use scene::{fmt_count, LoadedMesh, Scene, SceneObject};
 use shading::network::{Param, ShadingNetwork};
+use texturing::TextureKey;
 use shading::Material;
 
 fn main() -> Result<(), eframe::Error> {
@@ -39,6 +40,8 @@ enum WorkerMsg {
     UsdLoaded { path: PathBuf, result: Result<usd::UsdImport, String> },
     /// Texture picked for an OBJ/demo object's base color
     TextureLoaded { object: u32, result: Result<Arc<texturing::Texture>, String> },
+    /// Deferred scene textures finished loading
+    TexturesLoaded { results: Vec<(TextureKey, Result<Arc<texturing::Texture>, String>)> },
 }
 
 /// Viewport = fast interactive shading; Render = full path tracing.
@@ -160,6 +163,11 @@ struct App {
     render_info: String,
     /// Bytes of the displayed image + the last final render kept for saving
     image_bytes: usize,
+    /// Every texture loaded so far (reused across stage reloads and mode switches)
+    texture_cache: HashMap<TextureKey, Arc<texturing::Texture>>,
+    /// Textures that failed to load (not retried)
+    texture_failed: HashSet<TextureKey>,
+    textures_loading: bool,
     /// Process memory (resident), refreshed a couple of times per second
     process_mem: Option<usize>,
     process_mem_at: Option<Instant>,
@@ -222,6 +230,9 @@ impl App {
             status: String::new(),
             render_info: String::new(),
             image_bytes: 0,
+            texture_cache: HashMap::new(),
+            texture_failed: HashSet::new(),
+            textures_loading: false,
             process_mem: None,
             process_mem_at: None,
         };
@@ -243,6 +254,85 @@ impl App {
         let mut obj = SceneObject::new(id, name, geoms, material);
         obj.network = network;
         self.objects.push(obj);
+    }
+
+    /// Texture files referenced by the scene's networks that aren't loaded yet
+    /// (excluding ones that failed before).
+    fn pending_texture_keys(&self) -> Vec<TextureKey> {
+        let mut seen = HashSet::new();
+        let mut keys = Vec::new();
+        for net in self.objects.iter().filter_map(|o| o.network.as_ref()) {
+            for k in net.texture_keys() {
+                if !self.texture_failed.contains(&k) && seen.insert(k.clone()) {
+                    keys.push(k);
+                }
+            }
+        }
+        keys
+    }
+
+    /// True when every referenced texture is resident (or known to be missing).
+    fn textures_ready(&self) -> bool {
+        !self.textures_loading && self.pending_texture_keys().is_empty()
+    }
+
+    /// Attach loaded textures to the networks. Networks are shared between
+    /// objects and the USD material table, so each is rebuilt once and re-shared.
+    fn resolve_networks(&mut self) {
+        let cache = &self.texture_cache;
+        let mut remap: HashMap<*const ShadingNetwork, Arc<ShadingNetwork>> = HashMap::new();
+        let mut fix = |net: &Arc<ShadingNetwork>| -> Option<Arc<ShadingNetwork>> {
+            let before = net.texture_keys().len();
+            if before == 0 {
+                return None;
+            }
+            if let Some(n) = remap.get(&Arc::as_ptr(net)) {
+                return Some(n.clone());
+            }
+            let mut copy = (**net).clone();
+            copy.resolve_textures(|k| cache.get(k).cloned());
+            if copy.texture_keys().len() == before {
+                return None;
+            }
+            let copy = Arc::new(copy);
+            remap.insert(Arc::as_ptr(net), copy.clone());
+            Some(copy)
+        };
+        for o in &mut self.objects {
+            let replacement = o.network.as_ref().and_then(&mut fix);
+            if let Some(n) = replacement {
+                o.network = Some(n);
+            }
+        }
+        if let Some(u) = &mut self.usd {
+            for slot in &mut u.networks {
+                let replacement = slot.as_ref().and_then(&mut fix);
+                if let Some(n) = replacement {
+                    *slot = Some(n);
+                }
+            }
+        }
+    }
+
+    /// Make sure every texture the scene references is loaded (in the background).
+    fn ensure_textures(&mut self, ctx: &egui::Context) {
+        self.resolve_networks(); // anything already cached attaches immediately
+        if self.textures_loading {
+            return;
+        }
+        let keys: Vec<TextureKey> = self.pending_texture_keys().into_iter().filter(|k| !self.texture_cache.contains_key(k)).collect();
+        if keys.is_empty() {
+            return;
+        }
+        self.textures_loading = true;
+        self.status = format!("Loading {} textures…", keys.len());
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        self.pool.spawn(move || {
+            let results = texturing::load_all(&keys);
+            let _ = tx.send(WorkerMsg::TexturesLoaded { results: keys.into_iter().zip(results).collect() });
+            ctx.request_repaint();
+        });
     }
 
     /// Load an image in the background and bind it to an object's base color.
@@ -277,7 +367,8 @@ impl App {
         let apply_dome = self.usd_apply_dome;
         self.pool.spawn(move || {
             // The openusd Stage is !Send: open, traverse and drop it all on this worker
-            let result = usd::load(&path, usd::UsdOptions { time });
+            // Textures are deferred: the viewport doesn't need them, Render loads them on demand
+            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false });
             let dome = result.as_ref().ok().and_then(|r| r.dome.clone());
             let _ = tx.send(WorkerMsg::UsdLoaded { path, result });
             ctx.request_repaint();
@@ -382,6 +473,9 @@ impl App {
         });
         self.apply_usd_visibility();
         self.request_rebuild(ctx);
+        if self.view_mode == ViewMode::Render || self.settings.textures {
+            self.ensure_textures(ctx);
+        }
     }
 
     /// Push the hierarchy's effective visibility onto the scene objects.
@@ -552,6 +646,11 @@ impl App {
         if fast {
             settings.spp = if preview { 1 } else { settings.viewport_spp.max(1) };
         }
+        // Networks only run when their textures are resident; otherwise image nodes would
+        // return their (often black) defaults, so constant material values are used instead.
+        // Render mode always wants textures; Viewport follows its toggle.
+        let want_textures = if fast { self.settings.textures || self.view_mode == ViewMode::Render } else { true };
+        settings.textures = want_textures && self.textures_ready();
 
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let (materials, networks) = self.materials_for_scene();
@@ -663,6 +762,40 @@ impl App {
                         }
                         Err(e) => self.status = format!("Texture failed: {e}"),
                     }
+                }
+                WorkerMsg::TexturesLoaded { results } => {
+                    self.textures_loading = false;
+                    let (mut ok, mut bytes, mut errors) = (0usize, 0usize, Vec::new());
+                    for (key, result) in results {
+                        match result {
+                            Ok(t) => {
+                                ok += 1;
+                                bytes += t.bytes();
+                                self.texture_cache.insert(key, t);
+                            }
+                            Err(e) => {
+                                self.texture_failed.insert(key);
+                                errors.push(e);
+                            }
+                        }
+                    }
+                    self.resolve_networks();
+                    self.status = format!("Loaded {ok} textures ({})", fmt_bytes(bytes));
+                    if !errors.is_empty() {
+                        self.status.push_str(&format!(" · {} failed (see Import notes)", errors.len()));
+                        if let Some(u) = &mut self.usd {
+                            let n = errors.len();
+                            u.warnings.extend(errors.into_iter().take(10).map(|e| format!("Texture: {e}")));
+                            if n > 10 {
+                                u.warnings.push(format!("… and {} more texture errors", n - 10));
+                            }
+                        }
+                    }
+                    // Maybe a newer stage referenced more textures meanwhile
+                    if self.view_mode == ViewMode::Render || self.settings.textures {
+                        self.ensure_textures(ctx);
+                    }
+                    self.dirty = true;
                 }
                 WorkerMsg::UsdLoaded { path, result } => {
                     self.loading = self.loading.saturating_sub(1);
@@ -844,6 +977,7 @@ impl App {
                 .clicked()
             {
                 self.view_mode = ViewMode::Render;
+                self.ensure_textures(ctx);
                 self.dirty = true;
             }
         });
@@ -851,8 +985,24 @@ impl App {
             let before = self.settings.clone();
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.settings.viewport_shadows, "Shadows");
+                ui.checkbox(&mut self.settings.textures, "Textures")
+                    .on_hover_text("Load and show textures in the viewport (Render mode always uses them)");
                 ui.add(egui::Slider::new(&mut self.settings.viewport_spp, 1..=8).text("AA samples"));
             });
+            if self.textures_loading {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(egui::RichText::new("Loading textures…").small());
+                });
+            } else if !self.settings.textures {
+                let pending = self.pending_texture_keys().len();
+                if pending > 0 {
+                    ui.label(egui::RichText::new(format!("{pending} textures not loaded")).weak().small());
+                }
+            }
+            if self.settings.textures && !before.textures {
+                self.ensure_textures(ctx);
+            }
             if self.settings != before {
                 self.dirty = true;
             }
@@ -923,7 +1073,6 @@ impl App {
         ui.add(egui::Slider::new(&mut self.settings.max_bounces, 0..=8).text("Max bounces"));
         ui.checkbox(&mut self.settings.shadows, "Shadows");
         ui.checkbox(&mut self.settings.ground, "Ground plane");
-        ui.checkbox(&mut self.settings.textures, "Textures").on_hover_text("Evaluate texture/node networks (off = constant material values)");
         ui.checkbox(&mut self.settings.ordered_traversal, "Ordered traversal (early exit)")
             .on_hover_text("Visit BVH leaves nearest-first and stop once the remaining boxes are behind the closest hit. Toggle to compare speed; the heatmap shows the difference.");
         if self.settings.mode == RenderMode::BvhHeatmap {
@@ -1071,13 +1220,12 @@ impl App {
             ui.label(format!("{}  (upAxis {}{})", u.name, u.up_axis, mpu));
             ui.label(
                 egui::RichText::new(format!(
-                    "{} prims · {} primitives · {} materials · {} instances · {} textures ({:.0} MB) · {:.0} ms",
+                    "{} prims · {} primitives · {} materials · {} instances · {} texture files · {:.0} ms",
                     fmt_count(u.nodes.len().saturating_sub(1)),
                     fmt_count(u.stats.primitives),
                     u.materials.len(),
                     fmt_count(u.stats.instances),
                     u.stats.textures,
-                    u.stats.texture_bytes as f64 / (1024.0 * 1024.0),
                     u.stats.load_ms
                 ))
                 .small(),
@@ -1570,6 +1718,7 @@ impl eframe::App for App {
                             "RENDERING {:.0}%",
                             100.0 * self.progress.load(Ordering::Relaxed) as f32 / self.render_rows.max(1) as f32
                         ),
+                        ViewMode::Render if self.textures_loading => "LOADING TEXTURES…".to_string(),
                         ViewMode::Render => "RENDER".to_string(),
                     };
                     let label = match self.res_mode {
@@ -1632,12 +1781,17 @@ impl eframe::App for App {
                 self.need_final = true;
             }
         } else if self.need_final && !self.interacting && !self.rendering {
-            if self.start_render(ctx, false) {
+            // Render mode: the full render waits until every texture is resident
+            let waiting = self.view_mode == ViewMode::Render && !self.textures_ready();
+            if waiting && !self.textures_loading {
+                self.ensure_textures(ctx); // never wait on textures nobody is loading
+            }
+            if !waiting && self.start_render(ctx, false) {
                 self.need_final = false;
             }
         }
 
-        if self.rendering || self.building || self.loading > 0 || self.env_loading {
+        if self.rendering || self.building || self.loading > 0 || self.env_loading || self.textures_loading {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
     }

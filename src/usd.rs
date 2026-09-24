@@ -145,6 +145,9 @@ pub struct UsdImport {
 pub struct UsdOptions {
     /// Time code to evaluate at. `None` = stage start time (or default values).
     pub time: Option<f64>,
+    /// Load texture pixels during import. When false (the fast default), image
+    /// nodes only record which file they need; the app loads them on demand.
+    pub load_textures: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -229,7 +232,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             }
         }
     }
-    let results = texturing::load_all(&keys);
+    let results = if opts.load_textures { texturing::load_all(&keys) } else { Vec::new() };
     let mut loaded: HashMap<TextureKey, Arc<Texture>> = HashMap::new();
     let mut texture_errors = Vec::new();
     for (k, r) in keys.into_iter().zip(results) {
@@ -247,7 +250,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
 
     // One chunk per (prim, material); materials deduplicated into a table
     let mut stats = ctx.stats.clone();
-    stats.textures = loaded.len();
+    stats.textures = seen.len(); // referenced files (loaded or not)
     stats.texture_bytes = texture_bytes;
     let mut networks: Vec<Option<Arc<ShadingNetwork>>> = Vec::new();
     let mut mat_index: HashMap<String, usize> = HashMap::new();

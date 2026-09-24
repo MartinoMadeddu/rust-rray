@@ -119,7 +119,8 @@ pub struct RenderSettings {
     /// Environment light samples per shading point (next-event estimation)
     pub ibl_samples: u32,
 
-    /// Evaluate texture / node networks (off = constant material values only)
+    /// Evaluate texture / node networks (off = constant material values only).
+    /// The app sets this per job: viewport toggle in Viewport mode, always on in Render.
     pub textures: bool,
 
     // Viewport (fast integrator)
@@ -159,7 +160,7 @@ impl Default for RenderSettings {
             env_rotation: 0.0,
             env_background: true,
             ibl_samples: 1,
-            textures: true,
+            textures: false,
             viewport_shadows: true,
             viewport_spp: 1,
             usd_lights: true,

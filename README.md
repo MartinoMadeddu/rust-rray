@@ -173,8 +173,15 @@ stage.
 - **Mip filtering:** each hit's texture footprint comes from a ray cone (pixel spread × distance,
   widened after diffuse bounces) and the triangle's UV density. Mip-mapped EXRs are sampled
   trilinearly; other images use their single level.
-- **Textures toggle:** the **Textures** checkbox in Render settings turns networks off to compare
-  against constant values.
+- **Deferred loading:** USD import builds the networks but doesn't load texture pixels, which
+  keeps first load fast.
+  - **Viewport:** a **Textures** toggle, off by default, loads and shows textures on demand.
+    While textures aren't loaded, materials use their constant or fallback values.
+  - **Render mode:** always textured. Entering it loads any missing textures (the badge shows
+    LOADING TEXTURES…), and the full render starts once they're resident.
+  - **Caching:** loaded textures are cached by file and color space, so stage reloads (for
+    example Reload at frame) and mode switches never load a texture twice. Files that fail to
+    load are listed once under Import notes.
 
 Not yet supported: normal and bump maps, generating mips for images that don't contain them,
 multiple UV sets, and texture-driven displacement.
