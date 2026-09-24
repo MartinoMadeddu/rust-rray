@@ -10,7 +10,9 @@ use bvh::ray::Ray;
 use rayon::prelude::*;
 
 use crate::envmap::Environment;
-use crate::scene::{Scene, Shape, P3, V3};
+use bvh::bvh::Bvh;
+
+use crate::scene::{Instance, Scene, Shape, HIDDEN, P3, V3};
 use crate::shading::network::{EvalContext, ShadingNetwork};
 use crate::shading::{maps, Material, OpenPbrBsdf, State};
 
@@ -445,51 +447,151 @@ impl<'a> Tracer<'a> {
         }
     }
 
+    /// Closest hit among `shapes` under `bvh`. `map` (instances only) hides parts
+    /// whose material slot is HIDDEN. Returns (shape, t, u, v) in the ray's space.
+    fn blas_closest<'s>(
+        &self,
+        shapes: &'s [Shape],
+        bvh: &Bvh<f32, 3>,
+        ray: &Ray<f32, 3>,
+        t_max: f32,
+        map: Option<&[u32]>,
+        stats: &mut Stats,
+    ) -> Option<(&'s Shape, f32, f32, f32)> {
+        let visible = |s: &Shape| map.map_or(true, |m| m.get(s.material as usize).is_some_and(|&x| x != HIDDEN));
+        let mut best_t = t_max;
+        let mut best = None;
+        if self.s.ordered_traversal {
+            // Leaves come back sorted by AABB entry distance, so once a box starts
+            // beyond our current hit nothing after it can be closer.
+            for shape in bvh.nearest_traverse_iterator(ray, shapes) {
+                stats.candidates += 1;
+                if let Some((near, _)) = ray.intersection_slice_for_aabb(&shape.aabb) {
+                    if near > best_t {
+                        break;
+                    }
+                }
+                if !visible(shape) {
+                    continue;
+                }
+                if let Some((t, u, v)) = shape.intersect(&ray.origin, &ray.direction, best_t) {
+                    best_t = t;
+                    best = Some((shape, t, u, v));
+                }
+            }
+        } else {
+            for shape in bvh.traverse_iterator(ray, shapes) {
+                stats.candidates += 1;
+                if !visible(shape) {
+                    continue;
+                }
+                if let Some((t, u, v)) = shape.intersect(&ray.origin, &ray.direction, best_t) {
+                    best_t = t;
+                    best = Some((shape, t, u, v));
+                }
+            }
+        }
+        best
+    }
+
+    /// Ray in an instance's prototype space: (local ray, length scale).
+    /// Local distances = world distances × scale.
+    fn to_instance(inst: &Instance, ray: &Ray<f32, 3>) -> Option<(Ray<f32, 3>, f32)> {
+        let lo = inst.inv.point(&ray.origin);
+        let ld = inst.inv.vector(&ray.direction);
+        let len = ld.norm();
+        (len > 0.0 && len.is_finite()).then(|| (Ray::new(lo, ld / len), len))
+    }
+
+    /// Closest hit inside one instance, with t converted back to world units.
+    fn instance_hit(&self, inst: &Instance, ray: &Ray<f32, 3>, best_t: f32, stats: &mut Stats) -> Option<(&Shape, f32, f32, f32, f32)> {
+        let blas = self.scene.blas.get(inst.blas as usize)?;
+        let bvh = blas.bvh.as_ref()?;
+        let map = self.scene.material_maps.get(inst.map as usize).map(Vec::as_slice);
+        let (lray, len) = Self::to_instance(inst, ray)?;
+        let (shape, t, u, v) = self.blas_closest(&blas.shapes, bvh, &lray, best_t * len, map, stats)?;
+        Some((shape, t / len, u, v, len))
+    }
+
     fn closest_hit(&self, ray: &Ray<f32, 3>, stats: &mut Stats) -> Option<Hit> {
         stats.rays += 1;
         let mut best_t = f32::INFINITY;
-        let mut best: Option<(&Shape, f32, f32)> = None;
+        // (shape, u, v, instance, local length scale)
+        let mut best: Option<(&Shape, f32, f32, Option<&Instance>, f32)> = None;
 
+        // Flat (world-space) geometry
         if let Some(bvh) = &self.scene.bvh {
-            let shapes = &self.scene.shapes;
+            if let Some((shape, t, u, v)) = self.blas_closest(&self.scene.shapes, bvh, ray, best_t, None, stats) {
+                best_t = t;
+                best = Some((shape, u, v, None, 1.0));
+            }
+        }
+        // Instances (top-level BVH), each traced in its prototype's space
+        if let Some(tlas) = &self.scene.tlas {
+            let instances = &self.scene.instances;
             if self.s.ordered_traversal {
-                // Leaves come back sorted by AABB entry distance, so once a box starts
-                // beyond our current hit nothing after it can be closer.
-                for shape in bvh.nearest_traverse_iterator(ray, shapes) {
+                for inst in tlas.nearest_traverse_iterator(ray, instances) {
                     stats.candidates += 1;
-                    if let Some((near, _)) = ray.intersection_slice_for_aabb(&shape.aabb) {
+                    if let Some((near, _)) = ray.intersection_slice_for_aabb(&inst.aabb) {
                         if near > best_t {
                             break;
                         }
                     }
-                    if let Some((t, u, v)) = shape.intersect(&ray.origin, &ray.direction, best_t) {
+                    if let Some((shape, t, u, v, len)) = self.instance_hit(inst, ray, best_t, stats) {
                         best_t = t;
-                        best = Some((shape, u, v));
+                        best = Some((shape, u, v, Some(inst), len));
                     }
                 }
             } else {
-                for shape in bvh.traverse_iterator(ray, shapes) {
+                for inst in tlas.traverse_iterator(ray, instances) {
                     stats.candidates += 1;
-                    if let Some((t, u, v)) = shape.intersect(&ray.origin, &ray.direction, best_t) {
+                    if let Some((shape, t, u, v, len)) = self.instance_hit(inst, ray, best_t, stats) {
                         best_t = t;
-                        best = Some((shape, u, v));
+                        best = Some((shape, u, v, Some(inst), len));
                     }
                 }
             }
         }
 
-        let mut hit = best.map(|(shape, u, v)| {
+        let mut hit = best.map(|(shape, u, v, inst, len)| {
             let p = ray.origin + ray.direction * best_t;
-            let (st, density) = shape.texcoord(&p, u, v);
-            Hit {
-                t: best_t,
-                p,
-                n: shape.normal(&p, u, v),
-                ng: shape.geometric_normal(&p),
-                front: true,
-                uv: st,
-                uv_density: density,
-                surf: Surf::Mat(shape.material),
+            match inst {
+                None => {
+                    let (st, density) = shape.texcoord(&p, u, v);
+                    Hit {
+                        t: best_t,
+                        p,
+                        n: shape.normal(&p, u, v),
+                        ng: shape.geometric_normal(&p),
+                        front: true,
+                        uv: st,
+                        uv_density: density,
+                        surf: Surf::Mat(shape.material),
+                    }
+                }
+                Some(inst) => {
+                    // Shade in world space: normals go through the inverse-transpose
+                    let pl = inst.inv.point(&p);
+                    let nm = inst.inv.m.transpose();
+                    let (st, density) = shape.texcoord(&pl, u, v);
+                    let slot = self
+                        .scene
+                        .material_maps
+                        .get(inst.map as usize)
+                        .and_then(|m| m.get(shape.material as usize))
+                        .copied()
+                        .unwrap_or(HIDDEN);
+                    Hit {
+                        t: best_t,
+                        p,
+                        n: (nm * shape.normal(&pl, u, v)).normalize(),
+                        ng: (nm * shape.geometric_normal(&pl)).normalize(),
+                        front: true,
+                        uv: st,
+                        uv_density: density * len,
+                        surf: Surf::Mat(slot),
+                    }
+                }
             }
         });
 
@@ -532,10 +634,29 @@ impl<'a> Tracer<'a> {
                 return true;
             }
         }
-        let Some(bvh) = &self.scene.bvh else { return false };
         let ray = Ray::new(origin, dir);
-        bvh.traverse_iterator(&ray, &self.scene.shapes)
-            .any(|s| s.intersect(&ray.origin, &ray.direction, max_t).is_some())
+        if let Some(bvh) = &self.scene.bvh {
+            if bvh.traverse_iterator(&ray, &self.scene.shapes).any(|s| s.intersect(&ray.origin, &ray.direction, max_t).is_some()) {
+                return true;
+            }
+        }
+        if let Some(tlas) = &self.scene.tlas {
+            for inst in tlas.traverse_iterator(&ray, &self.scene.instances) {
+                let Some(blas) = self.scene.blas.get(inst.blas as usize) else { continue };
+                let Some(bvh) = &blas.bvh else { continue };
+                let Some((lray, len)) = Self::to_instance(inst, &ray) else { continue };
+                let map = self.scene.material_maps.get(inst.map as usize);
+                let t_max = max_t * len;
+                let blocked = bvh.traverse_iterator(&lray, &blas.shapes).any(|s| {
+                    map.map_or(true, |m| m.get(s.material as usize).is_some_and(|&x| x != HIDDEN))
+                        && s.intersect(&lray.origin, &lray.direction, t_max).is_some()
+                });
+                if blocked {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn occluded(&self, origin: P3, dir: V3, stats: &mut Stats) -> bool {

@@ -30,15 +30,15 @@ use openusd::sdf::{Value, ValueKind};
 use openusd::usd::{Prim, Stage, TimeCode};
 
 use crate::render::Light;
-use crate::scene::{Geom, P3, V3};
+use rayon::prelude::*;
+
+use crate::scene::{Blas, Geom, InstanceDesc, P3, V3};
 use crate::shading::network::{Channel, Input, Node, Nv, Param, ShadingNetwork};
 use crate::shading::Material;
 use crate::texturing::{self, AddressMode, Texture, TextureKey};
 
 type M4 = Matrix4<f64>;
 
-/// Stop flattening past this many primitives (keeps memory sane on huge stages).
-const MAX_PRIMITIVES: usize = 40_000_000;
 
 pub fn is_usd_file(path: &Path) -> bool {
     matches!(
@@ -99,6 +99,16 @@ pub struct NodeFlags {
     pub display_only: bool,
 }
 
+/// Material and hierarchy node of each part of a prototype, as used by a set of
+/// instances (instances with the same inherited binding share one of these).
+#[derive(Clone, Debug)]
+pub struct UsdBinding {
+    /// Part index → material index (into `UsdImport::materials`)
+    pub materials: Vec<u32>,
+    /// Part index → hierarchy node (for visibility and per-prim stats)
+    pub nodes: Vec<usize>,
+}
+
 /// Geometry of one prim with one material.
 pub struct UsdChunk {
     pub node: usize,
@@ -113,10 +123,16 @@ pub struct UsdStats {
     pub gprims: usize,
     pub instances: usize,
     pub point_instancers: usize,
-    pub primitives: usize,
+    /// Render geometry produced (triangles + analytic spheres), after instancing expansion.
+    /// Not to be confused with USD *prims* (scene-graph nodes), counted in `prims`.
+    pub triangles: usize,
     pub materials: usize,
     pub textures: usize,
     pub texture_bytes: usize,
+    /// Triangles actually stored (flat + each prototype once)
+    pub unique_triangles: usize,
+    /// Renderer instances (native instances + points + nested, flattened)
+    pub render_instances: usize,
     pub load_ms: f64,
 }
 
@@ -130,6 +146,13 @@ pub struct UsdImport {
     pub materials: Vec<(String, Material)>,
     /// Texture/node network per material (same indexing as `materials`)
     pub networks: Vec<Option<Arc<ShadingNetwork>>>,
+    /// Unique prototypes, each built once as a BLAS in its local space
+    pub prototypes: Vec<Arc<Blas>>,
+    pub prototype_names: Vec<String>,
+    /// Placed prototypes (native instances, PointInstancer points, nested instances flattened)
+    pub instances: Vec<InstanceDesc>,
+    /// `InstanceDesc::map` indexes this
+    pub bindings: Vec<UsdBinding>,
     pub lights: Vec<Light>,
     pub cameras: Vec<UsdCamera>,
     pub dome: Option<DomeInfo>,
@@ -148,6 +171,8 @@ pub struct UsdOptions {
     /// Load texture pixels during import. When false (the fast default), image
     /// nodes only record which file they need; the app loads them on demand.
     pub load_textures: bool,
+    /// Stop importing geometry after this many triangles (memory guard). 0 = unlimited.
+    pub max_triangles: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -188,6 +213,9 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         base_dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
         materials: HashMap::new(),
         proto_cache: HashMap::new(),
+        proto_geoms: Vec::new(),
+        proto_names: Vec::new(),
+        bindings: Vec::new(),
         tree: vec![UsdNode {
             name: "/".into(),
             path: "/".into(),
@@ -209,16 +237,17 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         unsupported_nodes: HashMap::new(),
         skel_warned: false,
         emitted: 0,
+        max_triangles: opts.max_triangles,
         aborted: false,
         warnings: Vec::new(),
     };
 
-    let mut batches = Vec::new();
+    let mut emit = Emit::default();
     let roots = stage.root_prims().map_err(|e| format!("Can't list root prims: {e}"))?;
     for name in roots {
         let p = format!("/{}", name.as_str());
         if let Ok(prim) = stage.prim(p.as_str()) {
-            ctx.walk(&prim, &root, &Inherit::default(), 0, &mut batches);
+            ctx.walk(&prim, &root, &Inherit::default(), 0, &mut emit);
         }
     }
 
@@ -257,28 +286,65 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let mut materials: Vec<(String, Material)> = Vec::new();
     let mut chunk_index: HashMap<(usize, usize), usize> = HashMap::new();
     let mut chunks: Vec<UsdChunk> = Vec::new();
+    let Emit { batches, instances: inst_refs } = emit;
+    // Material key → index in the output table (registers new materials on first use)
+    let ctx_materials = &ctx.materials;
+    let ctx_networks = &ctx.networks;
+    let mut material_of = |key: &str| -> usize {
+        if let Some(&i) = mat_index.get(key) {
+            return i;
+        }
+        networks.push(ctx_networks.get(key).filter(|n| !n.is_empty()).cloned().map(Arc::new));
+        materials.push(
+            ctx_materials.get(key).cloned().unwrap_or_else(|| ("Unbound (default)".to_string(), Material::default())),
+        );
+        mat_index.insert(key.to_string(), materials.len() - 1);
+        materials.len() - 1
+    };
     for b in batches {
         if b.geoms.is_empty() {
             continue;
         }
         let key = b.key.unwrap_or_else(|| DEFAULT_KEY.to_string());
-        let mi = *mat_index.entry(key.clone()).or_insert_with(|| {
-            networks.push(ctx.networks.get(&key).filter(|n| !n.is_empty()).cloned().map(Arc::new));
-            materials.push(
-                ctx.materials
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or_else(|| ("Unbound (default)".to_string(), Material::default())),
-            );
-            materials.len() - 1
-        });
+        let mi = material_of(&key);
         let ci = *chunk_index.entry((b.node, mi)).or_insert_with(|| {
             chunks.push(UsdChunk { node: b.node, material: mi, geoms: Vec::new() });
             chunks.len() - 1
         });
         chunks[ci].geoms.extend(b.geoms);
     }
-    stats.primitives = chunks.iter().map(|c| c.geoms.len()).sum();
+    let flat_triangles: usize = chunks.iter().map(|c| c.geoms.len()).sum();
+
+    // Instances: keep references to non-empty prototypes, compact the bindings they use
+    let proto_parts: Vec<usize> = ctx.proto_geoms.iter().map(|p| p.iter().map(Vec::len).sum()).collect();
+    let mut binding_index: HashMap<u32, u32> = HashMap::new();
+    let mut bindings: Vec<UsdBinding> = Vec::new();
+    let mut instances: Vec<InstanceDesc> = Vec::with_capacity(inst_refs.len());
+    for r in &inst_refs {
+        if proto_parts.get(r.proto as usize).copied().unwrap_or(0) == 0 {
+            continue;
+        }
+        let map = *binding_index.entry(r.binding).or_insert_with(|| {
+            let b = &ctx.bindings[r.binding as usize];
+            bindings.push(UsdBinding {
+                materials: b.keys.iter().map(|k| material_of(k.as_deref().unwrap_or(DEFAULT_KEY)) as u32).collect(),
+                nodes: b.nodes.clone(),
+            });
+            (bindings.len() - 1) as u32
+        });
+        instances.push(InstanceDesc { blas: r.proto, map, xform: r.xf });
+    }
+    drop(inst_refs);
+
+    // Build every prototype's BLAS once, in parallel
+    let prototype_names = std::mem::take(&mut ctx.proto_names);
+    let prototypes: Vec<Arc<Blas>> =
+        std::mem::take(&mut ctx.proto_geoms).into_par_iter().map(|parts| Arc::new(Blas::build(parts))).collect();
+
+    let instanced: usize = instances.iter().map(|i| prototypes[i.blas as usize].triangles).sum();
+    stats.triangles = flat_triangles + instanced;
+    stats.unique_triangles = flat_triangles + prototypes.iter().map(|b| b.triangles).sum::<usize>();
+    stats.render_instances = instances.len();
     stats.materials = materials.len();
     stats.load_ms = t0.elapsed().as_secs_f64() * 1000.0;
     if ctx.nodes_capped {
@@ -309,7 +375,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         warnings.push(format!("… and {} more texture errors", n_err - 10));
     }
     warnings.extend(ctx.warnings.drain(..));
-    if stats.primitives == 0 {
+    if stats.triangles == 0 {
         warnings.push("No renderable geometry found".into());
     }
 
@@ -320,6 +386,10 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         chunks,
         materials,
         networks,
+        prototypes,
+        prototype_names,
+        instances,
+        bindings,
         lights: std::mem::take(&mut ctx.lights),
         cameras: std::mem::take(&mut ctx.cameras),
         dome: ctx.dome.take(),
@@ -356,11 +426,39 @@ struct Batch {
     node: usize,
 }
 
+/// Material keys (None = inherit from whatever instances it) and hierarchy nodes
+/// of a prototype's parts, in some context.
+#[derive(Clone)]
+struct Binding {
+    keys: Vec<Option<String>>,
+    nodes: Vec<usize>,
+}
+
+/// A placed prototype: which BLAS, which binding, object→world (row-major 3×4).
+#[derive(Clone, Copy)]
+struct InstRef {
+    proto: u32,
+    binding: u32,
+    xf: [f32; 12],
+}
+
+/// What a traversal produces: flat (world-space) geometry and instance references.
+#[derive(Default)]
+struct Emit {
+    batches: Vec<Batch>,
+    instances: Vec<InstRef>,
+}
+
 /// A prototype extracted once in its own local space, with its own mini hierarchy.
 struct ProtoData {
+    /// Index of its geometry in `Ctx::proto_geoms` (→ BLAS)
+    id: u32,
     /// Local node arena; node 0 is a synthetic root standing for the instancing prim
     nodes: Vec<UsdNode>,
-    batches: Vec<Batch>,
+    /// Binding of its own parts (local nodes; keys None = inherit)
+    own: Binding,
+    /// Instances nested inside it, in its local space
+    nested: Vec<InstRef>,
 }
 
 struct Ctx<'s> {
@@ -372,6 +470,11 @@ struct Ctx<'s> {
     materials: HashMap<String, (String, Material)>,
     /// (prototype path, include root xform) -> local-space batches
     proto_cache: HashMap<(String, bool), Arc<ProtoData>>,
+    /// Prototype geometry: per prototype, per part (local space)
+    proto_geoms: Vec<Vec<Vec<Geom>>>,
+    proto_names: Vec<String>,
+    /// All bindings created while instancing (InstRef::binding indexes this)
+    bindings: Vec<Binding>,
     /// Hierarchy under construction (swapped out while extracting prototypes)
     tree: Vec<UsdNode>,
     cur_node: usize,
@@ -390,6 +493,7 @@ struct Ctx<'s> {
     unsupported_nodes: HashMap<String, usize>,
     skel_warned: bool,
     emitted: usize,
+    max_triangles: usize,
     aborted: bool,
     warnings: Vec<String>,
 }
@@ -427,12 +531,15 @@ impl<'s> Ctx<'s> {
         self.attr(prim, name).and_then(|v| tok(&v))
     }
 
+    /// Track emitted render geometry against the user's triangle limit.
     fn count(&mut self, n: usize) {
         self.emitted += n;
-        if self.emitted > MAX_PRIMITIVES && !self.aborted {
+        if self.max_triangles > 0 && self.emitted > self.max_triangles && !self.aborted {
             self.aborted = true;
             self.warnings.push(format!(
-                "Stopped after {MAX_PRIMITIVES} primitives; the rest of the stage was not imported"
+                "Triangle limit reached ({} M, set under Scene → Max triangles); the rest of the stage's geometry \
+                 was not imported. Instanced geometry is currently expanded per instance, which multiplies triangle counts.",
+                self.max_triangles / 1_000_000
             ));
         }
     }
@@ -467,7 +574,7 @@ impl<'s> Ctx<'s> {
         }
     }
 
-    fn walk(&mut self, prim: &Prim, parent: &M4, inh: &Inherit, parent_node: usize, out: &mut Vec<Batch>) {
+    fn walk(&mut self, prim: &Prim, parent: &M4, inh: &Inherit, parent_node: usize, out: &mut Emit) {
         if self.aborted {
             return;
         }
@@ -514,7 +621,7 @@ impl<'s> Ctx<'s> {
                 self.tree[node].flags.instance = true;
                 let data = self.prototype_data(&proto.to_string(), false);
                 let map = self.graft(&data, node, NodeFlags { instance_proxy: true, ..NodeFlags::default() });
-                self.instantiate(&data, &world, &inh, Some(map.as_slice()), node, out);
+                self.emit_instance(&data, &world, &inh, Some(map.as_slice()), node, out);
                 return;
             }
         }
@@ -581,22 +688,30 @@ impl<'s> Ctx<'s> {
             }],
         );
         let saved_cur = self.cur_node;
-        let mut batches = Vec::new();
+        let mut emit = Emit::default();
         if let Ok(p) = self.stage.prim(path) {
             self.proto_depth += 1;
             let id = M4::identity();
             if include_root {
-                self.walk(&p, &id, &Inherit::default(), 0, &mut batches);
+                self.walk(&p, &id, &Inherit::default(), 0, &mut emit);
             } else {
                 for c in p.children().unwrap_or_default() {
-                    self.walk(&c, &id, &Inherit::default(), 0, &mut batches);
+                    self.walk(&c, &id, &Inherit::default(), 0, &mut emit);
                 }
             }
             self.proto_depth -= 1;
         }
         let nodes = std::mem::replace(&mut self.tree, saved_tree);
         self.cur_node = saved_cur;
-        let data = Arc::new(ProtoData { nodes, batches });
+        // Geometry is stored once per prototype; instances only reference it
+        let id = self.proto_geoms.len() as u32;
+        let own = Binding {
+            keys: emit.batches.iter().map(|b| b.key.clone()).collect(),
+            nodes: emit.batches.iter().map(|b| b.node).collect(),
+        };
+        self.proto_geoms.push(emit.batches.into_iter().map(|b| b.geoms).collect());
+        self.proto_names.push(path.to_string());
+        let data = Arc::new(ProtoData { id, nodes, own, nested: emit.instances });
         self.proto_cache.insert(key, data.clone());
         data
     }
@@ -620,30 +735,28 @@ impl<'s> Ctx<'s> {
         map
     }
 
-    /// Emit a prototype's geometry transformed by `m`. With `map`, geometry stays
-    /// attached to the grafted proxy nodes; otherwise it all goes to `node`.
-    fn instantiate(
-        &mut self,
-        data: &ProtoData,
-        m: &M4,
-        inh: &Inherit,
-        map: Option<&[usize]>,
-        node: usize,
-        out: &mut Vec<Batch>,
-    ) {
-        let nm = normal_matrix(m);
-        for b in &data.batches {
-            if self.aborted {
-                return;
-            }
-            let geoms: Vec<Geom> = b.geoms.iter().filter_map(|g| transform_geom(g, m, &nm)).collect();
-            self.count(geoms.len());
-            let key = match &b.key {
-                Some(k) => Some(k.clone()),
-                None => inh.material.clone().map(|p| self.material_key(&p)),
-            };
-            let target = map.map_or(node, |mp| mp[b.node]);
-            out.push(Batch { key, geoms, node: target });
+    /// Resolve a binding into a new context: inherited materials fill `None`
+    /// keys, and local nodes map through `map` (or all to `node`).
+    fn remap_binding(&mut self, src: &Binding, inh: &Inherit, map: Option<&[usize]>, node: usize) -> u32 {
+        let inherited = inh.material.clone().map(|p| self.material_key(&p));
+        let keys = src.keys.iter().map(|k| k.clone().or_else(|| inherited.clone())).collect();
+        let nodes = src.nodes.iter().map(|&n| map.map_or(node, |mp| mp.get(n).copied().unwrap_or(node))).collect();
+        self.bindings.push(Binding { keys, nodes });
+        (self.bindings.len() - 1) as u32
+    }
+
+    /// Place a prototype with transform `m`: one instance reference for its own
+    /// geometry, plus its nested instances with composed transforms (so the
+    /// renderer's top level stays a single level). No geometry is copied.
+    fn emit_instance(&mut self, data: &ProtoData, m: &M4, inh: &Inherit, map: Option<&[usize]>, node: usize, out: &mut Emit) {
+        if !data.own.keys.is_empty() {
+            let binding = self.remap_binding(&data.own, inh, map, node);
+            out.instances.push(InstRef { proto: data.id, binding, xf: to_rows(m) });
+        }
+        for ni in &data.nested {
+            let src = self.bindings[ni.binding as usize].clone();
+            let binding = self.remap_binding(&src, inh, map, node);
+            out.instances.push(InstRef { proto: ni.proto, binding, xf: to_rows(&(m * from_rows(&ni.xf))) });
         }
     }
 
@@ -915,7 +1028,7 @@ impl<'s> Ctx<'s> {
 
     // ----- geometry --------------------------------------------------------
 
-    fn mesh(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Vec<Batch>) {
+    fn mesh(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
         self.stats.meshes += 1;
         let Some(points) = self.attr(prim, "points").and_then(vec3_array) else { return };
         let counts = self.attr(prim, "faceVertexCounts").and_then(int_array).unwrap_or_default();
@@ -1013,7 +1126,7 @@ impl<'s> Ctx<'s> {
             }
             self.count(geoms.len());
             let key = if i == base_bucket { base_key.clone() } else { Some(subsets[i].1.clone()) };
-            out.push(Batch { key, geoms, node: self.cur_node });
+            out.batches.push(Batch { key, geoms, node: self.cur_node });
         }
     }
 
@@ -1284,7 +1397,7 @@ impl<'s> Ctx<'s> {
         out
     }
 
-    fn gprim(&mut self, prim: &Prim, ty: &str, world: &M4, inh: &Inherit, out: &mut Vec<Batch>) {
+    fn gprim(&mut self, prim: &Prim, ty: &str, world: &M4, inh: &Inherit, out: &mut Emit) {
         self.stats.gprims += 1;
         let axis = self.attr_tok(prim, "axis").unwrap_or_else(|| "Z".into());
         let axis_m = match axis.as_str() {
@@ -1316,10 +1429,10 @@ impl<'s> Ctx<'s> {
         let geoms: Vec<Geom> = local.iter().filter_map(|g| transform_geom(g, &m, &nm)).collect();
         self.count(geoms.len());
         let key = self.surface_key(prim, inh);
-        out.push(Batch { key, geoms, node: self.cur_node });
+        out.batches.push(Batch { key, geoms, node: self.cur_node });
     }
 
-    fn points(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Vec<Batch>) {
+    fn points(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
         self.stats.gprims += 1;
         let Some(pts) = self.attr(prim, "points").and_then(vec3_array) else { return };
         let widths = self.attr(prim, "widths").and_then(float_array).unwrap_or_default();
@@ -1335,10 +1448,10 @@ impl<'s> Ctx<'s> {
             .collect();
         self.count(geoms.len());
         let key = self.surface_key(prim, inh);
-        out.push(Batch { key, geoms, node: self.cur_node });
+        out.batches.push(Batch { key, geoms, node: self.cur_node });
     }
 
-    fn point_instancer(&mut self, prim: &Prim, world: &M4, inh: &Inherit, node: usize, out: &mut Vec<Batch>) {
+    fn point_instancer(&mut self, prim: &Prim, world: &M4, inh: &Inherit, node: usize, out: &mut Emit) {
         self.stats.point_instancers += 1;
         let protos: Vec<String> = prim
             .relationship("prototypes")
@@ -1364,11 +1477,21 @@ impl<'s> Ctx<'s> {
         for d in &proto_data {
             self.graft(d, node, NodeFlags { prototype: true, ..NodeFlags::default() });
         }
-        for (i, &pi) in idx.iter().enumerate() {
-            if self.aborted {
-                break;
+        // Bindings are the same for every point of a prototype: resolve them once
+        let mut plans: Vec<Vec<(u32, u32, Option<[f32; 12]>)>> = Vec::with_capacity(proto_data.len());
+        for d in &proto_data {
+            let mut plan = Vec::new();
+            if !d.own.keys.is_empty() {
+                plan.push((d.id, self.remap_binding(&d.own, inh, None, node), None));
             }
-            let Some(d) = proto_data.get(pi as usize) else { continue };
+            for ni in &d.nested {
+                let src = self.bindings[ni.binding as usize].clone();
+                plan.push((ni.proto, self.remap_binding(&src, inh, None, node), Some(ni.xf)));
+            }
+            plans.push(plan);
+        }
+        for (i, &pi) in idx.iter().enumerate() {
+            let Some(plan) = plans.get(pi as usize) else { continue };
             let t = positions.get(i).map_or(M4::identity(), |p| {
                 M4::new_translation(&Vector3::new(p[0] as f64, p[1] as f64, p[2] as f64))
             });
@@ -1378,7 +1501,13 @@ impl<'s> Ctx<'s> {
             });
             // USD applies scale, then orientation, then translation
             let m = world * t * r * s;
-            self.instantiate(d, &m, inh, None, node, out);
+            for (proto, binding, local) in plan {
+                let xf = match local {
+                    Some(l) => m * from_rows(l),
+                    None => m,
+                };
+                out.instances.push(InstRef { proto: *proto, binding: *binding, xf: to_rows(&xf) });
+            }
         }
     }
 
@@ -1742,6 +1871,20 @@ fn vec3_f64(v: Value) -> Option<[f64; 3]> {
 // ---------------------------------------------------------------------------
 // Geometry helpers
 // ---------------------------------------------------------------------------
+
+/// Column-convention 4×4 → row-major 3×4 (the top three rows).
+fn to_rows(m: &M4) -> [f32; 12] {
+    std::array::from_fn(|i| m[(i / 4, i % 4)] as f32)
+}
+
+fn from_rows(r: &[f32; 12]) -> M4 {
+    M4::new(
+        r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64,
+        r[4] as f64, r[5] as f64, r[6] as f64, r[7] as f64,
+        r[8] as f64, r[9] as f64, r[10] as f64, r[11] as f64,
+        0.0, 0.0, 0.0, 1.0,
+    )
+}
 
 fn xf_point(m: &M4, p: [f32; 3]) -> P3 {
     let v = m * Vector4::new(p[0] as f64, p[1] as f64, p[2] as f64, 1.0);

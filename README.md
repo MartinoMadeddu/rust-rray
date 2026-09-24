@@ -62,6 +62,23 @@ Supported:
   - **Frame** zooms to the selected prim, **Isolate** hides everything else, **Show all** resets
     visibility, and camera prims get **View through**.
   - Toggles and the selection survive **Reload at frame**.
+- **Prims vs triangles:** the UI follows USD terminology. *Prims* are scene-graph nodes (Xform,
+  Scope, Mesh…); *triangles* are the render geometry they produce. Tree rows show both, e.g.
+  `Mesh · 901.1k tris` or `Scope · 12 prims · 1.1M tris`.
+- **Instancing:** a two-level acceleration structure, like MoonRay's.
+  - **Prototypes:** each unique prototype's geometry is stored and BVH-built once, in its local
+    space, in parallel at import.
+  - **Instances:** native instances, PointInstancer points and nested instances (flattened) are
+    small records holding a transform, its inverse, a world bounding box and a material map.
+    Rays that hit an instance box are traced in the prototype's space.
+  - **Material maps:** an instance's inherited material binding picks its materials, and a
+    hidden marker in the map keeps per-prim visibility working inside instances.
+  - **Cheap visibility toggles:** they only rebuild the flat and top-level BVHs; prototypes are
+    reused.
+  - **Stats:** the stats bar shows triangles as rays see them, how many are actually stored, and
+    the instance and prototype counts.
+- **Max triangles** (Scene panel, default 200 M, 0 = unlimited) guards memory on huge stages. It
+  counts triangles actually stored: flat geometry plus each prototype once.
 - **Time samples:** evaluated at the stage start frame. Pick another frame and hit
   **Reload at frame**.
 

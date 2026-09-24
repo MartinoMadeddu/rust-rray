@@ -89,12 +89,19 @@ struct UsdState {
     vis: Vec<bool>,
     /// node -> indices into `chunks` attached directly to it
     node_chunks: Vec<Vec<usize>>,
-    /// primitive count per node including descendants
+    /// Render triangles per node, including descendants
+    subtree_tris: Vec<usize>,
+    /// Number of descendant USD prims per node (scene-graph size)
     subtree_prims: Vec<usize>,
     chunks: Vec<ChunkRef>,
     materials: Vec<(String, Material)>,
     networks: Vec<Option<Arc<ShadingNetwork>>>,
     selected: Option<usize>,
+
+    // Instancing: prototypes stored once, placed by instances
+    blas: Vec<Arc<scene::Blas>>,
+    instances: Arc<Vec<scene::InstanceDesc>>,
+    bindings: Vec<usd::UsdBinding>,
 }
 
 /// A scene object created from one USD prim + material.
@@ -117,6 +124,8 @@ struct App {
     usd_object_ids: HashSet<u32>,
     usd_frame: f64,
     usd_apply_dome: bool,
+    /// Import memory guard, in millions of triangles (0 = unlimited)
+    usd_max_tris_m: u32,
     demo_ids: Vec<u32>,
 
     // Environment (HDRI)
@@ -196,6 +205,7 @@ impl App {
             usd_object_ids: HashSet::new(),
             usd_frame: 0.0,
             usd_apply_dome: true,
+            usd_max_tris_m: 200,
             demo_ids: Vec::new(),
             env: None,
             env_texture: None,
@@ -261,7 +271,8 @@ impl App {
     fn pending_texture_keys(&self) -> Vec<TextureKey> {
         let mut seen = HashSet::new();
         let mut keys = Vec::new();
-        for net in self.objects.iter().filter_map(|o| o.network.as_ref()) {
+        let usd_nets = self.usd.iter().flat_map(|u| u.networks.iter().flatten());
+        for net in self.objects.iter().filter_map(|o| o.network.as_ref()).chain(usd_nets) {
             for k in net.texture_keys() {
                 if !self.texture_failed.contains(&k) && seen.insert(k.clone()) {
                     keys.push(k);
@@ -365,10 +376,11 @@ impl App {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let apply_dome = self.usd_apply_dome;
+        let max_triangles = self.usd_max_tris_m as usize * 1_000_000;
         self.pool.spawn(move || {
             // The openusd Stage is !Send: open, traverse and drop it all on this worker
             // Textures are deferred: the viewport doesn't need them, Render loads them on demand
-            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false });
+            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles });
             let dome = result.as_ref().ok().and_then(|r| r.dome.clone());
             let _ = tx.send(WorkerMsg::UsdLoaded { path, result });
             ctx.request_repaint();
@@ -407,20 +419,33 @@ impl App {
         // One scene object per (prim, material) chunk
         let mut chunks = Vec::with_capacity(imp.chunks.len());
         let mut node_chunks = vec![Vec::new(); imp.nodes.len()];
+        let mut subtree_tris = vec![0usize; imp.nodes.len()];
         let mut subtree_prims = vec![0usize; imp.nodes.len()];
         for c in imp.chunks {
             let id = self.next_id;
-            subtree_prims[c.node] += c.geoms.len();
+            subtree_tris[c.node] += c.geoms.len();
             node_chunks[c.node].push(chunks.len());
             chunks.push(ChunkRef { obj: id, node: c.node, material: c.material });
             let name = imp.nodes[c.node].path.clone();
             self.push_object_with(name, c.geoms, imp.materials[c.material].1, imp.networks[c.material].clone());
             self.usd_object_ids.insert(id);
         }
+        // Instanced parts count toward the prim they belong to (as the renderer sees them)
+        for inst in &imp.instances {
+            let (Some(b), Some(blas)) = (imp.bindings.get(inst.map as usize), imp.prototypes.get(inst.blas as usize)) else {
+                continue;
+            };
+            for (part, &node) in b.nodes.iter().enumerate() {
+                if let (Some(slot), Some(&n)) = (subtree_tris.get_mut(node), blas.part_counts.get(part)) {
+                    *slot += n;
+                }
+            }
+        }
         // Parents precede children in the arena, so a reverse sweep accumulates subtrees
         for i in (1..imp.nodes.len()).rev() {
             if let Some(p) = imp.nodes[i].parent {
-                subtree_prims[p] += subtree_prims[i];
+                subtree_tris[p] += subtree_tris[i];
+                subtree_prims[p] += subtree_prims[i] + 1;
             }
         }
         let vis: Vec<bool> = imp.nodes.iter().map(|n| !hidden_paths.contains(&n.path)).collect();
@@ -442,10 +467,10 @@ impl App {
             self.usd_frame = t;
         }
         self.status = format!(
-            "Loaded {}: {} prims, {} primitives, {} materials, {} lights, {} cameras ({:.0} ms)",
+            "Loaded {}: {} prims, {} triangles, {} materials, {} lights, {} cameras ({:.0} ms)",
             imp.name,
             fmt_count(imp.nodes.len().saturating_sub(1)),
-            fmt_count(imp.stats.primitives),
+            fmt_count(imp.stats.triangles),
             imp.materials.len(),
             self.usd_lights.len(),
             imp.cameras.len(),
@@ -465,10 +490,14 @@ impl App {
             nodes: imp.nodes,
             vis,
             node_chunks,
+            subtree_tris,
             subtree_prims,
             chunks,
             materials: imp.materials,
             networks: imp.networks,
+            blas: imp.prototypes,
+            instances: Arc::new(imp.instances),
+            bindings: imp.bindings,
             selected,
         });
         self.apply_usd_visibility();
@@ -478,13 +507,11 @@ impl App {
         }
     }
 
-    /// Push the hierarchy's effective visibility onto the scene objects.
+    /// Push the hierarchy's effective visibility onto the scene objects
+    /// (instanced parts pick it up in `request_rebuild` via their material maps).
     fn apply_usd_visibility(&mut self) {
         let Some(u) = &self.usd else { return };
-        let mut eff = vec![true; u.nodes.len()];
-        for i in 0..u.nodes.len() {
-            eff[i] = u.vis[i] && u.nodes[i].parent.map_or(true, |p| eff[p]);
-        }
+        let eff = effective_visibility(u);
         let index: HashMap<u32, usize> = self.objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
         for c in &u.chunks {
             if let Some(&oi) = index.get(&c.obj) {
@@ -519,6 +546,37 @@ impl App {
         let u = self.usd.as_ref()?;
         let index: HashMap<u32, usize> = self.objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
         let mut bounds: Option<(scene::P3, scene::P3)> = None;
+        let mut grow = |mn: scene::P3, mx: scene::P3| {
+            bounds = Some(match bounds {
+                None => (mn, mx),
+                Some((a, b)) => (a.inf(&mn), b.sup(&mx)),
+            });
+        };
+        // Instanced geometry: any instance with a part under `root`
+        let mut in_subtree = vec![false; u.nodes.len()];
+        let mut stack = vec![root];
+        while let Some(n) = stack.pop() {
+            in_subtree[n] = true;
+            stack.extend(&u.nodes[n].children);
+        }
+        let binding_hit: Vec<bool> = u.bindings.iter().map(|b| b.nodes.iter().any(|&n| in_subtree.get(n) == Some(&true))).collect();
+        for inst in u.instances.iter() {
+            if !binding_hit.get(inst.map as usize).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some((mn, mx)) = u.blas.get(inst.blas as usize).and_then(|b| b.bounds) else { continue };
+            let xf = scene::Affine::from_rows(&inst.xform);
+            for k in 0..8 {
+                let c = scene::P3::new(
+                    if k & 1 != 0 { mx.x } else { mn.x },
+                    if k & 2 != 0 { mx.y } else { mn.y },
+                    if k & 4 != 0 { mx.z } else { mn.z },
+                );
+                let w = xf.point(&c);
+                grow(w, w);
+            }
+        }
+        // Flat geometry
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
             stack.extend(&u.nodes[n].children);
@@ -526,10 +584,7 @@ impl App {
                 let Some(&oi) = index.get(&u.chunks[ci].obj) else { continue };
                 for g in self.objects[oi].geoms.iter() {
                     let bb = g.aabb();
-                    bounds = Some(match bounds {
-                        None => (bb.min, bb.max),
-                        Some((mn, mx)) => (mn.inf(&bb.min), mx.sup(&bb.max)),
-                    });
+                    grow(bb.min, bb.max);
                 }
             }
         }
@@ -566,11 +621,28 @@ impl App {
             .filter(|o| o.visible)
             .map(|o| (o.id, o.geoms.clone()))
             .collect();
+        // Instanced geometry: prototypes are reused; only material maps (which also
+        // encode per-prim visibility) and the top-level BVH are rebuilt
+        let instancing = self.usd.as_ref().filter(|u| !u.instances.is_empty()).map(|u| {
+            let eff = effective_visibility(u);
+            let maps = u
+                .bindings
+                .iter()
+                .map(|b| {
+                    b.materials
+                        .iter()
+                        .zip(&b.nodes)
+                        .map(|(&m, &n)| if eff.get(n).copied().unwrap_or(true) { m } else { scene::HIDDEN })
+                        .collect()
+                })
+                .collect();
+            scene::InstancingInput { blas: u.blas.clone(), instances: u.instances.clone(), maps }
+        });
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         self.building = true;
         self.pool.spawn(move || {
-            let scene = Arc::new(Scene::build(parts));
+            let scene = Arc::new(Scene::build(parts, instancing));
             let _ = tx.send(WorkerMsg::Built { build_gen, scene });
             ctx.request_repaint();
         });
@@ -606,16 +678,24 @@ impl App {
     }
 
     /// Material and texture network per material slot of the built scene.
+    /// Slots: one per flat object (in scene order), then the USD material table
+    /// (used by instanced geometry, starting at `scene.usd_slot_base`).
     fn materials_for_scene(&self) -> (Vec<Material>, Vec<Option<Arc<ShadingNetwork>>>) {
         let by_id: HashMap<u32, &SceneObject> = self.objects.iter().map(|o| (o.id, o)).collect();
-        self.scene
+        let (mut mats, mut nets): (Vec<Material>, Vec<Option<Arc<ShadingNetwork>>>) = self
+            .scene
             .object_ids
             .iter()
             .map(|id| match by_id.get(id) {
                 Some(o) => (o.material, o.network.clone()),
                 None => (Material::default(), None),
             })
-            .unzip()
+            .unzip();
+        if let Some(u) = &self.usd {
+            mats.extend(u.materials.iter().map(|(_, m)| *m));
+            nets.extend(u.networks.iter().cloned());
+        }
+        (mats, nets)
     }
 
     fn frame_all(&mut self) {
@@ -883,6 +963,11 @@ impl App {
         });
         ui.checkbox(&mut self.z_up_import, "Import OBJ/STL as Z-up (convert to Y-up)");
         ui.checkbox(&mut self.usd_apply_dome, "USD: use DomeLight as environment");
+        ui.horizontal(|ui| {
+            ui.label("USD: max triangles");
+            ui.add(egui::DragValue::new(&mut self.usd_max_tris_m).range(0..=10_000).suffix(" M"))
+                .on_hover_text("Memory guard for huge stages: import stops after this many triangles (0 = unlimited).\nRoughly 250–400 bytes per triangle today, because instances are expanded.");
+        });
         if self.loading > 0 {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -1123,10 +1208,12 @@ impl App {
         let source_geo: usize =
             self.objects.iter().map(|o| o.geoms.capacity() * std::mem::size_of::<scene::Geom>()).sum();
         let (shapes, bvh_nodes) = self.scene.memory();
+        let (proto_geo, proto_bvh, instance_bytes) = self.scene.instancing_memory();
         // Textures are shared between materials: count each once
         let mut seen: HashSet<*const texturing::Texture> = HashSet::new();
         let mut textures = 0usize;
-        for net in self.objects.iter().filter_map(|o| o.network.as_ref()) {
+        let usd_nets = self.usd.iter().flat_map(|u| u.networks.iter().flatten());
+        for net in self.objects.iter().filter_map(|o| o.network.as_ref()).chain(usd_nets) {
             for t in net.textures() {
                 if seen.insert(Arc::as_ptr(t)) {
                     textures += t.bytes();
@@ -1137,8 +1224,9 @@ impl App {
         (
             self.process_mem,
             vec![
-                ("geometry", source_geo + shapes),
-                ("BVH", bvh_nodes),
+                ("geometry", source_geo + shapes + proto_geo),
+                ("BVH", bvh_nodes + proto_bvh),
+                ("instances", instance_bytes),
                 ("textures", textures),
                 ("env map", env),
                 ("image", self.image_bytes),
@@ -1158,8 +1246,21 @@ impl App {
 
         // 1: scene + acceleration structure
         ui.horizontal(|ui| {
-            ui.label(label("Primitives"));
-            ui.label(value(format!("{} tris · {} spheres · {} objects", fmt_count(s.triangles), fmt_count(s.spheres), self.objects.len())));
+            ui.label(label("Geometry"));
+            let total = s.triangles + s.instanced_triangles;
+            let text = if s.instances.is_empty() {
+                format!("{} tris · {} spheres · {} objects", fmt_count(total), fmt_count(s.spheres), self.objects.len())
+            } else {
+                format!(
+                    "{} tris ({} stored) · {} instances of {} prototypes · {} spheres",
+                    fmt_count(total),
+                    fmt_count(s.unique_triangles),
+                    fmt_count(s.instances.len()),
+                    s.blas.len(),
+                    fmt_count(s.spheres)
+                )
+            };
+            ui.label(value(text));
             ui.label(label("BVH"));
             ui.label(value(format!("{} nodes · {:.1} ms build", fmt_count(s.node_count), s.build_time.as_secs_f64() * 1000.0)));
         });
@@ -1220,11 +1321,13 @@ impl App {
             ui.label(format!("{}  (upAxis {}{})", u.name, u.up_axis, mpu));
             ui.label(
                 egui::RichText::new(format!(
-                    "{} prims · {} primitives · {} materials · {} instances · {} texture files · {:.0} ms",
+                    "{} prims · {} triangles ({} stored) · {} materials · {} instances of {} prototypes · {} texture files · {:.0} ms",
                     fmt_count(u.nodes.len().saturating_sub(1)),
-                    fmt_count(u.stats.primitives),
+                    fmt_count(u.stats.triangles),
+                    fmt_count(u.stats.unique_triangles),
                     u.materials.len(),
-                    fmt_count(u.stats.instances),
+                    fmt_count(u.stats.render_instances),
+                    u.blas.len(),
                     u.stats.textures,
                     u.stats.load_ms
                 ))
@@ -1292,9 +1395,10 @@ impl App {
                 }
                 let tags = if tags.is_empty() { String::new() } else { format!("  [{}]", tags.join(", ")) };
                 ui.label(format!(
-                    "{ty}{tags}\n{} primitives in subtree · {} children",
+                    "{ty}{tags}\n{} descendant prims · {} children · {} triangles",
                     fmt_count(u.subtree_prims[sel]),
-                    n.children.len()
+                    n.children.len(),
+                    fmt_count(u.subtree_tris[sel])
                 ));
 
                 let camera = u.cameras.iter().find(|c| c.name == n.path).cloned();
@@ -1486,6 +1590,15 @@ impl App {
     }
 }
 
+/// Effective visibility per hierarchy node: its toggle AND every ancestor's.
+fn effective_visibility(u: &UsdState) -> Vec<bool> {
+    let mut eff = vec![true; u.nodes.len()];
+    for i in 0..u.nodes.len() {
+        eff[i] = u.vis[i] && u.nodes[i].parent.map_or(true, |p| eff[p]);
+    }
+    eff
+}
+
 /// Human-readable byte count.
 fn fmt_bytes(b: usize) -> String {
     let b = b as f64;
@@ -1549,8 +1662,12 @@ fn node_row(ui: &mut egui::Ui, u: &mut UsdState, i: usize, vis_changed: &mut boo
     if f.instance {
         info.push_str(" · instance");
     }
+    // Groups show how many prims they contain; anything with geometry shows its triangles
     if u.subtree_prims[i] > 0 {
-        info.push_str(&format!(" · {}", fmt_count(u.subtree_prims[i])));
+        info.push_str(&format!(" · {} prims", fmt_count(u.subtree_prims[i])));
+    }
+    if u.subtree_tris[i] > 0 {
+        info.push_str(&format!(" · {} tris", fmt_count(u.subtree_tris[i])));
     }
     if !info.is_empty() {
         ui.label(egui::RichText::new(info).weak().small());

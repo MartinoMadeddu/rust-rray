@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use bvh::aabb::{Aabb, Bounded};
 use bvh::bounding_hierarchy::{BHShape, BoundingHierarchy};
 use bvh::bvh::Bvh;
-use nalgebra::{Point3, Vector3};
+use nalgebra::{Matrix3, Point3, Vector3};
 use rayon::prelude::*;
 
 use crate::shading::network::ShadingNetwork;
@@ -251,26 +251,187 @@ pub fn fmt_count(n: usize) -> String {
     }
 }
 
-/// Immutable, shareable (Arc) render scene: flat shape list + BVH.
+// ---------------------------------------------------------------------------
+// Instancing: prototypes (BLAS) + instances + top-level BVH (TLAS)
+// ---------------------------------------------------------------------------
+
+/// Bottom-level acceleration structure: one prototype's geometry, stored once in
+/// its local space. Each shape's `material` is the prototype-local *part* index;
+/// instances map parts to scene material slots.
+pub struct Blas {
+    pub shapes: Vec<Shape>,
+    pub bvh: Option<Bvh<f32, 3>>,
+    pub bounds: Option<(P3, P3)>,
+    /// Number of primitives in each part (for per-prim triangle counts)
+    pub part_counts: Vec<usize>,
+    pub triangles: usize,
+    pub spheres: usize,
+}
+
+impl Blas {
+    /// Build from parts (each part = the geometry of one prim/material pair).
+    pub fn build(parts: Vec<Vec<Geom>>) -> Blas {
+        let part_counts: Vec<usize> = parts.iter().map(Vec::len).collect();
+        let mut shapes: Vec<Shape> = parts
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, part)| part.into_iter().map(move |g| Shape::new(g, i as u32)))
+            .collect();
+        let bvh = (!shapes.is_empty()).then(|| Bvh::build_par(&mut shapes));
+        let bounds = bounds_of(shapes.iter().map(|s| &s.aabb));
+        let triangles = shapes.iter().filter(|s| matches!(s.geom, Geom::Triangle { .. })).count();
+        let spheres = shapes.len() - triangles;
+        Blas { shapes, bvh, bounds, part_counts, triangles, spheres }
+    }
+
+    /// (primitive bytes, BVH node bytes)
+    pub fn memory(&self) -> (usize, usize) {
+        (
+            self.shapes.capacity() * std::mem::size_of::<Shape>(),
+            self.bvh.as_ref().map_or(0, |b| b.nodes.capacity() * std::mem::size_of::<bvh::bvh::BvhNode<f32, 3>>()),
+        )
+    }
+}
+
+fn bounds_of<'a>(boxes: impl Iterator<Item = &'a Aabb<f32, 3>>) -> Option<(P3, P3)> {
+    boxes.fold(None, |acc, b| match acc {
+        None => Some((b.min, b.max)),
+        Some((mn, mx)) => Some((mn.inf(&b.min), mx.sup(&b.max))),
+    })
+}
+
+/// Affine transform: p' = m·p + t.
+#[derive(Clone, Copy, Debug)]
+pub struct Affine {
+    pub m: Matrix3<f32>,
+    pub t: V3,
+}
+
+impl Affine {
+    /// From a row-major 3×4 matrix [m | t].
+    pub fn from_rows(r: &[f32; 12]) -> Self {
+        Self {
+            m: Matrix3::new(r[0], r[1], r[2], r[4], r[5], r[6], r[8], r[9], r[10]),
+            t: V3::new(r[3], r[7], r[11]),
+        }
+    }
+
+    #[inline]
+    pub fn point(&self, p: &P3) -> P3 {
+        P3::from(self.m * p.coords + self.t)
+    }
+
+    #[inline]
+    pub fn vector(&self, v: &V3) -> V3 {
+        self.m * v
+    }
+
+    pub fn inverse(&self) -> Option<Affine> {
+        let mi = self.m.try_inverse()?;
+        Some(Affine { m: mi, t: -(mi * self.t) })
+    }
+}
+
+/// How the app describes an instance to the scene builder.
+#[derive(Clone, Copy, Debug)]
+pub struct InstanceDesc {
+    /// Index into the prototype (BLAS) list
+    pub blas: u32,
+    /// Index into the material-map list (one map per distinct binding)
+    pub map: u32,
+    /// Object→world, row-major 3×4
+    pub xform: [f32; 12],
+}
+
+/// Everything needed to add instanced geometry to a scene build.
+pub struct InstancingInput {
+    pub blas: Vec<Arc<Blas>>,
+    pub instances: Arc<Vec<InstanceDesc>>,
+    /// Per binding: part index → material index (app-side USD material table),
+    /// or `u32::MAX` for hidden parts
+    pub maps: Vec<Vec<u32>>,
+}
+
+/// One placed prototype in the top-level BVH.
+pub struct Instance {
+    pub blas: u32,
+    pub map: u32,
+    pub xf: Affine,
+    pub inv: Affine,
+    /// World-space bounds
+    pub aabb: Aabb<f32, 3>,
+    node_index: usize,
+}
+
+impl Bounded<f32, 3> for Instance {
+    fn aabb(&self) -> Aabb<f32, 3> {
+        self.aabb
+    }
+}
+
+impl BHShape<f32, 3> for Instance {
+    fn set_bh_node_index(&mut self, index: usize) {
+        self.node_index = index;
+    }
+    fn bh_node_index(&self) -> usize {
+        self.node_index
+    }
+}
+
+/// Marks a hidden part in a material map.
+pub const HIDDEN: u32 = u32::MAX;
+
+/// Immutable, shareable (Arc) render scene: a two-level structure.
+///
+/// * flat geometry (OBJ/STL, demo, non-instanced USD) in one world-space BVH
+/// * instanced geometry: prototypes (BLAS) placed by instances in a top-level BVH
 pub struct Scene {
     pub shapes: Vec<Shape>,
     /// None when empty (bvh panics traversing an empty tree)
     pub bvh: Option<Bvh<f32, 3>>,
     pub bounds: Option<(P3, P3)>,
-    /// Material slot -> SceneObject id
+    /// Material slot -> SceneObject id (flat geometry); USD materials follow at `usd_slot_base`
     pub object_ids: Vec<u32>,
     pub triangles: usize,
     pub spheres: usize,
     pub node_count: usize,
     pub build_time: Duration,
+
+    // ---- instancing ----
+    pub blas: Vec<Arc<Blas>>,
+    pub instances: Vec<Instance>,
+    pub tlas: Option<Bvh<f32, 3>>,
+    /// Per binding: part → material slot (already offset by `usd_slot_base`) or HIDDEN
+    pub material_maps: Vec<Vec<u32>>,
+    /// First material slot of the USD material table
+    pub usd_slot_base: u32,
+    /// Triangles as seen by rays (every instance counted)
+    pub instanced_triangles: usize,
+    /// Triangles actually stored (flat + each prototype once)
+    pub unique_triangles: usize,
 }
 
 impl Scene {
-    /// Approximate memory held by the render-side scene: (primitives, BVH nodes).
+    /// Approximate memory of the flat part: (primitives, BVH nodes).
     pub fn memory(&self) -> (usize, usize) {
         let shapes = self.shapes.capacity() * std::mem::size_of::<Shape>();
         let nodes = self.bvh.as_ref().map_or(0, |b| b.nodes.capacity() * std::mem::size_of::<bvh::bvh::BvhNode<f32, 3>>());
         (shapes, nodes)
+    }
+
+    /// Approximate memory of the instancing part: (prototype primitives, prototype + top-level
+    /// BVH nodes, instance records).
+    pub fn instancing_memory(&self) -> (usize, usize, usize) {
+        let (mut geo, mut bvh) = (0, 0);
+        for b in &self.blas {
+            let (g, n) = b.memory();
+            geo += g;
+            bvh += n;
+        }
+        bvh += self.tlas.as_ref().map_or(0, |t| t.nodes.capacity() * std::mem::size_of::<bvh::bvh::BvhNode<f32, 3>>());
+        let inst = self.instances.capacity() * std::mem::size_of::<Instance>()
+            + self.material_maps.iter().map(|m| m.capacity() * 4).sum::<usize>();
+        (geo, bvh, inst)
     }
 
     pub fn empty() -> Self {
@@ -283,49 +444,87 @@ impl Scene {
             spheres: 0,
             node_count: 0,
             build_time: Duration::ZERO,
+            blas: Vec::new(),
+            instances: Vec::new(),
+            tlas: None,
+            material_maps: Vec::new(),
+            usd_slot_base: 0,
+            instanced_triangles: 0,
+            unique_triangles: 0,
         }
     }
 
-    /// Flatten objects into shapes and build the BVH in parallel.
-    pub fn build(parts: Vec<(u32, Arc<Vec<Geom>>)>) -> Scene {
+    /// Build the flat BVH from objects and the top-level BVH from instances (both in parallel).
+    /// Prototype BLASes are reused as-is: visibility changes only rebuild the cheap levels.
+    pub fn build(parts: Vec<(u32, Arc<Vec<Geom>>)>, instancing: Option<InstancingInput>) -> Scene {
         let t0 = Instant::now();
         let object_ids: Vec<u32> = parts.iter().map(|(id, _)| *id).collect();
 
         let mut shapes: Vec<Shape> = parts
             .par_iter()
             .enumerate()
-            .flat_map_iter(|(slot, (_, geoms))| {
-                geoms.iter().map(move |g| Shape::new(g.clone(), slot as u32))
-            })
+            .flat_map_iter(|(slot, (_, geoms))| geoms.iter().map(move |g| Shape::new(g.clone(), slot as u32)))
             .collect();
-
-        if shapes.is_empty() {
-            return Scene { object_ids, build_time: t0.elapsed(), ..Scene::empty() };
-        }
-
         // Parallel SAH build via the crate's rayon executor
-        let bvh = Bvh::build_par(&mut shapes);
-
-        let mut min = shapes[0].aabb.min;
-        let mut max = shapes[0].aabb.max;
-        for s in &shapes {
-            min = min.inf(&s.aabb.min);
-            max = max.sup(&s.aabb.max);
-        }
+        let bvh = (!shapes.is_empty()).then(|| Bvh::build_par(&mut shapes));
         let triangles = shapes.iter().filter(|s| matches!(s.geom, Geom::Triangle { .. })).count();
         let spheres = shapes.len() - triangles;
-        let node_count = bvh.nodes.len();
+        let mut node_count = bvh.as_ref().map_or(0, |b| b.nodes.len());
+        let mut bounds = bounds_of(shapes.iter().map(|s| &s.aabb));
 
-        Scene {
-            shapes,
-            bvh: Some(bvh),
-            bounds: Some((min, max)),
-            object_ids,
-            triangles,
-            spheres,
-            node_count,
-            build_time: t0.elapsed(),
+        let usd_slot_base = object_ids.len() as u32;
+        let mut scene = Scene { usd_slot_base, ..Scene::empty() };
+        if let Some(input) = instancing {
+            let maps: Vec<Vec<u32>> = input
+                .maps
+                .into_iter()
+                .map(|m| m.into_iter().map(|x| if x == HIDDEN { HIDDEN } else { x + usd_slot_base }).collect())
+                .collect();
+            let blas = input.blas;
+            let mut instances: Vec<Instance> = input
+                .instances
+                .par_iter()
+                .filter_map(|d| {
+                    let b = blas.get(d.blas as usize)?;
+                    let (mn, mx) = b.bounds?;
+                    let map = maps.get(d.map as usize)?;
+                    if map.iter().all(|&x| x == HIDDEN) {
+                        return None; // fully hidden: not in the TLAS at all
+                    }
+                    let xf = Affine::from_rows(&d.xform);
+                    let inv = xf.inverse()?;
+                    let mut wmin = P3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+                    let mut wmax = P3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+                    for k in 0..8 {
+                        let c = P3::new(
+                            if k & 1 != 0 { mx.x } else { mn.x },
+                            if k & 2 != 0 { mx.y } else { mn.y },
+                            if k & 4 != 0 { mx.z } else { mn.z },
+                        );
+                        let w = xf.point(&c);
+                        wmin = wmin.inf(&w);
+                        wmax = wmax.sup(&w);
+                    }
+                    Some(Instance { blas: d.blas, map: d.map, xf, inv, aabb: Aabb::with_bounds(wmin, wmax), node_index: 0 })
+                })
+                .collect();
+            let tlas = (!instances.is_empty()).then(|| Bvh::build_par(&mut instances));
+            node_count += tlas.as_ref().map_or(0, |t| t.nodes.len());
+            if let Some(ib) = bounds_of(instances.iter().map(|i| &i.aabb)) {
+                bounds = Some(match bounds {
+                    None => ib,
+                    Some((mn, mx)) => (mn.inf(&ib.0), mx.sup(&ib.1)),
+                });
+            }
+            scene.instanced_triangles = instances.iter().map(|i| blas[i.blas as usize].triangles).sum();
+            scene.unique_triangles = blas.iter().map(|b| b.triangles).sum();
+            scene.blas = blas;
+            scene.instances = instances;
+            scene.tlas = tlas;
+            scene.material_maps = maps;
         }
+        scene.unique_triangles += triangles;
+        Scene { shapes, bvh, bounds, object_ids, triangles, spheres, node_count, build_time: t0.elapsed(), ..scene }
     }
 }
 
