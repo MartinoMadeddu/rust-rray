@@ -74,6 +74,64 @@ impl Camera {
     }
 }
 
+impl Camera {
+    /// The orbit camera as a renderer view (vertical FOV, no roll).
+    pub fn view(&self, width: usize, height: usize) -> View {
+        let (fwd, right, up) = self.basis();
+        let tan_y = (self.fov_deg.to_radians() * 0.5).tan();
+        let tan_x = tan_y * width as f32 / height.max(1) as f32;
+        View { eye: self.eye(), fwd, right, up, tan_x, tan_y, offset: [0.0, 0.0] }
+    }
+}
+
+/// What the renderer actually uses as a camera: a pinhole with its full basis
+/// (so roll is kept) and the film window as half-extent tangents plus offsets.
+/// The GUI orbit camera and USD cameras both produce one.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub eye: P3,
+    pub fwd: V3,
+    pub right: V3,
+    pub up: V3,
+    /// tan(half horizontal / vertical field of view)
+    pub tan_x: f32,
+    pub tan_y: f32,
+    /// Film offset in tangent units (USD aperture offsets / focal length)
+    pub offset: [f32; 2],
+}
+
+impl View {
+    /// Primary ray direction for film coordinates in [-1, 1] (x right, y up).
+    #[inline]
+    pub fn direction(&self, sx: f32, sy: f32) -> V3 {
+        self.fwd + self.right * (sx * self.tan_x + self.offset[0]) + self.up * (sy * self.tan_y + self.offset[1])
+    }
+
+    /// USD camera: full transform basis, apertures and offsets. When the image
+    /// aspect differs from the film back, the aperture is expanded to fit
+    /// (USD's default `expandAperture` conform policy).
+    pub fn from_usd(cam: &crate::usd::UsdCamera, width: usize, height: usize) -> View {
+        let f = cam.focal_length.max(1e-6);
+        let mut tan_x = cam.h_aperture / (2.0 * f);
+        let mut tan_y = cam.v_aperture / (2.0 * f);
+        let image_aspect = width as f32 / height.max(1) as f32;
+        if tan_x / tan_y < image_aspect {
+            tan_x = tan_y * image_aspect;
+        } else {
+            tan_y = tan_x / image_aspect;
+        }
+        View {
+            eye: cam.eye,
+            fwd: cam.forward,
+            right: cam.right,
+            up: cam.up,
+            tan_x,
+            tan_y,
+            offset: [cam.h_offset / f, cam.v_offset / f],
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Settings / job / output
 // ---------------------------------------------------------------------------
@@ -135,9 +193,7 @@ pub struct RenderSettings {
     pub usd_lights: bool,
     pub usd_light_scale: f32,
 
-    // Film
-    pub exposure: f32,
-    pub filmic: bool,
+    // Film (render-side; the display transform lives in `display::ViewTransform`)
     /// Max per-sample value (firefly suppression), 0 = off
     pub clamp: f32,
 
@@ -170,8 +226,6 @@ impl Default for RenderSettings {
             viewport_spp: 1,
             usd_lights: true,
             usd_light_scale: 1.0,
-            exposure: 0.0,
-            filmic: true,
             clamp: 20.0,
             heatmap_max: 64,
             sampler: SamplerKind::ZSobol,
@@ -184,7 +238,7 @@ pub struct RenderJob {
     pub generation: u64,
     pub width: usize,
     pub height: usize,
-    pub camera: Camera,
+    pub view: View,
     pub settings: RenderSettings,
     pub materials: Vec<Material>,
     /// Per material slot: optional texture/node network
@@ -204,8 +258,10 @@ pub struct RenderOutput {
     pub generation: u64,
     pub width: usize,
     pub height: usize,
-    /// RGBA8
-    pub pixels: Vec<u8>,
+    /// Linear, scene-referred RGBA (alpha = camera-ray coverage)
+    pub linear: Vec<f32>,
+    /// Diagnostic (non-radiance) image: display without the view transform
+    pub raw: bool,
     pub elapsed: Duration,
     pub rays: u64,
     pub counters: RayCounters,
@@ -243,18 +299,21 @@ pub struct ProgressImage {
     pub bucket: usize,
     /// Bucket grid cells in render order (square spiral from the centre)
     pub order: Vec<(usize, usize)>,
-    /// RGBA8, pre-filled with an upscaled preview so unfinished areas aren't black
-    pub pixels: Mutex<Vec<u8>>,
+    /// Linear RGBA: finished buckets, and an upscaled preview elsewhere so
+    /// unfinished areas aren't black
+    pub linear: Mutex<Vec<f32>>,
+    /// Diagnostic render (shown without the view transform)
+    pub raw: bool,
     pub dirty: AtomicBool,
     /// Per worker: index into `order` + 1 of the bucket being rendered (0 = idle)
     pub active: Vec<AtomicU32>,
 }
 
 impl ProgressImage {
-    pub fn new(width: usize, height: usize, bucket: usize, underlay: Option<(usize, usize, &[u8])>, workers: usize) -> Self {
+    pub fn new(width: usize, height: usize, bucket: usize, underlay: Option<(usize, usize, &[f32])>, workers: usize, raw: bool) -> Self {
         let bucket = bucket.max(8);
         let (bx, by) = (width.div_ceil(bucket), height.div_ceil(bucket));
-        let mut pixels = vec![0u8; width * height * 4];
+        let mut linear = vec![0f32; width * height * 4];
         // Nearest-neighbour upscale of the last image shown (typically the interaction preview)
         match underlay {
             Some((uw, uh, src)) if uw > 0 && uh > 0 && src.len() == uw * uh * 4 => {
@@ -263,18 +322,19 @@ impl ProgressImage {
                     for x in 0..width {
                         let sx = (x * uw / width).min(uw - 1);
                         let (d, s) = ((y * width + x) * 4, (sy * uw + sx) * 4);
-                        pixels[d..d + 4].copy_from_slice(&src[s..s + 4]);
+                        linear[d..d + 4].copy_from_slice(&src[s..s + 4]);
                     }
                 }
             }
-            _ => pixels.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[18, 18, 18, 255])),
+            _ => linear.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[0.005, 0.005, 0.005, 1.0])),
         }
         Self {
             width,
             height,
             bucket,
             order: spiral_order(bx, by),
-            pixels: Mutex::new(pixels),
+            linear: Mutex::new(linear),
+            raw,
             dirty: AtomicBool::new(true),
             active: (0..workers.max(1)).map(|_| AtomicU32::new(0)).collect(),
         }
@@ -329,16 +389,12 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     let s = &job.settings;
     let lights: &[Light] = if s.usd_lights { &job.lights } else { &[] };
     // Ray-cone spread per pixel (radians), for texture mip selection
-    let pixel_spread = 2.0 * (job.camera.fov_deg.to_radians() * 0.5).tan() / h as f32;
+    let view = job.view;
+    let pixel_spread = 2.0 * view.tan_y / h as f32;
     let tracer = Tracer::new(&job.scene, &job.materials, &job.networks, s, job.env.as_deref(), lights, job.fast, pixel_spread);
 
-    let eye = job.camera.eye();
-    let (fwd, right, up) = job.camera.basis();
-    let aspect = w as f32 / h as f32;
-    let tan_half = (job.camera.fov_deg.to_radians() * 0.5).tan();
     let spp = s.spp.max(1);
     let shaded = s.mode == RenderMode::Shaded;
-    let exposure = 2f32.powf(s.exposure);
     let sampler = SamplerSetup::new(s.sampler, spp, w, h, 0x5eed_1234_abcd_0001);
 
     // Summed per bucket / scanline to keep atomic traffic low
@@ -357,16 +413,18 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     progress.store(0, Ordering::Relaxed);
     let cancelled = || current_gen.load(Ordering::Relaxed) != job.generation;
 
-    // One pixel: spp camera paths, clamp, average, tonemap
-    let pixel = |x: usize, y: usize, stats: &mut Stats| -> [u8; 4] {
+    // One pixel: spp camera paths, firefly clamp, average. Linear RGBA out.
+    let pixel = |x: usize, y: usize, stats: &mut Stats| -> [f32; 4] {
         let mut acc = V3::zeros();
+        let mut coverage = 0.0f32;
         for si in 0..spp {
             let mut ps = PathSampler::new(&sampler, x as u32, y as u32, si);
             let [jx, jy] = if spp == 1 { [0.5, 0.5] } else { ps.camera() };
-            let px = (2.0 * (x as f32 + jx) / w as f32 - 1.0) * aspect * tan_half;
-            let py = (1.0 - 2.0 * (y as f32 + jy) / h as f32) * tan_half;
-            let ray = Ray::new(eye, fwd + right * px + up * py);
-            let mut c = tracer.radiance(&ray, &mut ps, stats);
+            let sx = 2.0 * (x as f32 + jx) / w as f32 - 1.0;
+            let sy = 1.0 - 2.0 * (y as f32 + jy) / h as f32;
+            let ray = Ray::new(view.eye, view.direction(sx, sy));
+            let (mut c, hit) = tracer.radiance(&ray, &mut ps, stats);
+            coverage += hit;
             if !c.iter().all(|v| v.is_finite()) {
                 c = V3::zeros();
             }
@@ -378,17 +436,11 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
             }
             acc += c;
         }
-        let mut c = acc / spp as f32;
-        if shaded {
-            c *= exposure;
-            if s.filmic {
-                c = c.map(aces);
-            }
-        }
-        [to_u8(c.x, shaded), to_u8(c.y, shaded), to_u8(c.z, shaded), 255]
+        let c = acc / spp as f32;
+        [c.x, c.y, c.z, coverage / spp as f32]
     };
 
-    let pixels: Vec<u8> = match &job.buckets {
+    let linear: Vec<f32> = match &job.buckets {
         // Spiral buckets: workers pull buckets in order from a shared counter
         Some(img) if img.width == w && img.height == h => {
             let next = AtomicUsize::new(0);
@@ -399,7 +451,7 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                 for wi in 0..workers {
                     scope.spawn(move |_| {
                         let mut stats = Stats::default();
-                        let mut buf: Vec<u8> = Vec::new();
+                        let mut lin: Vec<f32> = Vec::new();
                         loop {
                             if cancelled() {
                                 break;
@@ -410,18 +462,18 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                             }
                             img.active[wi].store(k as u32 + 1, Ordering::Relaxed);
                             let (x0, y0, x1, y1) = img.rect(k);
-                            buf.clear();
+                            lin.clear();
                             for y in y0..y1 {
                                 for x in x0..x1 {
-                                    buf.extend_from_slice(&pixel(x, y, &mut stats));
+                                    lin.extend_from_slice(&pixel(x, y, &mut stats));
                                 }
                             }
+                            let row = (x1 - x0) * 4;
                             {
-                                let mut fb = img.pixels.lock().unwrap();
-                                let row = (x1 - x0) * 4;
+                                let mut lb = img.linear.lock().unwrap();
                                 for (r, y) in (y0..y1).enumerate() {
                                     let d = (y * w + x0) * 4;
-                                    fb[d..d + row].copy_from_slice(&buf[r * row..(r + 1) * row]);
+                                    lb[d..d + row].copy_from_slice(&lin[r * row..(r + 1) * row]);
                                 }
                             }
                             img.dirty.store(true, Ordering::Release);
@@ -435,13 +487,13 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
             if cancelled() {
                 return None;
             }
-            let fb = img.pixels.lock().unwrap().clone();
-            fb
+            let lb = img.linear.lock().unwrap().clone();
+            lb
         }
         // Scanlines (interaction previews): work-stealing balances cheap and dense rows
         _ => {
-            let mut pixels = vec![0u8; w * h * 4];
-            pixels.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+            let mut linear = vec![0f32; w * h * 4];
+            linear.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
                 if cancelled() {
                     return;
                 }
@@ -452,7 +504,7 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                 flush(&stats);
                 progress.fetch_add(1, Ordering::Relaxed);
             });
-            pixels
+            linear
         }
     };
 
@@ -473,7 +525,8 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
         generation: job.generation,
         width: w,
         height: h,
-        pixels,
+        linear,
+        raw: !shaded,
         elapsed: start.elapsed(),
         rays: counters.total(),
         counters,
@@ -625,23 +678,24 @@ impl<'a> Tracer<'a> {
         V3::new(c * d.x + s * d.z, d.y, -s * d.x + c * d.z)
     }
 
-    fn radiance(&self, ray: &Ray<f32, 3>, ps: &mut PathSampler, stats: &mut Stats) -> V3 {
+    /// Linear radiance along a camera ray, plus coverage (1 if it hit geometry).
+    fn radiance(&self, ray: &Ray<f32, 3>, ps: &mut PathSampler, stats: &mut Stats) -> (V3, f32) {
         match self.s.mode {
             RenderMode::Shaded if self.fast => self.shade_viewport(ray, stats),
             RenderMode::Shaded => self.trace_path(ray, ps, stats),
             RenderMode::Normals => match self.closest_hit(ray, stats) {
-                Some(h) => (h.n + V3::repeat(1.0)) * 0.5,
-                None => V3::repeat(0.05),
+                Some(h) => ((h.n + V3::repeat(1.0)) * 0.5, 1.0),
+                None => (V3::repeat(0.05), 0.0),
             },
             RenderMode::BvhHeatmap => {
                 let before = stats.rt.tri_tests;
-                let _ = self.closest_hit(ray, stats);
-                heat((stats.rt.tri_tests - before) as f32 / self.s.heatmap_max.max(1) as f32)
+                let hit = self.closest_hit(ray, stats).is_some();
+                (heat((stats.rt.tri_tests - before) as f32 / self.s.heatmap_max.max(1) as f32), hit as u8 as f32)
             }
             RenderMode::NodeHeatmap => {
                 let before = stats.rt.nodes;
-                let _ = self.closest_hit(ray, stats);
-                heat((stats.rt.nodes - before) as f32 / self.s.heatmap_max.max(1) as f32)
+                let hit = self.closest_hit(ray, stats).is_some();
+                (heat((stats.rt.nodes - before) as f32 / self.s.heatmap_max.max(1) as f32), hit as u8 as f32)
             }
         }
     }
@@ -862,16 +916,17 @@ impl<'a> Tracer<'a> {
     /// sampling. Direct light from each light's centre (optional shadow ray),
     /// environment from the prefiltered irradiance map plus one mirror lookup,
     /// and glass simply lets the scene behind show through (unrefracted).
-    fn shade_viewport(&self, primary: &Ray<f32, 3>, stats: &mut Stats) -> V3 {
+    fn shade_viewport(&self, primary: &Ray<f32, 3>, stats: &mut Stats) -> (V3, f32) {
         let shadows = self.s.shadows && self.s.viewport_shadows;
         let mut ray = Ray::new(primary.origin, primary.direction);
         let mut throughput = V3::repeat(1.0);
         let mut color = V3::zeros();
         let mut travelled = 0.0f32;
+        let mut covered = false;
         for pass in 0..6 {
             let Some(h) = self.closest_hit(&ray, stats) else {
                 let bg = if pass == 0 { self.camera_background(&ray.direction) } else { self.env_light(&ray.direction) };
-                return color + throughput.component_mul(&bg);
+                return (color + throughput.component_mul(&bg), if covered { 1.0 } else { 0.0 });
             };
             travelled += h.t;
             let mat = self.material(&h, travelled * self.pixel_spread);
@@ -879,6 +934,7 @@ impl<'a> Tracer<'a> {
                 ray = Ray::new(self.offset(&h, &ray.direction), ray.direction);
                 continue;
             }
+            covered = true;
             let state = State::new(h.p, h.n, -ray.direction, h.front);
             let bsdf = OpenPbrBsdf::prepare(&mat, &state, None, 0.5);
             let mut c = bsdf.emission;
@@ -926,12 +982,12 @@ impl<'a> Tracer<'a> {
             color += throughput.component_mul(&c);
             // Let transmissive surfaces show what's behind them, straight through
             if p.transmission.max() < 0.01 {
-                return color;
+                return (color, 1.0);
             }
             throughput = throughput.component_mul(&p.transmission);
             ray = Ray::new(self.offset(&h, &ray.direction), ray.direction);
         }
-        color
+        (color, if covered { 1.0 } else { 0.0 })
     }
 
     /// Unidirectional path tracer with next-event estimation.
@@ -940,7 +996,7 @@ impl<'a> Tracer<'a> {
     /// * the environment is sampled explicitly *and* reached by BSDF samples,
     ///   combined with the balance heuristic (MIS)
     /// * glass interiors attenuate by Beer's law; dispersion locks the path to one channel
-    fn trace_path(&self, primary: &Ray<f32, 3>, ps: &mut PathSampler, stats: &mut Stats) -> V3 {
+    fn trace_path(&self, primary: &Ray<f32, 3>, ps: &mut PathSampler, stats: &mut Stats) -> (V3, f32) {
         let max_depth = self.s.max_bounces;
         let n_env = self.s.ibl_samples.max(1);
         let mut ray = Ray::new(primary.origin, primary.direction);
@@ -954,6 +1010,8 @@ impl<'a> Tracer<'a> {
         // Ray cone: width at the current origin and angular spread (grows after bounces)
         let mut cone_width = 0.0f32;
         let mut cone_spread = self.pixel_spread;
+        // Alpha: did the camera ray land on a (non-cutout) surface?
+        let mut covered = false;
 
         loop {
             let Some(h) = self.closest_hit(&ray, stats) else {
@@ -988,6 +1046,9 @@ impl<'a> Tracer<'a> {
                 continue;
             }
 
+            if depth == 0 {
+                covered = true;
+            }
             let state = State::new(h.p, h.n, -ray.direction, h.front);
             let bsdf = OpenPbrBsdf::prepare(&mat, &state, channel, ps.get1(dim::CHANNEL));
             if let Some(w) = bsdf.channel_weight {
@@ -1027,7 +1088,7 @@ impl<'a> Tracer<'a> {
                 break;
             }
         }
-        radiance
+        (radiance, if covered { 1.0 } else { 0.0 })
     }
 
     /// Next-event estimation: sun, USD lights and the environment.
@@ -1110,18 +1171,6 @@ fn cone_sample(axis: &V3, half: f32, u: [f32; 2]) -> V3 {
     let t = axis.cross(&a).normalize();
     let b = axis.cross(&t);
     (t * (sin_t * phi.cos()) + b * (sin_t * phi.sin()) + axis * cos_t).normalize()
-}
-
-/// ACES filmic approximation (Narkowicz 2015)
-fn aces(x: f32) -> f32 {
-    let x = x.max(0.0);
-    ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
-}
-
-fn to_u8(v: f32, gamma: bool) -> u8 {
-    let v = v.clamp(0.0, 1.0);
-    let v = if gamma { v.powf(1.0 / 2.2) } else { v };
-    (v * 255.0 + 0.5) as u8
 }
 
 /// Jet-style colormap: blue (few tests) -> red (many tests)

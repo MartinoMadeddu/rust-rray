@@ -1,11 +1,7 @@
-mod envmap;
-mod render;
-mod rt;
-mod sampling;
-mod scene;
-mod shading;
-mod texturing;
-mod usd;
+//! Interactive GUI front end for the `bvh_raytracer` library (see `src/lib.rs`).
+
+use bvh_raytracer::display::ViewTransform;
+use bvh_raytracer::{envmap, output, render, sampling, scene, shading, texturing, usd};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -177,8 +173,11 @@ struct App {
     last_counters: Option<RayCounters>,
     /// Bucket framebuffer of the render in flight (displayed as buckets finish)
     partial: Option<Arc<ProgressImage>>,
-    /// Last image put on screen (underlay for the next bucket render)
-    last_shown: Option<(usize, usize, Arc<Vec<u8>>)>,
+    /// Last linear image put on screen (w, h, RGBA, raw): redisplayed when the
+    /// viewer transform changes, and the underlay for the next bucket render
+    shown: Option<(usize, usize, Arc<Vec<f32>>, bool)>,
+    /// Viewer transform (display only; never affects the render)
+    view: ViewTransform,
     /// Bytes of the displayed image + the last final render kept for saving
     image_bytes: usize,
     /// Every texture loaded so far (reused across stage reloads and mode switches)
@@ -250,7 +249,8 @@ impl App {
             render_info: String::new(),
             last_counters: None,
             partial: None,
-            last_shown: None,
+            shown: None,
+            view: ViewTransform::default(),
             image_bytes: 0,
             texture_cache: HashMap::new(),
             texture_failed: HashSet::new(),
@@ -756,15 +756,16 @@ impl App {
         let (materials, networks) = self.materials_for_scene();
         // Final renders (viewport and render mode) fill in as spiral buckets
         let buckets = (!preview).then(|| {
-            let underlay = self.last_shown.as_ref().map(|(w, h, px)| (*w, *h, px.as_slice()));
-            Arc::new(ProgressImage::new(width, height, self.settings.bucket_size as usize, underlay, self.threads))
+            let underlay = self.shown.as_ref().map(|(w, h, px, _)| (*w, *h, px.as_slice()));
+            let raw = self.settings.mode != RenderMode::Shaded;
+            Arc::new(ProgressImage::new(width, height, self.settings.bucket_size as usize, underlay, self.threads, raw))
         });
         self.partial = buckets.clone();
         let job = RenderJob {
             generation,
             width,
             height,
-            camera: self.camera,
+            view: self.camera.view(width, height),
             settings,
             materials,
             networks,
@@ -806,13 +807,8 @@ impl App {
                         continue; // stale
                     }
                     self.rendering = false;
-                    let img = egui::ColorImage::from_rgba_unmultiplied([out.width, out.height], &out.pixels);
-                    match &mut self.texture {
-                        Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
-                        None => {
-                            self.texture = Some(ctx.load_texture("render", img, egui::TextureOptions::LINEAR))
-                        }
-                    }
+                    self.shown = Some((out.width, out.height, Arc::new(out.linear.clone()), out.raw));
+                    self.upload_shown(ctx);
                     let secs = out.elapsed.as_secs_f64().max(1e-9);
                     self.render_info = format!(
                         "{}{}×{} in {:.1} ms\n{:.2} Mrays/s on {} threads",
@@ -824,13 +820,12 @@ impl App {
                         self.threads,
                     );
                     self.last_counters = Some(out.counters);
-                    let shown = out.pixels.len();
-                    self.last_shown = Some((out.width, out.height, Arc::new(out.pixels.clone())));
+                    let shown = out.linear.len() * 4;
                     self.partial = None;
                     if !out.preview {
                         self.last_final = Some(out);
                     }
-                    self.image_bytes = shown + self.last_final.as_ref().map_or(0, |f| f.pixels.len());
+                    self.image_bytes = shown + self.last_final.as_ref().map_or(0, |f| f.linear.len() * 4);
                 }
                 WorkerMsg::Loaded { path, result } => {
                     self.loading = self.loading.saturating_sub(1);
@@ -936,22 +931,40 @@ impl App {
         }
     }
 
+    /// Show the current linear image through the viewer transform.
+    fn upload_shown(&mut self, ctx: &egui::Context) {
+        let Some((w, h, lin, raw)) = &self.shown else { return };
+        let px = self.view.image(lin, *raw);
+        let img = egui::ColorImage::from_rgba_unmultiplied([*w, *h], &px);
+        match &mut self.texture {
+            Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+            None => self.texture = Some(ctx.load_texture("render", img, egui::TextureOptions::LINEAR)),
+        }
+    }
+
+    /// Viewer transform changed: re-encode what's on screen (never re-renders).
+    fn redisplay(&mut self, ctx: &egui::Context) {
+        match (&self.partial, self.rendering) {
+            (Some(p), true) => p.dirty.store(true, Ordering::Release),
+            _ => self.upload_shown(ctx),
+        }
+    }
+
+    /// Save the last final render: .exr keeps linear radiance, .png/.tif/.jpg the display view.
     fn save_png(&mut self) {
         let Some(out) = &self.last_final else { return };
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG image", &["png"])
-            .set_file_name("render.png")
+            .add_filter("OpenEXR (linear)", &["exr"])
+            .add_filter("PNG (display)", &["png"])
+            .add_filter("JPEG (display)", &["jpg", "jpeg"])
+            .set_file_name("render.exr")
             .save_file()
         else {
             return;
         };
-        let result = image::save_buffer(
-            &path,
-            &out.pixels,
-            out.width as u32,
-            out.height as u32,
-            image::ExtendedColorType::Rgba8,
-        );
+        // EXR stays linear; 8-bit formats get what the viewer currently shows
+        let display = self.view.image(&out.linear, out.raw);
+        let result = output::write_image(&path, out.width, out.height, &out.linear, &display);
         self.status = match result {
             Ok(()) => format!("Saved {}", path.display()),
             Err(e) => format!("Save failed: {e}"),
@@ -1233,7 +1246,7 @@ impl App {
             if ui.button("Frame all").clicked() {
                 self.frame_all();
             }
-            if ui.add_enabled(self.last_final.is_some(), egui::Button::new("Save PNG…")).clicked() {
+            if ui.add_enabled(self.last_final.is_some(), egui::Button::new("Save image…")).clicked() {
                 self.save_png();
             }
         });
@@ -1661,12 +1674,22 @@ impl App {
         }
 
         ui.add_space(4.0);
-        ui.add(egui::Slider::new(&mut self.settings.exposure, -6.0..=6.0).text("Exposure (EV)"));
-        ui.checkbox(&mut self.settings.filmic, "Filmic tonemap (ACES)");
         ui.add(egui::Slider::new(&mut self.settings.clamp, 0.0..=100.0).text("Firefly clamp (0 = off)"));
 
         if self.settings != before {
             self.dirty = true;
+        }
+
+        // Viewer: display transform only, applied to the linear image (no re-render)
+        ui.separator();
+        ui.heading("Viewer");
+        let view_before = self.view;
+        ui.checkbox(&mut self.view.srgb, "sRGB curve")
+            .on_hover_text("Encode linear pixels with the sRGB transfer function. Off shows raw linear values.");
+        ui.add(egui::Slider::new(&mut self.view.exposure, -6.0..=6.0).text("Exposure (EV)"));
+        ui.checkbox(&mut self.view.aces, "ACES look").on_hover_text("Optional filmic tone curve before encoding (viewer only)");
+        if self.view != view_before {
+            self.redisplay(ctx);
         }
     }
 }
@@ -1857,7 +1880,7 @@ impl eframe::App for App {
         // Show finished buckets of the render in flight
         if let (true, Some(p)) = (self.rendering, self.partial.clone()) {
             if p.dirty.swap(false, Ordering::Acquire) {
-                let px = p.pixels.lock().unwrap();
+                let px = self.view.image(&p.linear.lock().unwrap(), p.raw);
                 if px.len() == p.width * p.height * 4 {
                     let img = egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &px);
                     match &mut self.texture {

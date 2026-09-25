@@ -12,6 +12,42 @@ cargo run --release
 Linux needs the usual windowing and file-dialog dependencies. On Debian/Ubuntu:
 `sudo apt install libgtk-3-dev libxkbcommon-dev libwayland-dev`.
 
+## Command-line rendering: `rray`
+
+```sh
+cargo build --release
+./target/release/rray my_scene.usd -o renders/my_render.1001.exr -info
+```
+
+Options use MoonRay's single-dash style (`--long` also works; `_` and `-` are interchangeable):
+
+| option | meaning |
+|---|---|
+| `-in scene.usd` | input stage (also accepted positionally) |
+| `-out`, `-o image.exr` | output. `.exr` = linear half-float RGBA; `.png` / `.tif` / `.jpg` = display-transformed. Default `<scene>.exr` |
+| `-camera path` | camera prim path, or a suffix of it. Default: the RenderSettings camera, else the first camera |
+| `-frame n` | USD time code. Default: the frame number in the output name (`name.1001.exr`), else the stage start |
+| `-size W H` | resolution. Default: RenderSettings `resolution`, else 1280 720 |
+| `-res d` | resolution divisor |
+| `-spp n` / `-max-depth n` | samples per pixel (16) / path depth (4) |
+| `-sampler zsobol\|random` | sample generator |
+| `-bucket n` / `-threads n` | bucket size / thread count |
+| `-max-triangles m` | import guard in millions (0 = unlimited) |
+| `-no-dome` | ignore the stage's DomeLight |
+| `-info` | verbose progress and statistics |
+
+- **Cameras** are exact USD cameras: full transform (including roll), focal length, apertures
+  and aperture offsets. When the image aspect differs from the film back, the aperture is
+  expanded to fit, which is USD's default conform policy.
+- **Linear output:** renders are linear and scene-referred, and alpha is camera-ray coverage.
+  Nothing display-related is part of a render. The GUI's **Viewer** section (sRGB curve,
+  exposure, optional ACES look) is a display transform applied to the linear image. Changing it
+  never re-renders, and with the sRGB curve off you see the raw linear values. EXRs are always
+  written linear. 8-bit files get the viewer transform: plain sRGB from `rray`, and whatever the
+  viewer shows from the GUI.
+- **Project layout:** `src/lib.rs` is the renderer library. `src/main.rs` (GUI) and
+  `src/bin/rray.rs` (CLI) are front ends; `src/session.rs` is the headless load and render API.
+
 ## Use
 
 Click **Open mesh…** or drag `.obj` / `.stl` files onto the window. Each file becomes an

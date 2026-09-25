@@ -1,0 +1,236 @@
+//! Headless render session: load a USD stage, resolve its textures, build the
+//! scene and render frames, with no UI involved. Used by `rray`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::envmap::{self, Environment};
+use crate::render::{self, Light, ProgressImage, RenderJob, RenderOutput, RenderSettings, View};
+use crate::scene::{InstancingInput, Scene};
+use crate::shading::network::ShadingNetwork;
+use crate::shading::Material;
+use crate::texturing::{self, TextureKey};
+use crate::usd::{self, DomeInfo, UsdCamera, UsdOptions, UsdRenderSettings, UsdStats};
+
+#[derive(Clone, Debug)]
+pub struct SessionOptions {
+    /// USD time code (None = stage start time)
+    pub time: Option<f64>,
+    /// Import memory guard (0 = unlimited)
+    pub max_triangles: usize,
+    /// Use a DomeLight as the environment
+    pub use_dome: bool,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self { time: None, max_triangles: 0, use_dome: true }
+    }
+}
+
+/// Everything needed to render a loaded stage.
+pub struct Session {
+    pub scene: Arc<Scene>,
+    /// Material slots: one per scene object, then the USD material table
+    pub materials: Vec<Material>,
+    pub networks: Vec<Option<Arc<ShadingNetwork>>>,
+    pub env: Option<Arc<Environment>>,
+    pub lights: Vec<Light>,
+    pub cameras: Vec<UsdCamera>,
+    pub render_settings: Option<UsdRenderSettings>,
+    pub dome: Option<DomeInfo>,
+    pub stats: UsdStats,
+    pub warnings: Vec<String>,
+    pub time: Option<f64>,
+    pub load_time: Duration,
+}
+
+impl Session {
+    pub fn load_usd(path: &Path, opts: &SessionOptions, log: &mut dyn FnMut(&str)) -> Result<Session, String> {
+        let t0 = Instant::now();
+        render::warm_up();
+        let imp = usd::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles })?;
+        log(&format!(
+            "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
+            imp.nodes.len().saturating_sub(1),
+            imp.stats.triangles,
+            imp.stats.unique_triangles,
+            imp.materials.len(),
+            imp.lights.len(),
+            imp.cameras.len()
+        ));
+        let mut warnings = imp.warnings;
+
+        // Textures: everything the networks reference, once each, in parallel
+        let networks = resolve_textures(imp.networks, &mut warnings, log);
+
+        // Objects (local-space prims placed by their transform), then the USD material table
+        let mut objects = Vec::with_capacity(imp.chunks.len());
+        let mut materials = Vec::with_capacity(imp.chunks.len() + imp.materials.len());
+        let mut slot_networks = Vec::with_capacity(materials.capacity());
+        for (i, c) in imp.chunks.into_iter().enumerate() {
+            materials.push(imp.materials[c.material].1);
+            slot_networks.push(networks[c.material].clone());
+            objects.push((i as u32, c.blas, c.xform));
+        }
+        materials.extend(imp.materials.iter().map(|(_, m)| *m));
+        slot_networks.extend(networks.iter().cloned());
+
+        let instancing = (!imp.instances.is_empty()).then(|| InstancingInput {
+            blas: imp.prototypes,
+            instances: Arc::new(imp.instances),
+            maps: imp.bindings.iter().map(|b| b.materials.clone()).collect(),
+        });
+        let scene = Arc::new(Scene::build(objects, instancing));
+        log(&format!("Scene: {} BVH nodes, built in {:.0} ms", scene.node_count, scene.build_time.as_secs_f64() * 1000.0));
+
+        // DomeLight → environment (texture, or its constant color)
+        let env = match (&imp.dome, opts.use_dome) {
+            (Some(d), true) => match &d.texture {
+                Some(tex) => match envmap::load(tex) {
+                    Ok(e) => Some(Arc::new(e)),
+                    Err(e) => {
+                        warnings.push(format!("DomeLight texture: {e}"));
+                        None
+                    }
+                },
+                None => Environment::from_pixels("DomeLight (constant)".into(), 16, 8, vec![d.color; 16 * 8]).ok().map(Arc::new),
+            },
+            _ => None,
+        };
+
+        Ok(Session {
+            scene,
+            materials,
+            networks: slot_networks,
+            env,
+            lights: imp.lights,
+            cameras: imp.cameras,
+            render_settings: imp.render_settings,
+            dome: imp.dome,
+            stats: imp.stats,
+            warnings,
+            time: imp.time,
+            load_time: t0.elapsed(),
+        })
+    }
+
+    /// Pick a camera: exact path, else a path ending in `name`, else the
+    /// RenderSettings camera, else the first camera on the stage.
+    pub fn camera(&self, name: Option<&str>) -> Option<&UsdCamera> {
+        if let Some(n) = name {
+            return self.cameras.iter().find(|c| c.name == n).or_else(|| self.cameras.iter().find(|c| c.name.ends_with(n)));
+        }
+        let from_settings = self.render_settings.as_ref().and_then(|s| s.camera.as_deref());
+        from_settings.and_then(|p| self.cameras.iter().find(|c| c.name == p)).or_else(|| self.cameras.first())
+    }
+
+    /// Render settings adjusted to the stage (its own lights replace the default sun,
+    /// the DomeLight drives the environment, no helper ground plane, textures on).
+    pub fn settings_for(&self, mut s: RenderSettings) -> RenderSettings {
+        if !self.lights.is_empty() || self.dome.is_some() {
+            s.sun_enabled = false;
+        }
+        if let Some(d) = &self.dome {
+            s.env_intensity = d.intensity.max(0.0);
+            s.env_rotation = d.yaw_deg;
+        }
+        s.ground = false;
+        s.textures = true;
+        s
+    }
+
+    /// Render one frame (full quality, spiral buckets) on `threads` threads
+    /// (None = all). `on_progress` gets the completed fraction about twice a second.
+    pub fn render(
+        &self,
+        view: View,
+        width: usize,
+        height: usize,
+        settings: &RenderSettings,
+        threads: Option<usize>,
+        on_progress: &mut dyn FnMut(f32),
+    ) -> Result<RenderOutput, String> {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.unwrap_or(0)).build().map_err(|e| e.to_string())?;
+        let raw = settings.mode != render::RenderMode::Shaded;
+        let buckets = Arc::new(ProgressImage::new(width, height, settings.bucket_size as usize, None, pool.current_num_threads(), raw));
+        let total = buckets.order.len().max(1);
+        let job = RenderJob {
+            generation: 1,
+            width,
+            height,
+            view,
+            settings: settings.clone(),
+            materials: self.materials.clone(),
+            networks: self.networks.clone(),
+            scene: self.scene.clone(),
+            env: self.env.clone(),
+            lights: self.lights.clone(),
+            preview: false,
+            fast: false,
+            buckets: Some(buckets),
+        };
+        let generation = AtomicU64::new(1);
+        let progress = AtomicUsize::new(0);
+        let (pool, generation, progress) = (&pool, &generation, &progress);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(move || pool.install(|| render::render(job, generation, progress)));
+            while !worker.is_finished() {
+                std::thread::sleep(Duration::from_millis(500));
+                on_progress(progress.load(Ordering::Relaxed) as f32 / total as f32);
+            }
+            worker.join().map_err(|_| "render thread panicked".to_string())?.ok_or_else(|| "render cancelled".to_string())
+        })
+    }
+}
+
+/// Load every texture referenced by the networks and attach them.
+fn resolve_textures(
+    networks: Vec<Option<Arc<ShadingNetwork>>>,
+    warnings: &mut Vec<String>,
+    log: &mut dyn FnMut(&str),
+) -> Vec<Option<Arc<ShadingNetwork>>> {
+    let mut seen = HashSet::new();
+    let mut keys: Vec<TextureKey> = Vec::new();
+    for net in networks.iter().flatten() {
+        for k in net.texture_keys() {
+            if seen.insert(k.clone()) {
+                keys.push(k);
+            }
+        }
+    }
+    if keys.is_empty() {
+        return networks;
+    }
+    let t0 = Instant::now();
+    let results = texturing::load_all(&keys);
+    let mut loaded = HashMap::new();
+    let mut bytes = 0usize;
+    for (k, r) in keys.into_iter().zip(results) {
+        match r {
+            Ok(t) => {
+                bytes += t.bytes();
+                loaded.insert(k, t);
+            }
+            Err(e) => warnings.push(format!("Texture: {e}")),
+        }
+    }
+    log(&format!("Textures: {} loaded ({:.0} MB) in {:.0} ms", loaded.len(), bytes as f64 / 1048576.0, t0.elapsed().as_secs_f64() * 1000.0));
+    networks
+        .into_iter()
+        .map(|n| {
+            n.map(|net| {
+                if net.texture_keys().is_empty() {
+                    net
+                } else {
+                    let mut copy = (*net).clone();
+                    copy.resolve_textures(|k| loaded.get(k).cloned());
+                    Arc::new(copy)
+                }
+            })
+        })
+        .collect()
+}

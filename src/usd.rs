@@ -55,9 +55,29 @@ pub fn is_usd_file(path: &Path) -> bool {
 pub struct UsdCamera {
     pub name: String,
     pub eye: P3,
+    /// Camera basis in world space (−Z view direction, +Y up, +X right; roll preserved)
     pub forward: V3,
+    pub right: V3,
+    pub up: V3,
     pub vfov_deg: f32,
     pub focus_distance: Option<f32>,
+    /// Lens / film back (same units; only ratios matter for a pinhole)
+    pub focal_length: f32,
+    pub h_aperture: f32,
+    pub v_aperture: f32,
+    pub h_offset: f32,
+    pub v_offset: f32,
+    /// Clipping range (near, far)
+    pub clipping: [f32; 2],
+}
+
+/// The stage's render settings prim (UsdRender), if any.
+#[derive(Clone, Debug, Default)]
+pub struct UsdRenderSettings {
+    pub path: String,
+    pub resolution: Option<[u32; 2]>,
+    /// Camera prim path from the `camera` relationship
+    pub camera: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -159,6 +179,7 @@ pub struct UsdImport {
     pub lights: Vec<Light>,
     pub cameras: Vec<UsdCamera>,
     pub dome: Option<DomeInfo>,
+    pub render_settings: Option<UsdRenderSettings>,
     pub stats: UsdStats,
     pub warnings: Vec<String>,
     pub up_axis: String,
@@ -233,6 +254,8 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         lights: Vec::new(),
         cameras: Vec::new(),
         dome: None,
+        render_settings: None,
+        render_settings_path: stage.stage_metadata("renderSettingsPrimPath").ok().flatten().and_then(|v| tok(&v)),
         stats: UsdStats::default(),
         skipped: HashMap::new(),
         textured_inputs: 0,
@@ -403,6 +426,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         lights: std::mem::take(&mut ctx.lights),
         cameras: std::mem::take(&mut ctx.cameras),
         dome: ctx.dome.take(),
+        render_settings: ctx.render_settings.take(),
         stats,
         warnings,
         up_axis,
@@ -496,6 +520,9 @@ struct Ctx<'s> {
     lights: Vec<Light>,
     cameras: Vec<UsdCamera>,
     dome: Option<DomeInfo>,
+    render_settings: Option<UsdRenderSettings>,
+    /// Stage metadata `renderSettingsPrimPath`
+    render_settings_path: Option<String>,
     stats: UsdStats,
     skipped: HashMap<String, usize>,
     /// Connections from a surface input that couldn't be translated to nodes
@@ -679,6 +706,7 @@ impl<'s> Ctx<'s> {
                     self.camera(prim, &world);
                 }
             }
+            "RenderSettings" => self.render_settings(prim),
             "Skeleton" | "SkelAnimation" => {
                 if !self.skel_warned {
                     self.skel_warned = true;
@@ -1631,19 +1659,52 @@ impl<'s> Ctx<'s> {
 
     fn camera(&mut self, prim: &Prim, world: &M4) {
         let focal = self.attr_f(prim, &["focalLength"], 50.0);
+        let hap = self.attr_f(prim, &["horizontalAperture"], 20.955);
         let vap = self.attr_f(prim, &["verticalAperture"], 15.2908);
+        let hoff = self.attr_f(prim, &["horizontalApertureOffset"], 0.0);
+        let voff = self.attr_f(prim, &["verticalApertureOffset"], 0.0);
+        let clip = self.attr(prim, "clippingRange").and_then(to_nv).map_or([1.0, 1_000_000.0], |v| [v[0], v[1]]);
         let vfov = (2.0 * (vap / (2.0 * focal.max(1e-6))).atan()).to_degrees() as f32;
         let eye = xf_point(world, [0.0, 0.0, 0.0]);
-        let f = world.fixed_view::<3, 3>(0, 0) * Vector3::new(0.0, 0.0, -1.0);
-        let forward = V3::new(f.x as f32, f.y as f32, f.z as f32).normalize();
+        let m3 = world.fixed_view::<3, 3>(0, 0).into_owned();
+        let axis = |x: f64, y: f64, z: f64| {
+            let v = m3 * Vector3::new(x, y, z);
+            V3::new(v.x as f32, v.y as f32, v.z as f32).normalize()
+        };
         let focus = self.attr_f(prim, &["focusDistance"], 0.0) as f32;
         self.cameras.push(UsdCamera {
             name: prim.path().to_string(),
             eye,
-            forward,
+            forward: axis(0.0, 0.0, -1.0),
+            right: axis(1.0, 0.0, 0.0),
+            up: axis(0.0, 1.0, 0.0),
             vfov_deg: vfov,
             focus_distance: (focus > 0.0).then_some(focus),
+            focal_length: focal as f32,
+            h_aperture: hap as f32,
+            v_aperture: vap as f32,
+            h_offset: hoff as f32,
+            v_offset: voff as f32,
+            clipping: clip,
         });
+    }
+
+    fn render_settings(&mut self, prim: &Prim) {
+        let path = prim.path().to_string();
+        // Prefer the prim named by the stage's renderSettingsPrimPath metadata
+        let preferred = self.render_settings_path.as_deref() == Some(path.as_str());
+        if self.render_settings.is_some() && !preferred {
+            return;
+        }
+        let resolution = self.attr(prim, "resolution").and_then(|v| match v {
+            Value::Vec2f(p) => Some([p.x as u32, p.y as u32]),
+            other => match other.coerce_to_kind(ValueKind::Vec2f) {
+                Ok(Value::Vec2f(p)) => Some([p.x as u32, p.y as u32]),
+                _ => None,
+            },
+        });
+        let camera = prim.relationship("camera").targets().ok().and_then(|t| t.first().map(|p| p.to_string()));
+        self.render_settings = Some(UsdRenderSettings { path, resolution: resolution.filter(|r| r[0] > 0 && r[1] > 0), camera });
     }
 }
 

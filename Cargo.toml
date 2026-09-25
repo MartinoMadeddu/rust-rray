@@ -2,6 +2,8 @@
 name = "bvh-raytracer"
 version = "0.1.0"
 edition = "2021"
+# `cargo run` starts the GUI; the CLI is `cargo run --release --bin rray -- scene.usd -o out.exr`
+default-run = "bvh-raytracer"
 
 [dependencies]
 # `rayon` feature enables Bvh::build_par (parallel BVH construction)
