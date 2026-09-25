@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bvh::aabb::{Aabb, Bounded};
-use bvh::bounding_hierarchy::{BHShape, BoundingHierarchy};
-use bvh::bvh::Bvh;
+use bvh::bounding_hierarchy::BHShape;
 use nalgebra::{Matrix3, Point3, Vector3};
 use rayon::prelude::*;
 
+use crate::rt::FlatBvh;
 use crate::shading::network::ShadingNetwork;
 use crate::shading::Material;
 
@@ -259,8 +259,9 @@ pub fn fmt_count(n: usize) -> String {
 /// its local space. Each shape's `material` is the prototype-local *part* index;
 /// instances map parts to scene material slots.
 pub struct Blas {
+    /// Primitives in BVH leaf order
     pub shapes: Vec<Shape>,
-    pub bvh: Option<Bvh<f32, 3>>,
+    pub bvh: Option<FlatBvh>,
     pub bounds: Option<(P3, P3)>,
     /// Number of primitives in each part (for per-prim triangle counts)
     pub part_counts: Vec<usize>,
@@ -277,7 +278,7 @@ impl Blas {
             .enumerate()
             .flat_map(|(i, part)| part.into_iter().map(move |g| Shape::new(g, i as u32)))
             .collect();
-        let bvh = (!shapes.is_empty()).then(|| Bvh::build_par(&mut shapes));
+        let bvh = FlatBvh::build(&mut shapes);
         let bounds = bounds_of(shapes.iter().map(|s| &s.aabb));
         let triangles = shapes.iter().filter(|s| matches!(s.geom, Geom::Triangle { .. })).count();
         let spheres = shapes.len() - triangles;
@@ -288,7 +289,7 @@ impl Blas {
     pub fn memory(&self) -> (usize, usize) {
         (
             self.shapes.capacity() * std::mem::size_of::<Shape>(),
-            self.bvh.as_ref().map_or(0, |b| b.nodes.capacity() * std::mem::size_of::<bvh::bvh::BvhNode<f32, 3>>()),
+            self.bvh.as_ref().map_or(0, FlatBvh::memory),
         )
     }
 }
@@ -386,9 +387,9 @@ pub const HIDDEN: u32 = u32::MAX;
 /// * flat geometry (OBJ/STL, demo, non-instanced USD) in one world-space BVH
 /// * instanced geometry: prototypes (BLAS) placed by instances in a top-level BVH
 pub struct Scene {
+    /// Flat primitives, in BVH leaf order
     pub shapes: Vec<Shape>,
-    /// None when empty (bvh panics traversing an empty tree)
-    pub bvh: Option<Bvh<f32, 3>>,
+    pub bvh: Option<FlatBvh>,
     pub bounds: Option<(P3, P3)>,
     /// Material slot -> SceneObject id (flat geometry); USD materials follow at `usd_slot_base`
     pub object_ids: Vec<u32>,
@@ -399,8 +400,9 @@ pub struct Scene {
 
     // ---- instancing ----
     pub blas: Vec<Arc<Blas>>,
+    /// Instances, in top-level BVH leaf order
     pub instances: Vec<Instance>,
-    pub tlas: Option<Bvh<f32, 3>>,
+    pub tlas: Option<FlatBvh>,
     /// Per binding: part → material slot (already offset by `usd_slot_base`) or HIDDEN
     pub material_maps: Vec<Vec<u32>>,
     /// First material slot of the USD material table
@@ -415,7 +417,7 @@ impl Scene {
     /// Approximate memory of the flat part: (primitives, BVH nodes).
     pub fn memory(&self) -> (usize, usize) {
         let shapes = self.shapes.capacity() * std::mem::size_of::<Shape>();
-        let nodes = self.bvh.as_ref().map_or(0, |b| b.nodes.capacity() * std::mem::size_of::<bvh::bvh::BvhNode<f32, 3>>());
+        let nodes = self.bvh.as_ref().map_or(0, FlatBvh::memory);
         (shapes, nodes)
     }
 
@@ -428,7 +430,7 @@ impl Scene {
             geo += g;
             bvh += n;
         }
-        bvh += self.tlas.as_ref().map_or(0, |t| t.nodes.capacity() * std::mem::size_of::<bvh::bvh::BvhNode<f32, 3>>());
+        bvh += self.tlas.as_ref().map_or(0, FlatBvh::memory);
         let inst = self.instances.capacity() * std::mem::size_of::<Instance>()
             + self.material_maps.iter().map(|m| m.capacity() * 4).sum::<usize>();
         (geo, bvh, inst)
@@ -465,8 +467,8 @@ impl Scene {
             .enumerate()
             .flat_map_iter(|(slot, (_, geoms))| geoms.iter().map(move |g| Shape::new(g.clone(), slot as u32)))
             .collect();
-        // Parallel SAH build via the crate's rayon executor
-        let bvh = (!shapes.is_empty()).then(|| Bvh::build_par(&mut shapes));
+        // Parallel SAH build, flattened to the compact layout (reorders `shapes`)
+        let bvh = FlatBvh::build(&mut shapes);
         let triangles = shapes.iter().filter(|s| matches!(s.geom, Geom::Triangle { .. })).count();
         let spheres = shapes.len() - triangles;
         let mut node_count = bvh.as_ref().map_or(0, |b| b.nodes.len());
@@ -508,7 +510,7 @@ impl Scene {
                     Some(Instance { blas: d.blas, map: d.map, xf, inv, aabb: Aabb::with_bounds(wmin, wmax), node_index: 0 })
                 })
                 .collect();
-            let tlas = (!instances.is_empty()).then(|| Bvh::build_par(&mut instances));
+            let tlas = FlatBvh::build(&mut instances);
             node_count += tlas.as_ref().map_or(0, |t| t.nodes.len());
             if let Some(ib) = bounds_of(instances.iter().map(|i| &i.aabb)) {
                 bounds = Some(match bounds {

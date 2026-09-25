@@ -1,5 +1,6 @@
 mod envmap;
 mod render;
+mod rt;
 mod scene;
 mod shading;
 mod texturing;
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use envmap::Environment;
-use render::{Camera, Light, RenderJob, RenderMode, RenderOutput, RenderSettings};
+use render::{Camera, Light, RayCounters, RenderJob, RenderMode, RenderOutput, RenderSettings};
 use scene::{fmt_count, LoadedMesh, Scene, SceneObject};
 use shading::network::{Param, ShadingNetwork};
 use texturing::TextureKey;
@@ -170,6 +171,8 @@ struct App {
 
     status: String,
     render_info: String,
+    /// Counters of the last finished render (Phase 0 instrumentation)
+    last_counters: Option<RayCounters>,
     /// Bytes of the displayed image + the last final render kept for saving
     image_bytes: usize,
     /// Every texture loaded so far (reused across stage reloads and mode switches)
@@ -239,6 +242,7 @@ impl App {
             frame_on_build: true,
             status: String::new(),
             render_info: String::new(),
+            last_counters: None,
             image_bytes: 0,
             texture_cache: HashMap::new(),
             texture_failed: HashSet::new(),
@@ -796,6 +800,7 @@ impl App {
                         out.rays as f64 / secs / 1e6,
                         self.threads,
                     );
+                    self.last_counters = Some(out.counters);
                     let shown = out.pixels.len();
                     if !out.preview {
                         self.last_final = Some(out);
@@ -1152,16 +1157,17 @@ impl App {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.settings.mode, RenderMode::Shaded, "Shaded");
             ui.selectable_value(&mut self.settings.mode, RenderMode::Normals, "Normals");
-            ui.selectable_value(&mut self.settings.mode, RenderMode::BvhHeatmap, "BVH heatmap");
+            ui.selectable_value(&mut self.settings.mode, RenderMode::BvhHeatmap, "Tri heatmap")
+                .on_hover_text("Triangles tested per camera ray");
+            ui.selectable_value(&mut self.settings.mode, RenderMode::NodeHeatmap, "Node heatmap")
+                .on_hover_text("BVH nodes visited per camera ray");
         });
         ui.add(egui::Slider::new(&mut self.settings.spp, 1..=64).text("Samples / pixel"));
         ui.add(egui::Slider::new(&mut self.settings.max_bounces, 0..=8).text("Max bounces"));
         ui.checkbox(&mut self.settings.shadows, "Shadows");
         ui.checkbox(&mut self.settings.ground, "Ground plane");
-        ui.checkbox(&mut self.settings.ordered_traversal, "Ordered traversal (early exit)")
-            .on_hover_text("Visit BVH leaves nearest-first and stop once the remaining boxes are behind the closest hit. Toggle to compare speed; the heatmap shows the difference.");
-        if self.settings.mode == RenderMode::BvhHeatmap {
-            ui.add(egui::Slider::new(&mut self.settings.heatmap_max, 1..=1024).logarithmic(true).text("Heatmap max tests"));
+        if matches!(self.settings.mode, RenderMode::BvhHeatmap | RenderMode::NodeHeatmap) {
+            ui.add(egui::Slider::new(&mut self.settings.heatmap_max, 1..=4096).logarithmic(true).text("Heatmap max"));
         }
         if self.settings != before {
             self.dirty = true;
@@ -1291,9 +1297,37 @@ impl App {
                 let msg = if self.status.is_empty() { "Ready".to_string() } else { self.status.clone() };
                 ui.label(value(msg));
             }
+            ui.label(label("·  LMB orbit · RMB/MMB pan · wheel zoom · dbl-click frame"));
         });
-        // 5: controls
-        ui.label(label("Left-drag: orbit  ·  Right/middle-drag: pan  ·  Wheel: zoom  ·  Double-click: frame all"));
+        // 5: ray / traversal counters of the last render
+        ui.horizontal(|ui| {
+            ui.label(label("Rays"));
+            match &self.last_counters {
+                Some(c) => {
+                    let per = |x: u64| {
+                        let hits = (c.camera + c.bounce + c.shadow).max(1);
+                        x as f64 / hits as f64
+                    };
+                    ui.label(value(format!(
+                        "{} camera · {} bounce · {} shadow",
+                        fmt_count(c.camera as usize),
+                        fmt_count(c.bounce as usize),
+                        fmt_count(c.shadow as usize)
+                    )));
+                    ui.label(label("per ray"));
+                    ui.label(value(format!(
+                        "{:.1} nodes · {:.1} tri tests · {:.2} instances",
+                        per(c.nodes),
+                        per(c.tri_tests),
+                        per(c.instance_entries)
+                    )))
+                    .on_hover_text("Averages over every traced ray (camera, bounce and shadow)");
+                }
+                None => {
+                    ui.label(value("—".to_string()));
+                }
+            }
+        });
     }
 
     fn usd_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

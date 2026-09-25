@@ -230,6 +230,22 @@ Below the Viewport/Render switch you choose how big the image is.
   - Save PNG writes the exact size.
 - **Free mode** follows the panel size (times **Resolution scale**), the original behaviour.
 
+## Ray-tracing core (`src/rt/`)
+
+This is the layer MoonRay hands off to Embree.
+- **Build:** the `bvh` crate's parallel SAH builder, then its tree is flattened into compact
+  32-byte nodes. Subtrees of up to 4 primitives collapse into one leaf, and primitives are
+  reordered into leaf order. The crate's tree is freed immediately.
+- **Closest hit:** allocation-free, front to back. Each stacked node remembers its entry
+  distance and is skipped once a closer hit exists.
+- **Shadow rays:** a separate any-hit traversal that stops at the first blocker.
+- **Both levels:** the same code serves the flat BVH, the top-level instance BVH and each
+  prototype's BVH, with the closest distance carried across instances.
+
+The stats bar shows the last render's rays (camera, bounce, shadow) and, per ray, the BVH nodes
+visited, triangles tested and instances entered. The **Tri heatmap** and **Node heatmap** modes
+show the same per camera ray.
+
 ## Integrator
 
 The renderer is a unidirectional path tracer:

@@ -10,9 +10,8 @@ use bvh::ray::Ray;
 use rayon::prelude::*;
 
 use crate::envmap::Environment;
-use bvh::bvh::Bvh;
-
-use crate::scene::{Instance, Scene, Shape, HIDDEN, P3, V3};
+use crate::rt::{Counters, RtRay};
+use crate::scene::{Instance, Scene, HIDDEN, P3, V3};
 use crate::shading::network::{EvalContext, ShadingNetwork};
 use crate::shading::{maps, Material, OpenPbrBsdf, State};
 
@@ -82,8 +81,10 @@ impl Camera {
 pub enum RenderMode {
     Shaded,
     Normals,
-    /// Colors each pixel by how many primitives the BVH handed back for testing
+    /// Colors each pixel by how many primitives its camera ray tested
     BvhHeatmap,
+    /// Colors each pixel by how many BVH nodes its camera ray visited
+    NodeHeatmap,
 }
 
 /// Scene lights (imported from USD).
@@ -103,8 +104,6 @@ pub struct RenderSettings {
     pub max_bounces: u32,
     pub shadows: bool,
     pub ground: bool,
-    /// Use nearest-first traversal and stop once remaining boxes are behind the hit
-    pub ordered_traversal: bool,
 
     // Sun (directional light)
     pub sun_enabled: bool,
@@ -152,7 +151,6 @@ impl Default for RenderSettings {
             max_bounces: 4,
             shadows: true,
             ground: true,
-            ordered_traversal: true,
             sun_enabled: true,
             sun_intensity: 3.0,
             light_azimuth: 35.0,
@@ -201,8 +199,27 @@ pub struct RenderOutput {
     pub pixels: Vec<u8>,
     pub elapsed: Duration,
     pub rays: u64,
+    pub counters: RayCounters,
     pub preview: bool,
     pub fast: bool,
+}
+
+/// What one render traced (Phase 0 instrumentation).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RayCounters {
+    pub camera: u64,
+    /// Closest-hit rays after the camera ray (bounces, pass-throughs)
+    pub bounce: u64,
+    pub shadow: u64,
+    pub nodes: u64,
+    pub tri_tests: u64,
+    pub instance_entries: u64,
+}
+
+impl RayCounters {
+    pub fn total(&self) -> u64 {
+        self.camera + self.bounce + self.shadow
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -228,7 +245,12 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     let shaded = s.mode == RenderMode::Shaded;
     let exposure = 2f32.powf(s.exposure);
 
-    let rays = AtomicU64::new(0);
+    // Summed per scanline to keep atomic traffic low
+    let hit_rays = AtomicU64::new(0);
+    let shadow_rays = AtomicU64::new(0);
+    let nodes = AtomicU64::new(0);
+    let tri_tests = AtomicU64::new(0);
+    let instance_entries = AtomicU64::new(0);
     progress.store(0, Ordering::Relaxed);
     let mut pixels = vec![0u8; w * h * 4];
 
@@ -271,20 +293,35 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
             px[2] = to_u8(c.z, shaded);
             px[3] = 255;
         }
-        rays.fetch_add(stats.rays, Ordering::Relaxed);
+        hit_rays.fetch_add(stats.hit_rays, Ordering::Relaxed);
+        shadow_rays.fetch_add(stats.shadow_rays, Ordering::Relaxed);
+        nodes.fetch_add(stats.rt.nodes, Ordering::Relaxed);
+        tri_tests.fetch_add(stats.rt.tri_tests, Ordering::Relaxed);
+        instance_entries.fetch_add(stats.rt.instance_entries, Ordering::Relaxed);
         progress.fetch_add(1, Ordering::Relaxed);
     });
 
     if current_gen.load(Ordering::Relaxed) != job.generation {
         return None;
     }
+    let camera = (w * h) as u64 * spp as u64;
+    let hits = hit_rays.into_inner();
+    let counters = RayCounters {
+        camera,
+        bounce: hits.saturating_sub(camera),
+        shadow: shadow_rays.into_inner(),
+        nodes: nodes.into_inner(),
+        tri_tests: tri_tests.into_inner(),
+        instance_entries: instance_entries.into_inner(),
+    };
     Some(RenderOutput {
         generation: job.generation,
         width: w,
         height: h,
         pixels,
         elapsed: start.elapsed(),
-        rays: rays.into_inner(),
+        rays: counters.total(),
+        counters,
         preview: job.preview,
         fast: job.fast,
     })
@@ -294,10 +331,13 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
 // Tracer
 // ---------------------------------------------------------------------------
 
+/// Per-thread counters, summed into the render's [`RayCounters`].
 #[derive(Default)]
 struct Stats {
-    rays: u64,
-    candidates: u64,
+    /// Closest-hit rays (camera + bounces + viewport pass-throughs)
+    hit_rays: u64,
+    shadow_rays: u64,
+    rt: Counters,
 }
 
 enum Surf {
@@ -439,56 +479,27 @@ impl<'a> Tracer<'a> {
                 None => V3::repeat(0.05),
             },
             RenderMode::BvhHeatmap => {
-                let before = stats.candidates;
+                let before = stats.rt.tri_tests;
                 let _ = self.closest_hit(ray, stats);
-                let tested = (stats.candidates - before) as f32;
-                heat(tested / self.s.heatmap_max.max(1) as f32)
+                heat((stats.rt.tri_tests - before) as f32 / self.s.heatmap_max.max(1) as f32)
+            }
+            RenderMode::NodeHeatmap => {
+                let before = stats.rt.nodes;
+                let _ = self.closest_hit(ray, stats);
+                heat((stats.rt.nodes - before) as f32 / self.s.heatmap_max.max(1) as f32)
             }
         }
     }
 
-    /// Closest hit among `shapes` under `bvh`. `map` (instances only) hides parts
-    /// whose material slot is HIDDEN. Returns (shape, t, u, v) in the ray's space.
-    fn blas_closest<'s>(
-        &self,
-        shapes: &'s [Shape],
-        bvh: &Bvh<f32, 3>,
-        ray: &Ray<f32, 3>,
-        t_max: f32,
-        map: Option<&[u32]>,
-        stats: &mut Stats,
-    ) -> Option<(&'s Shape, f32, f32, f32)> {
-        let visible = |s: &Shape| map.map_or(true, |m| m.get(s.material as usize).is_some_and(|&x| x != HIDDEN));
-        let mut best_t = t_max;
+    /// Leaf test for flat (world-space) primitives.
+    #[inline]
+    fn test_flat(&self, ray: &RtRay, first: u32, count: u32, t_max: &mut f32, c: &mut Counters) -> Option<(u32, f32, f32)> {
         let mut best = None;
-        if self.s.ordered_traversal {
-            // Leaves come back sorted by AABB entry distance, so once a box starts
-            // beyond our current hit nothing after it can be closer.
-            for shape in bvh.nearest_traverse_iterator(ray, shapes) {
-                stats.candidates += 1;
-                if let Some((near, _)) = ray.intersection_slice_for_aabb(&shape.aabb) {
-                    if near > best_t {
-                        break;
-                    }
-                }
-                if !visible(shape) {
-                    continue;
-                }
-                if let Some((t, u, v)) = shape.intersect(&ray.origin, &ray.direction, best_t) {
-                    best_t = t;
-                    best = Some((shape, t, u, v));
-                }
-            }
-        } else {
-            for shape in bvh.traverse_iterator(ray, shapes) {
-                stats.candidates += 1;
-                if !visible(shape) {
-                    continue;
-                }
-                if let Some((t, u, v)) = shape.intersect(&ray.origin, &ray.direction, best_t) {
-                    best_t = t;
-                    best = Some((shape, t, u, v));
-                }
+        for i in first..first + count {
+            c.tri_tests += 1;
+            if let Some((t, u, v)) = self.scene.shapes[i as usize].intersect(&ray.o, &ray.d, *t_max) {
+                *t_max = t;
+                best = Some((i, u, v));
             }
         }
         best
@@ -496,67 +507,76 @@ impl<'a> Tracer<'a> {
 
     /// Ray in an instance's prototype space: (local ray, length scale).
     /// Local distances = world distances × scale.
-    fn to_instance(inst: &Instance, ray: &Ray<f32, 3>) -> Option<(Ray<f32, 3>, f32)> {
-        let lo = inst.inv.point(&ray.origin);
-        let ld = inst.inv.vector(&ray.direction);
+    #[inline]
+    fn to_instance(inst: &Instance, ray: &RtRay) -> Option<(RtRay, f32)> {
+        let lo = inst.inv.point(&ray.o);
+        let ld = inst.inv.vector(&ray.d);
         let len = ld.norm();
-        (len > 0.0 && len.is_finite()).then(|| (Ray::new(lo, ld / len), len))
+        (len > 0.0 && len.is_finite()).then(|| (RtRay::new(lo, ld / len), len))
     }
 
-    /// Closest hit inside one instance, with t converted back to world units.
-    fn instance_hit(&self, inst: &Instance, ray: &Ray<f32, 3>, best_t: f32, stats: &mut Stats) -> Option<(&Shape, f32, f32, f32, f32)> {
-        let blas = self.scene.blas.get(inst.blas as usize)?;
-        let bvh = blas.bvh.as_ref()?;
-        let map = self.scene.material_maps.get(inst.map as usize).map(Vec::as_slice);
-        let (lray, len) = Self::to_instance(inst, ray)?;
-        let (shape, t, u, v) = self.blas_closest(&blas.shapes, bvh, &lray, best_t * len, map, stats)?;
-        Some((shape, t / len, u, v, len))
+    /// Is a prototype part visible for this instance's material map?
+    #[inline]
+    fn part_visible(map: Option<&Vec<u32>>, part: u32) -> bool {
+        map.map_or(true, |m| m.get(part as usize).is_some_and(|&x| x != HIDDEN))
     }
 
     fn closest_hit(&self, ray: &Ray<f32, 3>, stats: &mut Stats) -> Option<Hit> {
-        stats.rays += 1;
-        let mut best_t = f32::INFINITY;
-        // (shape, u, v, instance, local length scale)
-        let mut best: Option<(&Shape, f32, f32, Option<&Instance>, f32)> = None;
+        stats.hit_rays += 1;
+        let r = RtRay::new(ray.origin, ray.direction);
+        let mut t_max = f32::INFINITY;
+        // (primitive index, u, v, instance index, local length scale)
+        let mut best: Option<(u32, f32, f32, Option<u32>, f32)> = None;
 
         // Flat (world-space) geometry
         if let Some(bvh) = &self.scene.bvh {
-            if let Some((shape, t, u, v)) = self.blas_closest(&self.scene.shapes, bvh, ray, best_t, None, stats) {
-                best_t = t;
-                best = Some((shape, u, v, None, 1.0));
-            }
+            bvh.closest(&r, &mut t_max, &mut stats.rt, |first, count, t, c| {
+                if let Some((i, u, v)) = self.test_flat(&r, first, count, t, c) {
+                    best = Some((i, u, v, None, 1.0));
+                }
+            });
         }
-        // Instances (top-level BVH), each traced in its prototype's space
+        // Instances: top-level BVH, each entered instance traced in its prototype's
+        // space with the closest distance carried across instances
         if let Some(tlas) = &self.scene.tlas {
-            let instances = &self.scene.instances;
-            if self.s.ordered_traversal {
-                for inst in tlas.nearest_traverse_iterator(ray, instances) {
-                    stats.candidates += 1;
-                    if let Some((near, _)) = ray.intersection_slice_for_aabb(&inst.aabb) {
-                        if near > best_t {
-                            break;
+            let scene = self.scene;
+            tlas.closest(&r, &mut t_max, &mut stats.rt, |first, count, t, c| {
+                for ii in first..first + count {
+                    let inst = &scene.instances[ii as usize];
+                    c.instance_entries += 1;
+                    let Some(blas) = scene.blas.get(inst.blas as usize) else { continue };
+                    let Some(bbvh) = &blas.bvh else { continue };
+                    let Some((lr, len)) = Self::to_instance(inst, &r) else { continue };
+                    let map = scene.material_maps.get(inst.map as usize);
+                    let mut lt = *t * len;
+                    let mut local: Option<(u32, f32, f32)> = None;
+                    bbvh.closest(&lr, &mut lt, c, |f, n, tm, c2| {
+                        for j in f..f + n {
+                            c2.tri_tests += 1;
+                            let s = &blas.shapes[j as usize];
+                            if !Self::part_visible(map, s.material) {
+                                continue;
+                            }
+                            if let Some((tt, u, v)) = s.intersect(&lr.o, &lr.d, *tm) {
+                                *tm = tt;
+                                local = Some((j, u, v));
+                            }
                         }
-                    }
-                    if let Some((shape, t, u, v, len)) = self.instance_hit(inst, ray, best_t, stats) {
-                        best_t = t;
-                        best = Some((shape, u, v, Some(inst), len));
-                    }
-                }
-            } else {
-                for inst in tlas.traverse_iterator(ray, instances) {
-                    stats.candidates += 1;
-                    if let Some((shape, t, u, v, len)) = self.instance_hit(inst, ray, best_t, stats) {
-                        best_t = t;
-                        best = Some((shape, u, v, Some(inst), len));
+                    });
+                    if let Some((j, u, v)) = local {
+                        *t = lt / len;
+                        best = Some((j, u, v, Some(ii), len));
                     }
                 }
-            }
+            });
         }
 
-        let mut hit = best.map(|(shape, u, v, inst, len)| {
+        let best_t = t_max;
+        let mut hit = best.map(|(pi, u, v, inst, len)| {
             let p = ray.origin + ray.direction * best_t;
             match inst {
                 None => {
+                    let shape = &self.scene.shapes[pi as usize];
                     let (st, density) = shape.texcoord(&p, u, v);
                     Hit {
                         t: best_t,
@@ -569,7 +589,9 @@ impl<'a> Tracer<'a> {
                         surf: Surf::Mat(shape.material),
                     }
                 }
-                Some(inst) => {
+                Some(ii) => {
+                    let inst = &self.scene.instances[ii as usize];
+                    let shape = &self.scene.blas[inst.blas as usize].shapes[pi as usize];
                     // Shade in world space: normals go through the inverse-transpose
                     let pl = inst.inv.point(&p);
                     let nm = inst.inv.m.transpose();
@@ -626,7 +648,7 @@ impl<'a> Tracer<'a> {
 
     /// Shadow ray limited to `max_t`. `dir` must be normalized.
     fn occluded_dist(&self, origin: P3, dir: V3, max_t: f32, stats: &mut Stats) -> bool {
-        stats.rays += 1;
+        stats.shadow_rays += 1;
         // The infinite ground plane blocks everything below the horizon
         if self.s.ground && dir.y < 0.0 && origin.y > self.ground_y {
             let t = (self.ground_y - origin.y) / dir.y;
@@ -634,27 +656,42 @@ impl<'a> Tracer<'a> {
                 return true;
             }
         }
-        let ray = Ray::new(origin, dir);
-        if let Some(bvh) = &self.scene.bvh {
-            if bvh.traverse_iterator(&ray, &self.scene.shapes).any(|s| s.intersect(&ray.origin, &ray.direction, max_t).is_some()) {
+        let r = RtRay::new(origin, dir);
+        let scene = self.scene;
+        if let Some(bvh) = &scene.bvh {
+            let blocked = bvh.any(&r, max_t, &mut stats.rt, |first, count, c| {
+                (first..first + count).any(|i| {
+                    c.tri_tests += 1;
+                    scene.shapes[i as usize].intersect(&r.o, &r.d, max_t).is_some()
+                })
+            });
+            if blocked {
                 return true;
             }
         }
-        if let Some(tlas) = &self.scene.tlas {
-            for inst in tlas.traverse_iterator(&ray, &self.scene.instances) {
-                let Some(blas) = self.scene.blas.get(inst.blas as usize) else { continue };
-                let Some(bvh) = &blas.bvh else { continue };
-                let Some((lray, len)) = Self::to_instance(inst, &ray) else { continue };
-                let map = self.scene.material_maps.get(inst.map as usize);
-                let t_max = max_t * len;
-                let blocked = bvh.traverse_iterator(&lray, &blas.shapes).any(|s| {
-                    map.map_or(true, |m| m.get(s.material as usize).is_some_and(|&x| x != HIDDEN))
-                        && s.intersect(&lray.origin, &lray.direction, t_max).is_some()
-                });
-                if blocked {
-                    return true;
+        if let Some(tlas) = &scene.tlas {
+            return tlas.any(&r, max_t, &mut stats.rt, |first, count, c| {
+                for ii in first..first + count {
+                    let inst = &scene.instances[ii as usize];
+                    c.instance_entries += 1;
+                    let Some(blas) = scene.blas.get(inst.blas as usize) else { continue };
+                    let Some(bbvh) = &blas.bvh else { continue };
+                    let Some((lr, len)) = Self::to_instance(inst, &r) else { continue };
+                    let map = scene.material_maps.get(inst.map as usize);
+                    let lt = max_t * len;
+                    let blocked = bbvh.any(&lr, lt, c, |f, n, c2| {
+                        (f..f + n).any(|j| {
+                            c2.tri_tests += 1;
+                            let s = &blas.shapes[j as usize];
+                            Self::part_visible(map, s.material) && s.intersect(&lr.o, &lr.d, lt).is_some()
+                        })
+                    });
+                    if blocked {
+                        return true;
+                    }
                 }
-            }
+                false
+            });
         }
         false
     }
