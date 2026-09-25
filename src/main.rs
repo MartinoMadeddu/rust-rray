@@ -1,6 +1,7 @@
 mod envmap;
 mod render;
 mod rt;
+mod sampling;
 mod scene;
 mod shading;
 mod texturing;
@@ -16,7 +17,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use envmap::Environment;
-use render::{Camera, Light, RayCounters, RenderJob, RenderMode, RenderOutput, RenderSettings};
+use render::{Camera, Light, ProgressImage, RayCounters, RenderJob, RenderMode, RenderOutput, RenderSettings};
+use sampling::SamplerKind;
 use scene::{fmt_count, LoadedMesh, Scene, SceneObject};
 use shading::network::{Param, ShadingNetwork};
 use texturing::TextureKey;
@@ -173,6 +175,10 @@ struct App {
     render_info: String,
     /// Counters of the last finished render (Phase 0 instrumentation)
     last_counters: Option<RayCounters>,
+    /// Bucket framebuffer of the render in flight (displayed as buckets finish)
+    partial: Option<Arc<ProgressImage>>,
+    /// Last image put on screen (underlay for the next bucket render)
+    last_shown: Option<(usize, usize, Arc<Vec<u8>>)>,
     /// Bytes of the displayed image + the last final render kept for saving
     image_bytes: usize,
     /// Every texture loaded so far (reused across stage reloads and mode switches)
@@ -243,6 +249,8 @@ impl App {
             status: String::new(),
             render_info: String::new(),
             last_counters: None,
+            partial: None,
+            last_shown: None,
             image_bytes: 0,
             texture_cache: HashMap::new(),
             texture_failed: HashSet::new(),
@@ -738,6 +746,12 @@ impl App {
 
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let (materials, networks) = self.materials_for_scene();
+        // Final renders (viewport and render mode) fill in as spiral buckets
+        let buckets = (!preview).then(|| {
+            let underlay = self.last_shown.as_ref().map(|(w, h, px)| (*w, *h, px.as_slice()));
+            Arc::new(ProgressImage::new(width, height, self.settings.bucket_size as usize, underlay, self.threads))
+        });
+        self.partial = buckets.clone();
         let job = RenderJob {
             generation,
             width,
@@ -751,6 +765,7 @@ impl App {
             lights: self.usd_lights.clone(),
             preview,
             fast,
+            buckets: buckets.clone(),
         };
 
         let current = self.generation.clone();
@@ -760,7 +775,7 @@ impl App {
         let pool = self.pool.clone();
 
         self.progress.store(0, Ordering::Relaxed);
-        self.render_rows = height;
+        self.render_rows = buckets.as_ref().map_or(height, |b| b.order.len());
         self.rendering = true;
         self.render_is_preview = preview;
 
@@ -802,6 +817,8 @@ impl App {
                     );
                     self.last_counters = Some(out.counters);
                     let shown = out.pixels.len();
+                    self.last_shown = Some((out.width, out.height, Arc::new(out.pixels.clone())));
+                    self.partial = None;
                     if !out.preview {
                         self.last_final = Some(out);
                     }
@@ -1166,6 +1183,20 @@ impl App {
         ui.add(egui::Slider::new(&mut self.settings.max_bounces, 0..=8).text("Max bounces"));
         ui.checkbox(&mut self.settings.shadows, "Shadows");
         ui.checkbox(&mut self.settings.ground, "Ground plane");
+        ui.horizontal(|ui| {
+            ui.label("Sampler");
+            for kind in [SamplerKind::ZSobol, SamplerKind::Random] {
+                ui.selectable_value(&mut self.settings.sampler, kind, kind.label());
+            }
+        })
+        .response
+        .on_hover_text("Z-Sobol: Z-ordered Owen-scrambled Sobol (Ahmed & Wonka 2020, as in pbrt-v4). Random: independent samples (baseline).");
+        ui.horizontal(|ui| {
+            ui.label("Bucket size");
+            for b in [16u32, 32, 64, 128] {
+                ui.selectable_value(&mut self.settings.bucket_size, b, b.to_string());
+            }
+        });
         if matches!(self.settings.mode, RenderMode::BvhHeatmap | RenderMode::NodeHeatmap) {
             ui.add(egui::Slider::new(&mut self.settings.heatmap_max, 1..=4096).logarithmic(true).text("Heatmap max"));
         }
@@ -1815,6 +1846,20 @@ impl eframe::App for App {
         }
 
         // Layout: scene on the left, render view + stats in the middle, settings on the right
+        // Show finished buckets of the render in flight
+        if let (true, Some(p)) = (self.rendering, self.partial.clone()) {
+            if p.dirty.swap(false, Ordering::Acquire) {
+                let px = p.pixels.lock().unwrap();
+                if px.len() == p.width * p.height * 4 {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &px);
+                    match &mut self.texture {
+                        Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                        None => self.texture = Some(ctx.load_texture("render", img, egui::TextureOptions::LINEAR)),
+                    }
+                }
+            }
+        }
+
         egui::SidePanel::left("scene")
             .resizable(true)
             .default_width(380.0)
@@ -1867,6 +1912,23 @@ impl eframe::App for App {
                 if let Some(tex) = &self.texture {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     painter.image(tex.id(), img_rect, uv, egui::Color32::WHITE);
+                    // Outline the buckets being rendered right now
+                    if let (true, Some(p)) = (self.rendering, &self.partial) {
+                        let (sx, sy) = (img_rect.width() / p.width as f32, img_rect.height() / p.height as f32);
+                        let stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 170, 40));
+                        for a in &p.active {
+                            let k = a.load(Ordering::Relaxed);
+                            if k == 0 || k as usize > p.order.len() {
+                                continue;
+                            }
+                            let (x0, y0, x1, y1) = p.rect(k as usize - 1);
+                            let r = egui::Rect::from_min_max(
+                                img_rect.min + egui::vec2(x0 as f32 * sx, y0 as f32 * sy),
+                                img_rect.min + egui::vec2(x1 as f32 * sx, y1 as f32 * sy),
+                            );
+                            painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Inside);
+                        }
+                    }
                     if self.res_mode == ResMode::Fixed {
                         painter.rect_stroke(img_rect, 0.0, egui::Stroke::new(1.0_f32, egui::Color32::from_gray(70)), egui::StrokeKind::Outside);
                     }

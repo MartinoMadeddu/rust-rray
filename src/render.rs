@@ -2,8 +2,8 @@
 //! with optional HDRI image-based lighting.
 
 use std::f32::consts::PI;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use bvh::ray::Ray;
@@ -11,6 +11,7 @@ use rayon::prelude::*;
 
 use crate::envmap::Environment;
 use crate::rt::{Counters, RtRay};
+use crate::sampling::{dim, PathSampler, SamplerKind, SamplerSetup};
 use crate::scene::{Instance, Scene, HIDDEN, P3, V3};
 use crate::shading::network::{EvalContext, ShadingNetwork};
 use crate::shading::{maps, Material, OpenPbrBsdf, State};
@@ -141,6 +142,10 @@ pub struct RenderSettings {
     pub clamp: f32,
 
     pub heatmap_max: u32,
+    /// Sample generator
+    pub sampler: SamplerKind,
+    /// Bucket size in pixels (final renders)
+    pub bucket_size: u32,
 }
 
 impl Default for RenderSettings {
@@ -169,6 +174,8 @@ impl Default for RenderSettings {
             filmic: true,
             clamp: 20.0,
             heatmap_max: 64,
+            sampler: SamplerKind::ZSobol,
+            bucket_size: 32,
         }
     }
 }
@@ -189,6 +196,8 @@ pub struct RenderJob {
     pub preview: bool,
     /// Use the fast viewport integrator instead of the path tracer
     pub fast: bool,
+    /// Render in spiral buckets into this shared image (None = scanlines)
+    pub buckets: Option<Arc<ProgressImage>>,
 }
 
 pub struct RenderOutput {
@@ -226,8 +235,94 @@ impl RayCounters {
 // Entry point
 // ---------------------------------------------------------------------------
 
+/// A framebuffer that fills in bucket by bucket while a render runs, shared
+/// with the UI (which uploads it whenever `dirty` is set).
+pub struct ProgressImage {
+    pub width: usize,
+    pub height: usize,
+    pub bucket: usize,
+    /// Bucket grid cells in render order (square spiral from the centre)
+    pub order: Vec<(usize, usize)>,
+    /// RGBA8, pre-filled with an upscaled preview so unfinished areas aren't black
+    pub pixels: Mutex<Vec<u8>>,
+    pub dirty: AtomicBool,
+    /// Per worker: index into `order` + 1 of the bucket being rendered (0 = idle)
+    pub active: Vec<AtomicU32>,
+}
+
+impl ProgressImage {
+    pub fn new(width: usize, height: usize, bucket: usize, underlay: Option<(usize, usize, &[u8])>, workers: usize) -> Self {
+        let bucket = bucket.max(8);
+        let (bx, by) = (width.div_ceil(bucket), height.div_ceil(bucket));
+        let mut pixels = vec![0u8; width * height * 4];
+        // Nearest-neighbour upscale of the last image shown (typically the interaction preview)
+        match underlay {
+            Some((uw, uh, src)) if uw > 0 && uh > 0 && src.len() == uw * uh * 4 => {
+                for y in 0..height {
+                    let sy = (y * uh / height).min(uh - 1);
+                    for x in 0..width {
+                        let sx = (x * uw / width).min(uw - 1);
+                        let (d, s) = ((y * width + x) * 4, (sy * uw + sx) * 4);
+                        pixels[d..d + 4].copy_from_slice(&src[s..s + 4]);
+                    }
+                }
+            }
+            _ => pixels.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[18, 18, 18, 255])),
+        }
+        Self {
+            width,
+            height,
+            bucket,
+            order: spiral_order(bx, by),
+            pixels: Mutex::new(pixels),
+            dirty: AtomicBool::new(true),
+            active: (0..workers.max(1)).map(|_| AtomicU32::new(0)).collect(),
+        }
+    }
+
+    /// Pixel rectangle (x0, y0, x1, y1) of the k-th bucket in render order.
+    pub fn rect(&self, k: usize) -> (usize, usize, usize, usize) {
+        let (bx, by) = self.order[k];
+        let (x0, y0) = (bx * self.bucket, by * self.bucket);
+        (x0, y0, (x0 + self.bucket).min(self.width), (y0 + self.bucket).min(self.height))
+    }
+}
+
+/// Square spiral over a bx × by grid, starting at the centre cell.
+fn spiral_order(bx: usize, by: usize) -> Vec<(usize, usize)> {
+    let total = bx * by;
+    let mut out = Vec::with_capacity(total);
+    if total == 0 {
+        return out;
+    }
+    let (mut x, mut y) = ((bx as i64 - 1) / 2, (by as i64 - 1) / 2);
+    let inside = |x: i64, y: i64| x >= 0 && y >= 0 && (x as usize) < bx && (y as usize) < by;
+    out.push((x as usize, y as usize));
+    let dirs = [(1i64, 0i64), (0, 1), (-1, 0), (0, -1)];
+    let (mut step, mut d) = (1i64, 0usize);
+    let limit = 2 * bx.max(by) as i64 + 4;
+    while out.len() < total && step <= limit {
+        for _ in 0..2 {
+            let (dx, dy) = dirs[d % 4];
+            for _ in 0..step {
+                x += dx;
+                y += dy;
+                if inside(x, y) {
+                    out.push((x as usize, y as usize));
+                }
+            }
+            d += 1;
+        }
+        step += 1;
+    }
+    out
+}
+
 /// Renders on the *current* rayon pool. Returns None if cancelled
 /// (i.e. `current_gen` moved on while rendering).
+///
+/// Interaction previews render by scanline; everything else renders in spiral
+/// buckets into `job.buckets`, which the UI displays as they complete.
 pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -> Option<RenderOutput> {
     let start = Instant::now();
     let (w, h) = (job.width, job.height);
@@ -244,64 +339,124 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     let spp = s.spp.max(1);
     let shaded = s.mode == RenderMode::Shaded;
     let exposure = 2f32.powf(s.exposure);
+    let sampler = SamplerSetup::new(s.sampler, spp, w, h, 0x5eed_1234_abcd_0001);
 
-    // Summed per scanline to keep atomic traffic low
+    // Summed per bucket / scanline to keep atomic traffic low
     let hit_rays = AtomicU64::new(0);
     let shadow_rays = AtomicU64::new(0);
     let nodes = AtomicU64::new(0);
     let tri_tests = AtomicU64::new(0);
     let instance_entries = AtomicU64::new(0);
+    let flush = |st: &Stats| {
+        hit_rays.fetch_add(st.hit_rays, Ordering::Relaxed);
+        shadow_rays.fetch_add(st.shadow_rays, Ordering::Relaxed);
+        nodes.fetch_add(st.rt.nodes, Ordering::Relaxed);
+        tri_tests.fetch_add(st.rt.tri_tests, Ordering::Relaxed);
+        instance_entries.fetch_add(st.rt.instance_entries, Ordering::Relaxed);
+    };
     progress.store(0, Ordering::Relaxed);
-    let mut pixels = vec![0u8; w * h * 4];
+    let cancelled = || current_gen.load(Ordering::Relaxed) != job.generation;
 
-    // One rayon task per scanline; work-stealing balances cheap sky rows vs. dense mesh rows.
-    pixels.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-        if current_gen.load(Ordering::Relaxed) != job.generation {
-            return; // cancelled
-        }
-        let mut stats = Stats::default();
-        for x in 0..w {
-            let mut acc = V3::zeros();
-            for si in 0..spp {
-                let mut rng = Rng::new(pcg_hash(x as u32 ^ pcg_hash(y as u32 ^ pcg_hash(si))));
-                let (jx, jy) = if spp == 1 { (0.5, 0.5) } else { (rng.f32(), rng.f32()) };
-                let px = (2.0 * (x as f32 + jx) / w as f32 - 1.0) * aspect * tan_half;
-                let py = (1.0 - 2.0 * (y as f32 + jy) / h as f32) * tan_half;
-                let ray = Ray::new(eye, fwd + right * px + up * py);
-                let mut c = tracer.radiance(&ray, &mut rng, &mut stats);
-                if !c.iter().all(|v| v.is_finite()) {
-                    c = V3::zeros();
-                }
-                if shaded && s.clamp > 0.0 {
-                    let m = c.max();
-                    if m > s.clamp {
-                        c *= s.clamp / m;
-                    }
-                }
-                acc += c;
+    // One pixel: spp camera paths, clamp, average, tonemap
+    let pixel = |x: usize, y: usize, stats: &mut Stats| -> [u8; 4] {
+        let mut acc = V3::zeros();
+        for si in 0..spp {
+            let mut ps = PathSampler::new(&sampler, x as u32, y as u32, si);
+            let [jx, jy] = if spp == 1 { [0.5, 0.5] } else { ps.camera() };
+            let px = (2.0 * (x as f32 + jx) / w as f32 - 1.0) * aspect * tan_half;
+            let py = (1.0 - 2.0 * (y as f32 + jy) / h as f32) * tan_half;
+            let ray = Ray::new(eye, fwd + right * px + up * py);
+            let mut c = tracer.radiance(&ray, &mut ps, stats);
+            if !c.iter().all(|v| v.is_finite()) {
+                c = V3::zeros();
             }
-            let mut c = acc / spp as f32;
-            if shaded {
-                c *= exposure;
-                if s.filmic {
-                    c = c.map(aces);
+            if shaded && s.clamp > 0.0 {
+                let m = c.max();
+                if m > s.clamp {
+                    c *= s.clamp / m;
                 }
             }
-            let px = &mut row[x * 4..x * 4 + 4];
-            px[0] = to_u8(c.x, shaded);
-            px[1] = to_u8(c.y, shaded);
-            px[2] = to_u8(c.z, shaded);
-            px[3] = 255;
+            acc += c;
         }
-        hit_rays.fetch_add(stats.hit_rays, Ordering::Relaxed);
-        shadow_rays.fetch_add(stats.shadow_rays, Ordering::Relaxed);
-        nodes.fetch_add(stats.rt.nodes, Ordering::Relaxed);
-        tri_tests.fetch_add(stats.rt.tri_tests, Ordering::Relaxed);
-        instance_entries.fetch_add(stats.rt.instance_entries, Ordering::Relaxed);
-        progress.fetch_add(1, Ordering::Relaxed);
-    });
+        let mut c = acc / spp as f32;
+        if shaded {
+            c *= exposure;
+            if s.filmic {
+                c = c.map(aces);
+            }
+        }
+        [to_u8(c.x, shaded), to_u8(c.y, shaded), to_u8(c.z, shaded), 255]
+    };
 
-    if current_gen.load(Ordering::Relaxed) != job.generation {
+    let pixels: Vec<u8> = match &job.buckets {
+        // Spiral buckets: workers pull buckets in order from a shared counter
+        Some(img) if img.width == w && img.height == h => {
+            let next = AtomicUsize::new(0);
+            let n = img.order.len();
+            let workers = rayon::current_num_threads().min(img.active.len()).max(1);
+            let (pixel, next, flush, cancelled) = (&pixel, &next, &flush, &cancelled);
+            rayon::scope(|scope| {
+                for wi in 0..workers {
+                    scope.spawn(move |_| {
+                        let mut stats = Stats::default();
+                        let mut buf: Vec<u8> = Vec::new();
+                        loop {
+                            if cancelled() {
+                                break;
+                            }
+                            let k = next.fetch_add(1, Ordering::Relaxed);
+                            if k >= n {
+                                break;
+                            }
+                            img.active[wi].store(k as u32 + 1, Ordering::Relaxed);
+                            let (x0, y0, x1, y1) = img.rect(k);
+                            buf.clear();
+                            for y in y0..y1 {
+                                for x in x0..x1 {
+                                    buf.extend_from_slice(&pixel(x, y, &mut stats));
+                                }
+                            }
+                            {
+                                let mut fb = img.pixels.lock().unwrap();
+                                let row = (x1 - x0) * 4;
+                                for (r, y) in (y0..y1).enumerate() {
+                                    let d = (y * w + x0) * 4;
+                                    fb[d..d + row].copy_from_slice(&buf[r * row..(r + 1) * row]);
+                                }
+                            }
+                            img.dirty.store(true, Ordering::Release);
+                            progress.fetch_add(1, Ordering::Relaxed);
+                        }
+                        img.active[wi].store(0, Ordering::Relaxed);
+                        flush(&stats);
+                    });
+                }
+            });
+            if cancelled() {
+                return None;
+            }
+            let fb = img.pixels.lock().unwrap().clone();
+            fb
+        }
+        // Scanlines (interaction previews): work-stealing balances cheap and dense rows
+        _ => {
+            let mut pixels = vec![0u8; w * h * 4];
+            pixels.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+                if cancelled() {
+                    return;
+                }
+                let mut stats = Stats::default();
+                for x in 0..w {
+                    row[x * 4..x * 4 + 4].copy_from_slice(&pixel(x, y, &mut stats));
+                }
+                flush(&stats);
+                progress.fetch_add(1, Ordering::Relaxed);
+            });
+            pixels
+        }
+    };
+
+    if cancelled() {
         return None;
     }
     let camera = (w * h) as u64 * spp as u64;
@@ -470,10 +625,10 @@ impl<'a> Tracer<'a> {
         V3::new(c * d.x + s * d.z, d.y, -s * d.x + c * d.z)
     }
 
-    fn radiance(&self, ray: &Ray<f32, 3>, rng: &mut Rng, stats: &mut Stats) -> V3 {
+    fn radiance(&self, ray: &Ray<f32, 3>, ps: &mut PathSampler, stats: &mut Stats) -> V3 {
         match self.s.mode {
             RenderMode::Shaded if self.fast => self.shade_viewport(ray, stats),
-            RenderMode::Shaded => self.trace_path(ray, rng, stats),
+            RenderMode::Shaded => self.trace_path(ray, ps, stats),
             RenderMode::Normals => match self.closest_hit(ray, stats) {
                 Some(h) => (h.n + V3::repeat(1.0)) * 0.5,
                 None => V3::repeat(0.05),
@@ -785,7 +940,7 @@ impl<'a> Tracer<'a> {
     /// * the environment is sampled explicitly *and* reached by BSDF samples,
     ///   combined with the balance heuristic (MIS)
     /// * glass interiors attenuate by Beer's law; dispersion locks the path to one channel
-    fn trace_path(&self, primary: &Ray<f32, 3>, rng: &mut Rng, stats: &mut Stats) -> V3 {
+    fn trace_path(&self, primary: &Ray<f32, 3>, ps: &mut PathSampler, stats: &mut Stats) -> V3 {
         let max_depth = self.s.max_bounces;
         let n_env = self.s.ibl_samples.max(1);
         let mut ray = Ray::new(primary.origin, primary.direction);
@@ -821,8 +976,10 @@ impl<'a> Tracer<'a> {
             cone_width += cone_spread * h.t;
             let mat = self.material(&h, cone_width);
 
+            // Fixed dimension block per path vertex (cutout pass-throughs get their own)
+            ps.set_bounce(depth + 1000 * cutouts);
             // geometry_opacity: stochastic cutout
-            if mat.geometry_opacity < 1.0 && rng.f32() >= mat.geometry_opacity {
+            if mat.geometry_opacity < 1.0 && ps.get1(dim::CUTOUT) >= mat.geometry_opacity {
                 cutouts += 1;
                 if cutouts > 32 {
                     break;
@@ -832,7 +989,7 @@ impl<'a> Tracer<'a> {
             }
 
             let state = State::new(h.p, h.n, -ray.direction, h.front);
-            let bsdf = OpenPbrBsdf::prepare(&mat, &state, channel, rng.f32());
+            let bsdf = OpenPbrBsdf::prepare(&mat, &state, channel, ps.get1(dim::CHANNEL));
             if let Some(w) = bsdf.channel_weight {
                 throughput = throughput.component_mul(&w);
             }
@@ -841,12 +998,13 @@ impl<'a> Tracer<'a> {
             // Emissive surfaces are not light-sampled, so no MIS weight here
             radiance += throughput.component_mul(&bsdf.emission);
 
-            radiance += throughput.component_mul(&self.direct_light(&bsdf, &h, n_env, rng, stats));
+            radiance += throughput.component_mul(&self.direct_light(&bsdf, &h, n_env, ps, stats));
             if depth >= max_depth {
                 break;
             }
 
-            let Some(sample) = bsdf.sample([rng.f32(), rng.f32(), rng.f32(), rng.f32()]) else { break };
+            let [u1, u2] = ps.get2(dim::BSDF);
+            let Some(sample) = bsdf.sample([ps.get1(dim::LOBE), u1, u2, ps.get1(dim::REFRACT)]) else { break };
             throughput = throughput.component_mul(&sample.weight);
             last_pdf = sample.pdf;
             // Secondary rays see textures through wider cones (cheap ray-cone heuristic)
@@ -860,7 +1018,7 @@ impl<'a> Tracer<'a> {
             // Russian roulette
             if depth >= 3 {
                 let q = throughput.max().clamp(0.05, 0.95);
-                if rng.f32() > q {
+                if ps.get1(dim::RR) > q {
                     break;
                 }
                 throughput /= q;
@@ -873,7 +1031,7 @@ impl<'a> Tracer<'a> {
     }
 
     /// Next-event estimation: sun, USD lights and the environment.
-    fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, n_env: u32, rng: &mut Rng, stats: &mut Stats) -> V3 {
+    fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, n_env: u32, ps: &mut PathSampler, stats: &mut Stats) -> V3 {
         let mut sum = V3::zeros();
 
         if self.s.sun_enabled {
@@ -884,11 +1042,12 @@ impl<'a> Tracer<'a> {
             }
         }
 
-        for light in self.lights {
+        for (li, light) in self.lights.iter().enumerate() {
+            let u = ps.get2(dim::LIGHTS + 2 * li as u32);
             match light {
                 Light::Distant { dir, radiance, angle } => {
                     // Jitter inside the light's cone -> soft shadows
-                    let l = if *angle > 0.0 { cone_sample(dir, *angle * 0.5, rng) } else { *dir };
+                    let l = if *angle > 0.0 { cone_sample(dir, *angle * 0.5, u) } else { *dir };
                     let f = bsdf.eval(&l);
                     if f.max() <= 0.0 || (self.s.shadows && self.occluded(self.offset(h, &l), l, stats)) {
                         continue;
@@ -896,7 +1055,7 @@ impl<'a> Tracer<'a> {
                     sum += f.component_mul(radiance) * self.s.usd_light_scale;
                 }
                 Light::Sphere { pos, radius, intensity, facing } => {
-                    let target = if *radius > 0.0 { pos + rng.on_unit_sphere() * *radius } else { *pos };
+                    let target = if *radius > 0.0 { pos + on_unit_sphere(u) * *radius } else { *pos };
                     let to = target - h.p;
                     let dist2 = to.norm_squared();
                     if dist2 < 1e-12 {
@@ -921,8 +1080,9 @@ impl<'a> Tracer<'a> {
         }
 
         // Environment: importance-sampled, MIS against BSDF sampling
-        for _ in 0..n_env {
-            let Some((d_env, env_pdf)) = self.env.sample(rng.f32(), rng.f32()) else { continue };
+        for k in 0..n_env {
+            let [e1, e2] = ps.get2(dim::ENV + 2 * k);
+            let Some((d_env, env_pdf)) = self.env.sample(e1, e2) else { continue };
             let wi = self.from_env(&d_env);
             let f = bsdf.eval(&wi);
             if f.max() <= 0.0 || self.occluded(self.offset(h, &wi), wi, stats) {
@@ -941,11 +1101,11 @@ impl<'a> Tracer<'a> {
 // ---------------------------------------------------------------------------
 
 /// Uniform direction inside a cone of half-angle `half` around `axis`.
-fn cone_sample(axis: &V3, half: f32, rng: &mut Rng) -> V3 {
+fn cone_sample(axis: &V3, half: f32, u: [f32; 2]) -> V3 {
     let cos_max = half.cos();
-    let cos_t = 1.0 - rng.f32() * (1.0 - cos_max);
+    let cos_t = 1.0 - u[0] * (1.0 - cos_max);
     let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
-    let phi = 2.0 * PI * rng.f32();
+    let phi = 2.0 * PI * u[1];
     let a = if axis.x.abs() > 0.9 { V3::y() } else { V3::x() };
     let t = axis.cross(&a).normalize();
     let b = axis.cross(&t);
@@ -974,41 +1134,10 @@ fn heat(t: f32) -> V3 {
     )
 }
 
-fn pcg_hash(i: u32) -> u32 {
-    let state = i.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-    let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
-    (word >> 22) ^ word
-}
-
-/// Tiny xorshift RNG: deterministic per pixel/sample, no shared state between threads.
-struct Rng(u32);
-
-impl Rng {
-    fn new(seed: u32) -> Self {
-        Rng(seed | 1)
-    }
-    fn next(&mut self) -> u32 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.0 = x;
-        x
-    }
-    fn f32(&mut self) -> f32 {
-        (self.next() >> 8) as f32 / (1u32 << 24) as f32
-    }
-    fn on_unit_sphere(&mut self) -> V3 {
-        let v = self.in_unit_sphere();
-        let n = v.norm();
-        if n > 1e-6 { v / n } else { V3::y() }
-    }
-    fn in_unit_sphere(&mut self) -> V3 {
-        loop {
-            let v = V3::new(self.f32() * 2.0 - 1.0, self.f32() * 2.0 - 1.0, self.f32() * 2.0 - 1.0);
-            if v.norm_squared() < 1.0 {
-                return v;
-            }
-        }
-    }
+/// Uniform point on the unit sphere from two uniform numbers.
+fn on_unit_sphere(u: [f32; 2]) -> V3 {
+    let z = 1.0 - 2.0 * u[0];
+    let r = (1.0 - z * z).max(0.0).sqrt();
+    let phi = 2.0 * PI * u[1];
+    V3::new(r * phi.cos(), r * phi.sin(), z)
 }

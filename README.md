@@ -255,6 +255,25 @@ The stats bar shows the last render's rays (camera, bounce, shadow) and, per ray
 visited, triangles tested and instances entered. The **Tri heatmap** and **Node heatmap** modes
 show the same per camera ray.
 
+## Sampling and bucket rendering
+
+- **Samplers (`src/sampling/`):** every random decision in a path draws from a fixed dimension.
+  Those are camera jitter, then per bounce the lobe choice, BSDF direction, refraction choice,
+  dispersion channel, cutout, Russian roulette, sun cone, environment samples and each light.
+  Branching can't shift the sequence.
+  - **Z-Sobol** (default) is Z sampling after Ahmed & Wonka 2020, following pbrt-v4's
+    `ZSobolSampler`: Morton-ordered pixels with per-digit random permutations index an
+    Owen-scrambled Sobol sequence. Error is lower and spreads as blue-noise-like grain.
+  - **Random** is the independent baseline.
+  - Switch between them in Render settings to compare.
+- **Buckets:** final renders (Viewport and Render) are cut into buckets (16–128 px, default 32)
+  rendered in a square spiral from the centre.
+  - Finished buckets appear immediately and active buckets are outlined.
+  - Unfinished areas show the last preview scaled up.
+  - Interaction previews still render by scanline, because they're too fast to benefit.
+- **Planned with progressive rendering:** Z++ temporal ordering across passes, and ZEnv as an
+  experiment against the current environment importance sampling.
+
 ## Integrator
 
 The renderer is a unidirectional path tracer:
