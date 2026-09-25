@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::envmap::{self, Environment};
-use crate::render::{self, Light, ProgressImage, RenderJob, RenderOutput, RenderSettings, View};
+use crate::lights::LightSet;
+use crate::render::{self, ProgressImage, RenderJob, RenderOutput, RenderSettings, View};
 use crate::scene::{InstancingInput, Scene};
 use crate::shading::network::ShadingNetwork;
 use crate::shading::Material;
@@ -38,7 +39,7 @@ pub struct Session {
     pub materials: Vec<Material>,
     pub networks: Vec<Option<Arc<ShadingNetwork>>>,
     pub env: Option<Arc<Environment>>,
-    pub lights: Vec<Light>,
+    pub lights: Arc<LightSet>,
     pub cameras: Vec<UsdCamera>,
     pub render_settings: Option<UsdRenderSettings>,
     pub dome: Option<DomeInfo>,
@@ -107,7 +108,7 @@ impl Session {
             materials,
             networks: slot_networks,
             env,
-            lights: imp.lights,
+            lights: LightSet::new(&imp.lights),
             cameras: imp.cameras,
             render_settings: imp.render_settings,
             dome: imp.dome,

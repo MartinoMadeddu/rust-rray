@@ -11,6 +11,7 @@
 
 pub mod display;
 pub mod envmap;
+pub mod lights;
 pub mod output;
 pub mod render;
 pub mod rt;

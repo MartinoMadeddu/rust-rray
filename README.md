@@ -84,9 +84,8 @@ Supported:
   and OmniPBR-style inputs (diffuse, metallic, roughness, emissive); connections through material
   interface inputs; and `displayColor` when nothing is bound. Imported objects are grouped per
   material, so the side panel stays usable.
-- **Lights:** Distant, with soft shadows from its angle; Sphere, with soft shadows from its radius;
-  and Rect, Disk and Cylinder, approximated as sphere emitters. A **USD light scale** slider
-  compensates for DCC unit differences.
+- **Lights (UsdLux):** Rect, Disk, Sphere, Cylinder, Distant and point (`treatAsPoint` or zero
+  radius); see *Lights and light sampling* below.
 - **DomeLight:** becomes the environment map (its texture, or its constant color if it has none).
 - **Cameras:** listed in the panel; click **View** to look through one.
 - **Stage hierarchy:** instead of a flat object list, the side panel shows the composed prim tree,
@@ -313,6 +312,42 @@ show the same per camera ray.
   - Interaction previews still render by scanline, because they're too fast to benefit.
 - **Planned with progressive rendering:** Z++ temporal ordering across passes, and ZEnv as an
   experiment against the current environment importance sampling.
+
+## Lights and light sampling (`src/lights/`)
+
+- **UsdLux semantics:**
+  - radiance = `intensity` × 2^`exposure` × `color`;
+  - `enableColorTemperature` / `colorTemperature` apply a blackbody color relative to D65
+    (6500 K ≈ white);
+  - `normalize` divides by the light's area;
+  - ShapingAPI cone angle, softness and focus shape the emission.
+  - Rect and disk lights emit along their −Z axis, one-sided.
+- **Choosing a light: a light BVH** (after PBRT-v4's `BVHLightSampler`, Estevez & Kulla 2018).
+  - **Bounds:** each light gets a bounding box, its power, and a cone of emission normals plus an
+    emission falloff angle.
+  - **Build:** PBRT's cost of power × emission solid angle × box area.
+  - **Sampling:** walks the tree, choosing children by *importance* at the shading point. That's
+    power ÷ distance², reduced by how far the emission cone and the surface normal are turned
+    away.
+  - **Exact probabilities:** each light's path through the tree is stored, so the pick
+    probability can be recomputed for MIS.
+  - **Light samples / hit** sets how many lights are picked per shading point.
+- **Sampling each shape:**
+  - **Rect:** spherical rectangle sampling (Ureña et al. 2013), falling back to area sampling
+    when tiny or skewed.
+  - **Sphere:** spherical cap sampling.
+  - **Disk / cylinder:** area sampling converted to solid angle.
+  - **Point:** delta light.
+- **MIS:** lights are intersectable. BSDF rays that hit an area light add its emission weighted
+  against light sampling (power heuristic), so glossy reflections of lights stay clean. Lights
+  don't block rays.
+- **Visibility:** lights are always visible in reflections. Camera visibility is off by default:
+  enable it with **Area lights visible to camera**, or per light with Karma's
+  `karma:light:renderlightgeo`.
+- **Distant lights** (and the built-in sun) are sampled at every hit, as they're few and at
+  infinity. The DomeLight keeps its own importance sampling.
+- **Viewport:** local lights are treated as points at their centres (first 256), for speed.
+- **Not yet:** RectLight textures, IES profiles, MeshLights, light linking.
 
 ## Integrator
 

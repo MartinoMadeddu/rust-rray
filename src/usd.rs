@@ -29,7 +29,7 @@ use openusd::gf;
 use openusd::sdf::{Value, ValueKind};
 use openusd::usd::{Prim, Stage, TimeCode};
 
-use crate::render::Light;
+use crate::lights::{self, LightDesc, LightKind, Shape, Shaping};
 use rayon::prelude::*;
 
 use crate::scene::{Blas, Geom, InstanceDesc, Part, PartBuilder, P3, V3};
@@ -176,7 +176,7 @@ pub struct UsdImport {
     pub instances: Vec<InstanceDesc>,
     /// `InstanceDesc::map` indexes this
     pub bindings: Vec<UsdBinding>,
-    pub lights: Vec<Light>,
+    pub lights: Vec<LightDesc>,
     pub cameras: Vec<UsdCamera>,
     pub dome: Option<DomeInfo>,
     pub render_settings: Option<UsdRenderSettings>,
@@ -517,7 +517,7 @@ struct Ctx<'s> {
     cur_node: usize,
     nodes_capped: bool,
     proto_depth: usize,
-    lights: Vec<Light>,
+    lights: Vec<LightDesc>,
     cameras: Vec<UsdCamera>,
     dome: Option<DomeInfo>,
     render_settings: Option<UsdRenderSettings>,
@@ -1576,6 +1576,7 @@ impl<'s> Ctx<'s> {
 
     // ----- lights / cameras ------------------------------------------------
 
+    /// UsdLux radiance: intensity · 2^exposure · color (· color temperature). Also returns the scalar part.
     fn light_radiance(&self, prim: &Prim) -> (V3, f32) {
         let intensity = self.attr_f(prim, &["inputs:intensity", "intensity"], 1.0);
         let exposure = self.attr_f(prim, &["inputs:exposure", "exposure"], 0.0);
@@ -1584,48 +1585,116 @@ impl<'s> Ctx<'s> {
             .find_map(|n| self.attr(prim, n).and_then(vec3))
             .unwrap_or([1.0; 3]);
         let scale = (intensity * 2f64.powf(exposure)) as f32;
-        (V3::new(color[0], color[1], color[2]) * scale, scale)
+        let mut c = V3::new(color[0], color[1], color[2]);
+        let use_temp = ["inputs:enableColorTemperature", "enableColorTemperature"]
+            .iter()
+            .any(|n| matches!(self.attr(prim, n), Some(Value::Bool(true))));
+        if use_temp {
+            let kelvin = self.attr_f(prim, &["inputs:colorTemperature", "colorTemperature"], 6500.0) as f32;
+            c = c.component_mul(&lights::color_temperature(kelvin));
+        }
+        (c * scale, scale)
+    }
+
+    fn light_bool(&self, prim: &Prim, names: &[&str]) -> Option<bool> {
+        names.iter().find_map(|n| match self.attr(prim, n) {
+            Some(Value::Bool(b)) => Some(b),
+            Some(v) => scalar(v).map(|x| x != 0.0),
+            None => None,
+        })
     }
 
     fn light(&mut self, prim: &Prim, ty: &str, world: &M4) {
-        let (radiance, _) = self.light_radiance(prim);
-        let pos = xf_point(world, [0.0, 0.0, 0.0]);
+        let (mut radiance, _) = self.light_radiance(prim);
+        let normalize = self.light_bool(prim, &["inputs:normalize", "normalize"]).unwrap_or(false);
         let m3: Matrix3<f64> = world.fixed_view::<3, 3>(0, 0).into_owned();
-        let z = m3 * Vector3::new(0.0, 0.0, 1.0);
+        let vec = |x: f64, y: f64, z: f64| {
+            let v = m3 * Vector3::new(x, y, z);
+            V3::new(v.x as f32, v.y as f32, v.z as f32)
+        };
+        let center = xf_point(world, [0.0, 0.0, 0.0]);
+        let axis = vec(0.0, 0.0, -1.0).normalize(); // lights emit along local −Z
         let unit_scale = m3.determinant().abs().cbrt() as f32;
-        let z = V3::new(z.x as f32, z.y as f32, z.z as f32).normalize();
-        let r = |ctx: &Self, def: f64| ctx.attr_f(prim, &["inputs:radius", "radius"], def) as f32 * unit_scale;
-        let as_point = matches!(self.attr(prim, "treatAsPoint"), Some(Value::Bool(true)));
-        let light = match ty {
+        let f = |ctx: &Self, names: &[&str], def: f64| ctx.attr_f(prim, names, def);
+
+        // ShapingAPI
+        let cone_deg = f(self, &["inputs:shaping:cone:angle", "shaping:cone:angle"], 90.0) as f32;
+        let softness = f(self, &["inputs:shaping:cone:softness", "shaping:cone:softness"], 0.0) as f32;
+        let focus = f(self, &["inputs:shaping:focus", "shaping:focus"], 0.0) as f32;
+        let shaping = (cone_deg < 89.9 || focus > 0.0).then(|| {
+            let outer = cone_deg.clamp(0.0, 180.0).to_radians();
+            let inner = outer * (1.0 - softness.clamp(0.0, 1.0));
+            Shaping { cos_outer: if cone_deg < 89.9 { outer.cos() } else { -1.0 }, cos_inner: inner.cos(), focus }
+        });
+        let camera_visible =
+            self.light_bool(prim, &["karma:light:renderlightgeo", "inputs:camera:visible", "primvars:visibleInCamera"]).unwrap_or(false);
+
+        let kind = match ty {
             "DistantLight" => {
-                let angle = self.attr_f(prim, &["inputs:angle", "angle"], 0.53) as f32;
-                // Lights emit along local -Z, so +Z points toward the light
-                Light::Distant { dir: z, radiance, angle: angle.to_radians() }
+                let angle = f(self, &["inputs:angle", "angle"], 0.53) as f32;
+                // +Z points toward the light. Intensity is treated as irradiance.
+                LightKind::Distant { dir: -axis, angle: angle.to_radians() }
             }
             "SphereLight" => {
-                let radius = if as_point { 0.0 } else { r(self, 0.5) };
-                let area = if radius > 0.0 { std::f32::consts::PI * radius * radius } else { 1.0 };
-                Light::Sphere { pos, radius, intensity: radiance * area, facing: None }
+                let as_point = self.light_bool(prim, &["treatAsPoint", "inputs:treatAsPoint"]).unwrap_or(false);
+                let r = f(self, &["inputs:radius", "radius"], 0.5) as f32 * unit_scale;
+                if as_point || r <= 0.0 {
+                    // Point light: radiant intensity of the equivalent small sphere
+                    // (a sphere of radiance L has intensity L·πr²; normalized: L/4πr² · πr²)
+                    radiance = if r <= 0.0 {
+                        radiance
+                    } else if normalize {
+                        radiance / 4.0
+                    } else {
+                        radiance * (std::f32::consts::PI * r * r)
+                    };
+                    LightKind::Local(Shape::Point { pos: center })
+                } else {
+                    if normalize {
+                        radiance /= 4.0 * std::f32::consts::PI * r * r;
+                    }
+                    LightKind::Local(Shape::Sphere { center, radius: r })
+                }
             }
             "RectLight" => {
-                let w = self.attr_f(prim, &["inputs:width", "width"], 1.0) as f32 * unit_scale;
-                let h = self.attr_f(prim, &["inputs:height", "height"], 1.0) as f32 * unit_scale;
-                let area = w * h;
-                Light::Sphere { pos, radius: (area / std::f32::consts::PI).sqrt() * 0.5, intensity: radiance * area, facing: Some(-z) }
+                let w = f(self, &["inputs:width", "width"], 1.0);
+                let h = f(self, &["inputs:height", "height"], 1.0);
+                let (ex, ey) = (vec(w, 0.0, 0.0), vec(0.0, h, 0.0));
+                let area = ex.cross(&ey).norm();
+                if normalize && area > 0.0 {
+                    radiance /= area;
+                }
+                // Emission normal from the edges, so mirrored transforms stay consistent
+                let n = -(ex.cross(&ey)).normalize();
+                LightKind::Local(Shape::Rect { s: center - ex * 0.5 - ey * 0.5, ex, ey, n, area })
             }
             "DiskLight" => {
-                let radius = r(self, 0.5);
-                let area = std::f32::consts::PI * radius * radius;
-                Light::Sphere { pos, radius: radius * 0.5, intensity: radiance * area, facing: Some(-z) }
+                let r = f(self, &["inputs:radius", "radius"], 0.5);
+                let (ex, ey) = (vec(r, 0.0, 0.0), vec(0.0, r, 0.0));
+                let area = std::f32::consts::PI * ex.cross(&ey).norm();
+                if normalize && area > 0.0 {
+                    radiance /= area;
+                }
+                let n = -(ex.cross(&ey)).normalize();
+                LightKind::Local(Shape::Disk { center, ex, ey, n, area })
             }
             "CylinderLight" => {
-                let radius = r(self, 0.5);
-                let len = self.attr_f(prim, &["inputs:length", "length"], 1.0) as f32 * unit_scale;
-                Light::Sphere { pos, radius, intensity: radiance * (2.0 * radius * len), facing: None }
+                let r = f(self, &["inputs:radius", "radius"], 0.5);
+                let len = f(self, &["inputs:length", "length"], 1.0);
+                // UsdLux cylinders lie along X
+                let (axis_v, ry, rz) = (vec(len * 0.5, 0.0, 0.0), vec(0.0, r, 0.0), vec(0.0, 0.0, r));
+                let area = 2.0 * std::f32::consts::PI * 0.5 * (ry.norm() + rz.norm()) * 2.0 * axis_v.norm();
+                if normalize && area > 0.0 {
+                    radiance /= area;
+                }
+                LightKind::Local(Shape::Cylinder { center, axis: axis_v, ry, rz, area })
             }
             _ => return,
         };
-        self.lights.push(light);
+        if matches!(ty, "RectLight") && self.attr(prim, "inputs:texture:file").is_some() {
+            self.warnings.push(format!("{}: RectLight textures aren't supported yet (constant color used)", prim.path()));
+        }
+        self.lights.push(LightDesc { name: prim.path().to_string(), kind, radiance, axis, shaping, camera_visible });
     }
 
     fn dome(&mut self, prim: &Prim, world: &M4) {

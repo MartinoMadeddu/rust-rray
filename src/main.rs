@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use envmap::Environment;
-use render::{Camera, Light, ProgressImage, RayCounters, RenderJob, RenderMode, RenderOutput, RenderSettings};
+use bvh_raytracer::lights::LightSet;
+use render::{Camera, ProgressImage, RayCounters, RenderJob, RenderMode, RenderOutput, RenderSettings};
 use sampling::SamplerKind;
 use scene::{fmt_count, LoadedMesh, Scene, SceneObject};
 use shading::network::{Param, ShadingNetwork};
@@ -119,7 +120,7 @@ struct App {
 
     // USD
     usd: Option<UsdState>,
-    usd_lights: Vec<Light>,
+    usd_lights: Arc<LightSet>,
     usd_object_ids: HashSet<u32>,
     usd_frame: f64,
     usd_apply_dome: bool,
@@ -209,7 +210,7 @@ impl App {
             scene: Arc::new(Scene::empty()),
             z_up_import: false,
             usd: None,
-            usd_lights: Vec::new(),
+            usd_lights: Arc::new(LightSet::default()),
             usd_object_ids: HashSet::new(),
             usd_frame: 0.0,
             usd_apply_dome: true,
@@ -467,7 +468,7 @@ impl App {
         let vis: Vec<bool> = imp.nodes.iter().map(|n| !hidden_paths.contains(&n.path)).collect();
         let selected = selected_path.and_then(|p| imp.nodes.iter().position(|n| n.path == p));
 
-        self.usd_lights = imp.lights;
+        self.usd_lights = LightSet::new(&imp.lights);
         if !reloading {
             if !self.usd_lights.is_empty() || imp.dome.is_some() {
                 self.settings.sun_enabled = false; // the stage brings its own lighting
@@ -488,7 +489,7 @@ impl App {
             fmt_count(imp.nodes.len().saturating_sub(1)),
             fmt_count(imp.stats.triangles),
             imp.materials.len(),
-            self.usd_lights.len(),
+            imp.lights.len(),
             imp.cameras.len(),
             imp.stats.load_ms
         );
@@ -498,7 +499,7 @@ impl App {
             stats: imp.stats,
             warnings: imp.warnings,
             cameras: imp.cameras,
-            n_lights: self.usd_lights.len(),
+            n_lights: imp.lights.len(),
             dome: imp.dome,
             up_axis: imp.up_axis,
             meters_per_unit: imp.meters_per_unit,
@@ -553,7 +554,7 @@ impl App {
         let ids = std::mem::take(&mut self.usd_object_ids);
         self.objects.retain(|o| !ids.contains(&o.id));
         self.usd = None;
-        self.usd_lights.clear();
+        self.usd_lights = Arc::new(LightSet::default());
         self.request_rebuild(ctx);
     }
 
@@ -1000,7 +1001,7 @@ impl App {
                 self.objects.clear();
                 self.usd = None;
                 self.usd_object_ids.clear();
-                self.usd_lights.clear();
+                self.usd_lights = Arc::new(LightSet::default());
                 self.request_rebuild(ctx);
             }
         });
@@ -1587,7 +1588,12 @@ impl App {
 
         if self.usd.as_ref().is_some_and(|u| u.n_lights > 0) {
             let before = self.settings.clone();
-            ui.checkbox(&mut self.settings.usd_lights, format!("USD lights ({})", self.usd_lights.len()));
+            let n = self.usd_lights.local_count() + self.usd_lights.distant.len();
+            ui.checkbox(&mut self.settings.usd_lights, format!("USD lights ({n})"));
+            ui.add(egui::Slider::new(&mut self.settings.light_samples, 1..=16).text("Light samples / hit"))
+                .on_hover_text("Lights picked per shading point through the light BVH (importance-based)");
+            ui.checkbox(&mut self.settings.lights_camera_visible, "Area lights visible to camera")
+                .on_hover_text("Lights are always visible in reflections; this also shows them to camera rays");
             ui.add(
                 egui::Slider::new(&mut self.settings.usd_light_scale, 0.0001..=100.0)
                     .logarithmic(true)

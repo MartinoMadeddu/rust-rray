@@ -10,6 +10,7 @@ use bvh::ray::Ray;
 use rayon::prelude::*;
 
 use crate::envmap::Environment;
+use crate::lights::LightSet;
 use crate::rt::{Counters, RtRay};
 use crate::sampling::{dim, PathSampler, SamplerKind, SamplerSetup};
 use crate::scene::{Instance, Scene, HIDDEN, P3, V3};
@@ -146,16 +147,6 @@ pub enum RenderMode {
     NodeHeatmap,
 }
 
-/// Scene lights (imported from USD).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Light {
-    /// Directional light; `dir` points toward the light, `angle` is the full cone angle (soft shadows).
-    Distant { dir: V3, radiance: V3, angle: f32 },
-    /// Sphere emitter (also used to approximate rect/disk/cylinder lights).
-    /// `intensity` falls off with 1/d²; `facing` makes it one-sided.
-    Sphere { pos: P3, radius: f32, intensity: V3, facing: Option<V3> },
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderSettings {
     pub mode: RenderMode,
@@ -191,6 +182,10 @@ pub struct RenderSettings {
 
     // USD lights
     pub usd_lights: bool,
+    /// Light samples per shading point (each picks a light through the light BVH)
+    pub light_samples: u32,
+    /// Area lights visible to camera rays (always visible in reflections)
+    pub lights_camera_visible: bool,
     pub usd_light_scale: f32,
 
     // Film (render-side; the display transform lives in `display::ViewTransform`)
@@ -225,6 +220,8 @@ impl Default for RenderSettings {
             viewport_shadows: true,
             viewport_spp: 1,
             usd_lights: true,
+            light_samples: 1,
+            lights_camera_visible: false,
             usd_light_scale: 1.0,
             clamp: 20.0,
             heatmap_max: 64,
@@ -245,7 +242,7 @@ pub struct RenderJob {
     pub networks: Vec<Option<Arc<ShadingNetwork>>>,
     pub scene: Arc<Scene>,
     pub env: Option<Arc<Environment>>,
-    pub lights: Vec<Light>,
+    pub lights: Arc<LightSet>,
     /// Low-resolution interaction preview
     pub preview: bool,
     /// Use the fast viewport integrator instead of the path tracer
@@ -387,7 +384,8 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     let start = Instant::now();
     let (w, h) = (job.width, job.height);
     let s = &job.settings;
-    let lights: &[Light] = if s.usd_lights { &job.lights } else { &[] };
+    let no_lights = LightSet::default();
+    let lights: &LightSet = if s.usd_lights { &job.lights } else { &no_lights };
     // Ray-cone spread per pixel (radians), for texture mip selection
     let view = job.view;
     let pixel_spread = 2.0 * view.tan_y / h as f32;
@@ -611,7 +609,7 @@ struct Tracer<'a> {
     env_is_hdri: bool,
     /// Radiance scale of the environment when used as a light
     env_scale: f32,
-    lights: &'a [Light],
+    lights: &'a LightSet,
     /// Fast viewport integrator instead of the path tracer
     fast: bool,
     /// Angular width of one pixel's ray cone (radians)
@@ -631,7 +629,7 @@ impl<'a> Tracer<'a> {
         networks: &'a [Option<Arc<ShadingNetwork>>],
         s: &'a RenderSettings,
         env: Option<&'a Environment>,
-        lights: &'a [Light],
+        lights: &'a LightSet,
         fast: bool,
         pixel_spread: f32,
     ) -> Self {
@@ -946,28 +944,17 @@ impl<'a> Tracer<'a> {
                     c += f * self.s.sun_intensity;
                 }
             }
-            for light in self.lights {
-                match light {
-                    Light::Distant { dir, radiance, .. } => {
-                        let f = bsdf.eval(dir);
-                        if f.max() > 0.0 && !(shadows && self.occluded(self.offset(&h, dir), *dir, stats)) {
-                            c += f.component_mul(radiance) * self.s.usd_light_scale;
-                        }
-                    }
-                    Light::Sphere { pos, intensity, facing, .. } => {
-                        let to = pos - h.p;
-                        let dist2 = to.norm_squared().max(1e-12);
-                        let dist = dist2.sqrt();
-                        let l = to / dist;
-                        let face = facing.map_or(1.0, |f| f.dot(&(-l)).max(0.0));
-                        let f = bsdf.eval(&l);
-                        if face > 0.0
-                            && f.max() > 0.0
-                            && !(shadows && self.occluded_dist(self.offset(&h, &l), l, dist - self.eps * 4.0, stats))
-                        {
-                            c += f.component_mul(intensity) * (self.s.usd_light_scale * face / dist2);
-                        }
-                    }
+            for dl in &self.lights.distant {
+                let f = bsdf.eval(&dl.dir);
+                if f.max() > 0.0 && !(shadows && self.occluded(self.offset(&h, &dl.dir), dl.dir, stats)) {
+                    c += f.component_mul(&dl.irradiance) * self.s.usd_light_scale;
+                }
+            }
+            // Local lights approximated as points at their centres (first 256)
+            for (l, dist, e) in self.lights.viewport_iter(&h.p) {
+                let f = bsdf.eval(&l);
+                if f.max() > 0.0 && !(shadows && self.occluded_dist(self.offset(&h, &l), l, dist * 0.999, stats)) {
+                    c += f.component_mul(&e) * self.s.usd_light_scale;
                 }
             }
 
@@ -1013,8 +1000,34 @@ impl<'a> Tracer<'a> {
         // Alpha: did the camera ray land on a (non-cutout) surface?
         let mut covered = false;
 
+        // Previous shading point (for light-selection pdfs when a BSDF ray hits a light)
+        let mut prev: Option<(P3, V3)> = None;
+        let n_ls = self.s.light_samples.max(1) as f32;
         loop {
-            let Some(h) = self.closest_hit(&ray, stats) else {
+            let hit = self.closest_hit(&ray, stats);
+            // Area lights along this ray (they don't occlude; the ray carries on)
+            if self.lights.has_area_lights() {
+                let t_scene = hit.as_ref().map_or(f32::INFINITY, |h| h.t);
+                if let Some(lh) = self.lights.intersect(&ray.origin, &ray.direction, t_scene) {
+                    let le = self.lights.hit_radiance(&lh, &ray.direction) * self.s.usd_light_scale;
+                    if depth == 0 && cutouts == 0 {
+                        if lh.camera_visible || self.s.lights_camera_visible {
+                            radiance += throughput.component_mul(&le);
+                        }
+                    } else if le.max() > 0.0 {
+                        // MIS against light sampling (power heuristic)
+                        let w = match prev {
+                            Some((pp, pn)) if last_pdf > 0.0 => {
+                                let pl = self.lights.pdf_hit(&pp, &pn, &lh) * n_ls;
+                                last_pdf * last_pdf / (last_pdf * last_pdf + pl * pl)
+                            }
+                            _ => 1.0,
+                        };
+                        radiance += throughput.component_mul(&le) * w;
+                    }
+                }
+            }
+            let Some(h) = hit else {
                 let d = ray.direction;
                 if depth == 0 {
                     radiance += throughput.component_mul(&self.camera_background(&d));
@@ -1066,6 +1079,7 @@ impl<'a> Tracer<'a> {
 
             let [u1, u2] = ps.get2(dim::BSDF);
             let Some(sample) = bsdf.sample([ps.get1(dim::LOBE), u1, u2, ps.get1(dim::REFRACT)]) else { break };
+            prev = Some((h.p, h.n));
             throughput = throughput.component_mul(&sample.weight);
             last_pdf = sample.pdf;
             // Secondary rays see textures through wider cones (cheap ray-cone heuristic)
@@ -1103,40 +1117,40 @@ impl<'a> Tracer<'a> {
             }
         }
 
-        for (li, light) in self.lights.iter().enumerate() {
-            let u = ps.get2(dim::LIGHTS + 2 * li as u32);
-            match light {
-                Light::Distant { dir, radiance, angle } => {
-                    // Jitter inside the light's cone -> soft shadows
-                    let l = if *angle > 0.0 { cone_sample(dir, *angle * 0.5, u) } else { *dir };
-                    let f = bsdf.eval(&l);
-                    if f.max() <= 0.0 || (self.s.shadows && self.occluded(self.offset(h, &l), l, stats)) {
-                        continue;
-                    }
-                    sum += f.component_mul(radiance) * self.s.usd_light_scale;
+        // Distant USD lights: few and at infinity, sampled directly at every hit
+        for (li, dl) in self.lights.distant.iter().enumerate() {
+            let u = ps.get2(dim::DISTANT + 2 * li as u32);
+            let l = if dl.angle > 0.0 { cone_sample(&dl.dir, dl.angle * 0.5, u) } else { dl.dir };
+            let f = bsdf.eval(&l);
+            if f.max() <= 0.0 || (self.s.shadows && self.occluded(self.offset(h, &l), l, stats)) {
+                continue;
+            }
+            sum += f.component_mul(&dl.irradiance) * self.s.usd_light_scale;
+        }
+
+        // Local lights: picked through the light BVH by importance at this point,
+        // sampled by solid angle, MIS-weighted against BSDF sampling (power heuristic)
+        if self.lights.local_count() > 0 {
+            let n_ls = self.s.light_samples.max(1);
+            for k in 0..n_ls {
+                let us = ps.get1(dim::LIGHTS + 3 * k);
+                let u = ps.get2(dim::LIGHTS + 3 * k + 1);
+                let Some(ls) = self.lights.sample_local(&h.p, &h.n, us, u) else { continue };
+                let f = bsdf.eval(&ls.wi);
+                if f.max() <= 0.0 {
+                    continue;
                 }
-                Light::Sphere { pos, radius, intensity, facing } => {
-                    let target = if *radius > 0.0 { pos + on_unit_sphere(u) * *radius } else { *pos };
-                    let to = target - h.p;
-                    let dist2 = to.norm_squared();
-                    if dist2 < 1e-12 {
-                        continue;
-                    }
-                    let dist = dist2.sqrt();
-                    let l = to / dist;
-                    let face = facing.map_or(1.0, |f| f.dot(&(-l)).max(0.0));
-                    if face <= 0.0 {
-                        continue;
-                    }
-                    let f = bsdf.eval(&l);
-                    if f.max() <= 0.0 {
-                        continue;
-                    }
-                    if self.s.shadows && self.occluded_dist(self.offset(h, &l), l, dist - self.eps * 4.0, stats) {
-                        continue;
-                    }
-                    sum += f.component_mul(intensity) * (self.s.usd_light_scale * face / dist2);
+                if self.s.shadows && self.occluded_dist(self.offset(h, &ls.wi), ls.wi, ls.dist * (1.0 - 1e-4) - self.eps * 4.0, stats) {
+                    continue;
                 }
+                let pl = ls.pdf * n_ls as f32;
+                let w = if ls.delta {
+                    1.0
+                } else {
+                    let pb = bsdf.pdf(&ls.wi);
+                    pl * pl / (pl * pl + pb * pb)
+                };
+                sum += f.component_mul(&ls.radiance) * (self.s.usd_light_scale * w / pl);
             }
         }
 
@@ -1181,12 +1195,4 @@ fn heat(t: f32) -> V3 {
         (1.5 - (t - 2.0).abs()).clamp(0.0, 1.0),
         (1.5 - (t - 1.0).abs()).clamp(0.0, 1.0),
     )
-}
-
-/// Uniform point on the unit sphere from two uniform numbers.
-fn on_unit_sphere(u: [f32; 2]) -> V3 {
-    let z = 1.0 - 2.0 * u[0];
-    let r = (1.0 - z * z).max(0.0).sqrt();
-    let phi = 2.0 * PI * u[1];
-    V3::new(r * phi.cos(), r * phi.sin(), z)
 }

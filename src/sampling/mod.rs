@@ -58,8 +58,10 @@ pub mod dim {
     pub const SUN: u32 = 7;
     /// Environment light samples: 2D each, `ENV + 2k`
     pub const ENV: u32 = 16;
-    /// USD lights: 2D each, `LIGHTS + 2k`
+    /// Local-light samples: selection 1D + position 2D each, `LIGHTS + 3k` (up to 32)
     pub const LIGHTS: u32 = 64;
+    /// Distant lights: cone 2D each, `DISTANT + 2k`
+    pub const DISTANT: u32 = 160;
 }
 
 /// Sampler state shared by a whole render (resolution / spp dependent).
