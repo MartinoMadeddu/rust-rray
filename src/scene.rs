@@ -455,6 +455,8 @@ pub struct SceneObject {
     pub material: Material,
     /// Texture / node network driving some of the material's parameters
     pub network: Option<Arc<ShadingNetwork>>,
+    /// Object→world placement (row-major 3×4); None = geometry already in world space
+    pub xform: Option<[f32; 12]>,
     pub visible: bool,
     pub triangles: usize,
     pub spheres: usize,
@@ -463,7 +465,7 @@ pub struct SceneObject {
 impl SceneObject {
     pub fn new(id: u32, name: String, blas: Arc<Blas>, material: Material) -> Self {
         let (triangles, spheres) = (blas.triangles, blas.spheres);
-        Self { id, name, blas, material, network: None, visible: true, triangles, spheres }
+        Self { id, name, blas, material, network: None, xform: None, visible: true, triangles, spheres }
     }
 
     pub fn summary(&self) -> String {
@@ -576,6 +578,24 @@ impl BHShape<f32, 3> for Instance {
 /// Marks a hidden part in a material map.
 pub const HIDDEN: u32 = u32::MAX;
 
+/// World bounds of local bounds placed by a row-major 3×4 transform.
+pub fn transform_bounds((mn, mx): (P3, P3), xform: &[f32; 12]) -> (P3, P3) {
+    let xf = Affine::from_rows(xform);
+    let mut wmin = P3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+    let mut wmax = P3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for k in 0..8 {
+        let c = P3::new(
+            if k & 1 != 0 { mx.x } else { mn.x },
+            if k & 2 != 0 { mx.y } else { mn.y },
+            if k & 4 != 0 { mx.z } else { mn.z },
+        );
+        let w = xf.point(&c);
+        wmin = wmin.inf(&w);
+        wmax = wmax.sup(&w);
+    }
+    (wmin, wmax)
+}
+
 fn make_instance(blas: &[Arc<Blas>], maps: &[Vec<u32>], b: u32, map: u32, xf: Option<Affine>) -> Option<Instance> {
     let (mn, mx) = blas.get(b as usize)?.bounds?;
     if maps.get(map as usize)?.iter().all(|&x| x == HIDDEN) {
@@ -662,18 +682,22 @@ impl Scene {
     }
 
     /// Build the top-level BVH over plain objects (identity instances) and USD instances.
-    pub fn build(objects: Vec<(u32, Arc<Blas>)>, instancing: Option<InstancingInput>) -> Scene {
+    /// `objects`: (object id, BLAS, placement). Objects without a placement are
+    /// identity instances (geometry already in world space).
+    pub fn build(objects: Vec<(u32, Arc<Blas>, Option<[f32; 12]>)>, instancing: Option<InstancingInput>) -> Scene {
         let t0 = Instant::now();
-        let object_ids: Vec<u32> = objects.iter().map(|(id, _)| *id).collect();
+        let object_ids: Vec<u32> = objects.iter().map(|(id, _, _)| *id).collect();
         let usd_slot_base = object_ids.len() as u32;
-        let (triangles, spheres) = objects.iter().fold((0, 0), |(t, s), (_, b)| (t + b.triangles, s + b.spheres));
+        let (triangles, spheres) = objects.iter().fold((0, 0), |(t, s), (_, b, _)| (t + b.triangles, s + b.spheres));
 
-        // Plain objects: BLAS i, map i (every part → slot i), identity transform
-        let mut blas: Vec<Arc<Blas>> = objects.iter().map(|(_, b)| b.clone()).collect();
+        // Plain objects: BLAS i, map i (every part → slot i), placed by their transform
+        let mut blas: Vec<Arc<Blas>> = objects.iter().map(|(_, b, _)| b.clone()).collect();
         let mut maps: Vec<Vec<u32>> =
-            objects.iter().enumerate().map(|(i, (_, b))| vec![i as u32; b.part_counts.len().max(1)]).collect();
-        let mut instances: Vec<Instance> = (0..objects.len() as u32)
-            .filter_map(|i| make_instance(&blas, &maps, i, i, None))
+            objects.iter().enumerate().map(|(i, (_, b, _))| vec![i as u32; b.part_counts.len().max(1)]).collect();
+        let mut instances: Vec<Instance> = objects
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, _, xf))| make_instance(&blas, &maps, i as u32, i as u32, xf.as_ref().map(Affine::from_rows)))
             .collect();
         drop(objects);
 

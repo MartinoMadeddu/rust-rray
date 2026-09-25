@@ -109,11 +109,14 @@ pub struct UsdBinding {
     pub nodes: Vec<usize>,
 }
 
-/// Geometry of one (non-instanced) prim with one material, built as its own BLAS.
+/// Geometry of one (non-instanced) prim with one material, built as its own BLAS
+/// in the prim's local space and placed by `xform`.
 pub struct UsdChunk {
     pub node: usize,
     pub material: usize,
     pub blas: Arc<Blas>,
+    /// Object→world (row-major 3×4); None = identity
+    pub xform: Option<[f32; 12]>,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -300,7 +303,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         mat_index.insert(key.to_string(), materials.len() - 1);
         materials.len() - 1
     };
-    let mut chunk_parts: Vec<(usize, usize, Part)> = Vec::new();
+    let mut chunk_parts: Vec<(usize, usize, Part, Option<[f32; 12]>)> = Vec::new();
     for b in batches {
         if b.part.is_empty() {
             continue;
@@ -308,7 +311,8 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         let key = b.key.unwrap_or_else(|| DEFAULT_KEY.to_string());
         let mi = material_of(&key);
         let ci = *chunk_index.entry((b.node, mi)).or_insert_with(|| {
-            chunk_parts.push((b.node, mi, Part::default()));
+            // All batches of one prim share its placement
+            chunk_parts.push((b.node, mi, Part::default(), b.xform));
             chunk_parts.len() - 1
         });
         chunk_parts[ci].2.append(b.part);
@@ -339,7 +343,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     // Every non-instanced prim/material chunk becomes its own BLAS (placed as an identity instance)
     let chunks: Vec<UsdChunk> = chunk_parts
         .into_par_iter()
-        .map(|(node, material, part)| UsdChunk { node, material, blas: Arc::new(Blas::build(vec![part])) })
+        .map(|(node, material, part, xform)| UsdChunk { node, material, blas: Arc::new(Blas::build(vec![part])), xform })
         .collect();
 
     // Build every prototype's BLAS once, in parallel
@@ -427,9 +431,12 @@ struct Inherit {
 #[derive(Clone)]
 struct Batch {
     key: Option<String>,
+    /// Geometry in the prim's local space (flat prims) or prototype space (inside prototypes)
     part: Part,
     /// Hierarchy node that owns this geometry (index into the tree being built)
     node: usize,
+    /// Object→world placement for flat prims (row-major 3×4); None = already in place
+    xform: Option<[f32; 12]>,
 }
 
 /// Material keys (None = inherit from whatever instances it) and hierarchy nodes
@@ -535,6 +542,20 @@ impl<'s> Ctx<'s> {
 
     fn attr_tok(&self, prim: &Prim, name: &str) -> Option<String> {
         self.attr(prim, name).and_then(|v| tok(&v))
+    }
+
+    /// How geometry of a prim with transform `world` is stored:
+    /// (matrix applied to the geometry, placement transform of the resulting object).
+    /// Flat prims keep local-space geometry and are placed by their world transform;
+    /// inside prototypes, geometry is combined into the prototype's space (one BLAS).
+    fn placement(&self, world: &M4) -> (M4, Option<[f32; 12]>) {
+        if self.proto_depth > 0 {
+            (*world, None)
+        } else if *world == M4::identity() {
+            (M4::identity(), None)
+        } else {
+            (M4::identity(), Some(to_rows(world)))
+        }
     }
 
     /// Track emitted render geometry against the user's triangle limit.
@@ -1073,8 +1094,9 @@ impl<'s> Ctx<'s> {
         let mut builders: Vec<PartBuilder> = (0..=subsets.len()).map(|_| PartBuilder::new(with_n, with_uv)).collect();
         let base_bucket = subsets.len();
 
-        let wp: Vec<P3> = points.iter().map(|p| xf_point(world, *p)).collect();
-        let nm = normal_matrix(world);
+        let (bake, place) = self.placement(world);
+        let wp: Vec<P3> = points.iter().map(|p| xf_point(&bake, *p)).collect();
+        let nm = normal_matrix(&bake);
 
         let mut cursor = 0usize;
         for (f, &c) in counts.iter().enumerate() {
@@ -1135,7 +1157,7 @@ impl<'s> Ctx<'s> {
             }
             self.count(part.primitive_count());
             let key = if i == base_bucket { base_key.clone() } else { Some(subsets[i].1.clone()) };
-            out.batches.push(Batch { key, part, node: self.cur_node });
+            out.batches.push(Batch { key, part, node: self.cur_node, xform: place });
         }
     }
 
@@ -1433,33 +1455,35 @@ impl<'s> Ctx<'s> {
             "Plane" => plane(self.attr_f(prim, &["width"], 2.0) as f32, self.attr_f(prim, &["length"], 2.0) as f32),
             _ => return,
         };
-        let m = if ty == "Sphere" { *world } else { world * axis_m };
+        let (bake, place) = self.placement(world);
+        let m = if ty == "Sphere" { bake } else { bake * axis_m };
         let nm = normal_matrix(&m);
         let geoms: Vec<Geom> = local.iter().filter_map(|g| transform_geom(g, &m, &nm)).collect();
         let part = Part::from_geoms(&geoms);
         self.count(part.primitive_count());
         let key = self.surface_key(prim, inh);
-        out.batches.push(Batch { key, part, node: self.cur_node });
+        out.batches.push(Batch { key, part, node: self.cur_node, xform: place });
     }
 
     fn points(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
         self.stats.gprims += 1;
         let Some(pts) = self.attr(prim, "points").and_then(vec3_array) else { return };
         let widths = self.attr(prim, "widths").and_then(float_array).unwrap_or_default();
-        let nm = normal_matrix(world);
+        let (bake, place) = self.placement(world);
+        let nm = normal_matrix(&bake);
         let geoms: Vec<Geom> = pts
             .iter()
             .enumerate()
             .filter_map(|(i, p)| {
                 let w = widths.get(i).or(widths.first()).copied().unwrap_or(0.1);
                 let s = Geom::Sphere { center: P3::new(p[0], p[1], p[2]), radius: (w * 0.5).max(1e-6) };
-                transform_geom(&s, world, &nm)
+                transform_geom(&s, &bake, &nm)
             })
             .collect();
         let part = Part::from_geoms(&geoms);
         self.count(part.primitive_count());
         let key = self.surface_key(prim, inh);
-        out.batches.push(Batch { key, part, node: self.cur_node });
+        out.batches.push(Batch { key, part, node: self.cur_node, xform: place });
     }
 
     fn point_instancer(&mut self, prim: &Prim, world: &M4, inh: &Inherit, node: usize, out: &mut Emit) {

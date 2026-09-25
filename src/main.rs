@@ -441,6 +441,9 @@ impl App {
             chunks.push(ChunkRef { obj: id, node: c.node, material: c.material });
             let name = imp.nodes[c.node].path.clone();
             self.push_object_with(name, c.blas, imp.materials[c.material].1, imp.networks[c.material].clone());
+            if let Some(o) = self.objects.last_mut() {
+                o.xform = c.xform; // local-space geometry, placed by the prim's world transform
+            }
             self.usd_object_ids.insert(id);
         }
         // Instanced parts count toward the prim they belong to (as the renderer sees them)
@@ -595,7 +598,12 @@ impl App {
             stack.extend(&u.nodes[n].children);
             for &ci in &u.node_chunks[n] {
                 let Some(&oi) = index.get(&u.chunks[ci].obj) else { continue };
-                if let Some((mn, mx)) = self.objects[oi].blas.bounds {
+                let obj = &self.objects[oi];
+                if let Some(b) = obj.blas.bounds {
+                    let (mn, mx) = match &obj.xform {
+                        Some(x) => scene::transform_bounds(b, x),
+                        None => b,
+                    };
                     grow(mn, mx);
                 }
             }
@@ -631,7 +639,7 @@ impl App {
             .objects
             .iter()
             .filter(|o| o.visible)
-            .map(|o| (o.id, o.blas.clone()))
+            .map(|o| (o.id, o.blas.clone(), o.xform))
             .collect();
         // Instanced geometry: prototypes are reused; only material maps (which also
         // encode per-prim visibility) and the top-level BVH are rebuilt

@@ -239,6 +239,10 @@ This is the layer MoonRay hands off to Embree.
 - **Closest hit:** allocation-free, front to back. Each stacked node remembers its entry
   distance and is skipped once a closer hit exists.
 - **Shadow rays:** a separate any-hit traversal that stops at the first blocker.
+- **USD geometry stays in local space.** Non-instanced USD prims keep their authored points,
+  normals and UVs (no world-space baking at import). Each prim/material chunk is its own BLAS,
+  placed by the prim's world transform. Inside prototypes, sub-prims are still combined into
+  prototype space (one BLAS per prototype).
 - **Everything is an instance of a BLAS.** Plain objects (OBJ/STL, demo, non-instanced USD prims)
   get their own BLAS, built once when loaded, and are placed as identity instances. USD
   instances are transformed ones. Rebuilds (visibility, edits) only touch the top-level BVH, and
