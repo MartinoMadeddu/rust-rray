@@ -491,31 +491,20 @@ impl<'a> Tracer<'a> {
         }
     }
 
-    /// Leaf test for flat (world-space) primitives.
-    #[inline]
-    fn test_flat(&self, ray: &RtRay, first: u32, count: u32, t_max: &mut f32, c: &mut Counters) -> Option<(u32, f32, f32)> {
-        let mut best = None;
-        for i in first..first + count {
-            c.tri_tests += 1;
-            if let Some((t, u, v)) = self.scene.shapes[i as usize].intersect(&ray.o, &ray.d, *t_max) {
-                *t_max = t;
-                best = Some((i, u, v));
-            }
-        }
-        best
-    }
-
-    /// Ray in an instance's prototype space: (local ray, length scale).
-    /// Local distances = world distances × scale.
+    /// Ray in an instance's BLAS space: (local ray, length scale).
+    /// Local distances = world distances × scale. Identity instances pass through.
     #[inline]
     fn to_instance(inst: &Instance, ray: &RtRay) -> Option<(RtRay, f32)> {
+        if inst.identity {
+            return Some((*ray, 1.0));
+        }
         let lo = inst.inv.point(&ray.o);
         let ld = inst.inv.vector(&ray.d);
         let len = ld.norm();
         (len > 0.0 && len.is_finite()).then(|| (RtRay::new(lo, ld / len), len))
     }
 
-    /// Is a prototype part visible for this instance's material map?
+    /// Is a BLAS part visible for this instance's material map?
     #[inline]
     fn part_visible(map: Option<&Vec<u32>>, part: u32) -> bool {
         map.map_or(true, |m| m.get(part as usize).is_some_and(|&x| x != HIDDEN))
@@ -525,26 +514,18 @@ impl<'a> Tracer<'a> {
         stats.hit_rays += 1;
         let r = RtRay::new(ray.origin, ray.direction);
         let mut t_max = f32::INFINITY;
-        // (primitive index, u, v, instance index, local length scale)
-        let mut best: Option<(u32, f32, f32, Option<u32>, f32)> = None;
+        // (instance index, primitive index, u, v, local length scale)
+        let mut best: Option<(u32, u32, f32, f32, f32)> = None;
 
-        // Flat (world-space) geometry
-        if let Some(bvh) = &self.scene.bvh {
-            bvh.closest(&r, &mut t_max, &mut stats.rt, |first, count, t, c| {
-                if let Some((i, u, v)) = self.test_flat(&r, first, count, t, c) {
-                    best = Some((i, u, v, None, 1.0));
-                }
-            });
-        }
-        // Instances: top-level BVH, each entered instance traced in its prototype's
-        // space with the closest distance carried across instances
+        // Top-level BVH over all instances; each entered instance is traced in its
+        // BLAS's space, with the closest distance carried across instances
         if let Some(tlas) = &self.scene.tlas {
             let scene = self.scene;
             tlas.closest(&r, &mut t_max, &mut stats.rt, |first, count, t, c| {
                 for ii in first..first + count {
                     let inst = &scene.instances[ii as usize];
                     c.instance_entries += 1;
-                    let Some(blas) = scene.blas.get(inst.blas as usize) else { continue };
+                    let blas = &scene.blas[inst.blas as usize];
                     let Some(bbvh) = &blas.bvh else { continue };
                     let Some((lr, len)) = Self::to_instance(inst, &r) else { continue };
                     let map = scene.material_maps.get(inst.map as usize);
@@ -553,11 +534,10 @@ impl<'a> Tracer<'a> {
                     bbvh.closest(&lr, &mut lt, c, |f, n, tm, c2| {
                         for j in f..f + n {
                             c2.tri_tests += 1;
-                            let s = &blas.shapes[j as usize];
-                            if !Self::part_visible(map, s.material) {
+                            if !Self::part_visible(map, blas.part_of(j)) {
                                 continue;
                             }
-                            if let Some((tt, u, v)) = s.intersect(&lr.o, &lr.d, *tm) {
+                            if let Some((tt, u, v)) = blas.intersect(j, &lr.o, &lr.d, *tm) {
                                 *tm = tt;
                                 local = Some((j, u, v));
                             }
@@ -565,54 +545,42 @@ impl<'a> Tracer<'a> {
                     });
                     if let Some((j, u, v)) = local {
                         *t = lt / len;
-                        best = Some((j, u, v, Some(ii), len));
+                        best = Some((ii, j, u, v, len));
                     }
                 }
             });
         }
 
         let best_t = t_max;
-        let mut hit = best.map(|(pi, u, v, inst, len)| {
+        let mut hit = best.map(|(ii, j, u, v, len)| {
             let p = ray.origin + ray.direction * best_t;
-            match inst {
-                None => {
-                    let shape = &self.scene.shapes[pi as usize];
-                    let (st, density) = shape.texcoord(&p, u, v);
-                    Hit {
-                        t: best_t,
-                        p,
-                        n: shape.normal(&p, u, v),
-                        ng: shape.geometric_normal(&p),
-                        front: true,
-                        uv: st,
-                        uv_density: density,
-                        surf: Surf::Mat(shape.material),
-                    }
-                }
-                Some(ii) => {
-                    let inst = &self.scene.instances[ii as usize];
-                    let shape = &self.scene.blas[inst.blas as usize].shapes[pi as usize];
-                    // Shade in world space: normals go through the inverse-transpose
-                    let pl = inst.inv.point(&p);
-                    let nm = inst.inv.m.transpose();
-                    let (st, density) = shape.texcoord(&pl, u, v);
-                    let slot = self
-                        .scene
-                        .material_maps
-                        .get(inst.map as usize)
-                        .and_then(|m| m.get(shape.material as usize))
-                        .copied()
-                        .unwrap_or(HIDDEN);
-                    Hit {
-                        t: best_t,
-                        p,
-                        n: (nm * shape.normal(&pl, u, v)).normalize(),
-                        ng: (nm * shape.geometric_normal(&pl)).normalize(),
-                        front: true,
-                        uv: st,
-                        uv_density: density * len,
-                        surf: Surf::Mat(slot),
-                    }
+            let inst = &self.scene.instances[ii as usize];
+            let blas = &self.scene.blas[inst.blas as usize];
+            let slot = self
+                .scene
+                .material_maps
+                .get(inst.map as usize)
+                .and_then(|m| m.get(blas.part_of(j) as usize))
+                .copied()
+                .unwrap_or(HIDDEN);
+            // Shading data only for the final hit; instanced hits go back to world
+            // space through the inverse-transpose
+            if inst.identity {
+                let sf = blas.surface(j, &p, u, v);
+                Hit { t: best_t, p, n: sf.n, ng: sf.ng, front: true, uv: sf.uv, uv_density: sf.uv_density, surf: Surf::Mat(slot) }
+            } else {
+                let pl = inst.inv.point(&p);
+                let nm = inst.inv.m.transpose();
+                let sf = blas.surface(j, &pl, u, v);
+                Hit {
+                    t: best_t,
+                    p,
+                    n: (nm * sf.n).normalize(),
+                    ng: (nm * sf.ng).normalize(),
+                    front: true,
+                    uv: sf.uv,
+                    uv_density: sf.uv_density * len,
+                    surf: Surf::Mat(slot),
                 }
             }
         });
@@ -656,44 +624,30 @@ impl<'a> Tracer<'a> {
                 return true;
             }
         }
+        let Some(tlas) = &self.scene.tlas else { return false };
         let r = RtRay::new(origin, dir);
         let scene = self.scene;
-        if let Some(bvh) = &scene.bvh {
-            let blocked = bvh.any(&r, max_t, &mut stats.rt, |first, count, c| {
-                (first..first + count).any(|i| {
-                    c.tri_tests += 1;
-                    scene.shapes[i as usize].intersect(&r.o, &r.d, max_t).is_some()
-                })
-            });
-            if blocked {
-                return true;
-            }
-        }
-        if let Some(tlas) = &scene.tlas {
-            return tlas.any(&r, max_t, &mut stats.rt, |first, count, c| {
-                for ii in first..first + count {
-                    let inst = &scene.instances[ii as usize];
-                    c.instance_entries += 1;
-                    let Some(blas) = scene.blas.get(inst.blas as usize) else { continue };
-                    let Some(bbvh) = &blas.bvh else { continue };
-                    let Some((lr, len)) = Self::to_instance(inst, &r) else { continue };
-                    let map = scene.material_maps.get(inst.map as usize);
-                    let lt = max_t * len;
-                    let blocked = bbvh.any(&lr, lt, c, |f, n, c2| {
-                        (f..f + n).any(|j| {
-                            c2.tri_tests += 1;
-                            let s = &blas.shapes[j as usize];
-                            Self::part_visible(map, s.material) && s.intersect(&lr.o, &lr.d, lt).is_some()
-                        })
-                    });
-                    if blocked {
-                        return true;
-                    }
+        tlas.any(&r, max_t, &mut stats.rt, |first, count, c| {
+            for ii in first..first + count {
+                let inst = &scene.instances[ii as usize];
+                c.instance_entries += 1;
+                let blas = &scene.blas[inst.blas as usize];
+                let Some(bbvh) = &blas.bvh else { continue };
+                let Some((lr, len)) = Self::to_instance(inst, &r) else { continue };
+                let map = scene.material_maps.get(inst.map as usize);
+                let lt = max_t * len;
+                let blocked = bbvh.any(&lr, lt, c, |f, n, c2| {
+                    (f..f + n).any(|j| {
+                        c2.tri_tests += 1;
+                        Self::part_visible(map, blas.part_of(j)) && blas.intersect(j, &lr.o, &lr.d, lt).is_some()
+                    })
+                });
+                if blocked {
+                    return true;
                 }
-                false
-            });
-        }
-        false
+            }
+            false
+        })
     }
 
     fn occluded(&self, origin: P3, dir: V3, stats: &mut Stats) -> bool {

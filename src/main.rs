@@ -258,14 +258,14 @@ impl App {
         app
     }
 
-    fn push_object(&mut self, name: String, geoms: Vec<scene::Geom>, material: Material) {
-        self.push_object_with(name, geoms, material, None);
+    fn push_object(&mut self, name: String, blas: Arc<scene::Blas>, material: Material) {
+        self.push_object_with(name, blas, material, None);
     }
 
-    fn push_object_with(&mut self, name: String, geoms: Vec<scene::Geom>, material: Material, network: Option<Arc<ShadingNetwork>>) {
+    fn push_object_with(&mut self, name: String, blas: Arc<scene::Blas>, material: Material, network: Option<Arc<ShadingNetwork>>) {
         let id = self.next_id;
         self.next_id += 1;
-        let mut obj = SceneObject::new(id, name, geoms, material);
+        let mut obj = SceneObject::new(id, name, blas, material);
         obj.network = network;
         self.objects.push(obj);
     }
@@ -371,7 +371,8 @@ impl App {
     fn add_demo(&mut self) {
         for (name, geoms, mat) in scene::demo_objects() {
             self.demo_ids.push(self.next_id);
-            self.push_object(name, geoms, mat);
+            let blas = Arc::new(scene::Blas::build(vec![scene::Part::from_geoms(&geoms)]));
+            self.push_object(name, blas, mat);
         }
     }
 
@@ -427,11 +428,11 @@ impl App {
         let mut subtree_prims = vec![0usize; imp.nodes.len()];
         for c in imp.chunks {
             let id = self.next_id;
-            subtree_tris[c.node] += c.geoms.len();
+            subtree_tris[c.node] += c.blas.triangles + c.blas.spheres;
             node_chunks[c.node].push(chunks.len());
             chunks.push(ChunkRef { obj: id, node: c.node, material: c.material });
             let name = imp.nodes[c.node].path.clone();
-            self.push_object_with(name, c.geoms, imp.materials[c.material].1, imp.networks[c.material].clone());
+            self.push_object_with(name, c.blas, imp.materials[c.material].1, imp.networks[c.material].clone());
             self.usd_object_ids.insert(id);
         }
         // Instanced parts count toward the prim they belong to (as the renderer sees them)
@@ -586,9 +587,8 @@ impl App {
             stack.extend(&u.nodes[n].children);
             for &ci in &u.node_chunks[n] {
                 let Some(&oi) = index.get(&u.chunks[ci].obj) else { continue };
-                for g in self.objects[oi].geoms.iter() {
-                    let bb = g.aabb();
-                    grow(bb.min, bb.max);
+                if let Some((mn, mx)) = self.objects[oi].blas.bounds {
+                    grow(mn, mx);
                 }
             }
         }
@@ -623,7 +623,7 @@ impl App {
             .objects
             .iter()
             .filter(|o| o.visible)
-            .map(|o| (o.id, o.geoms.clone()))
+            .map(|o| (o.id, o.blas.clone()))
             .collect();
         // Instanced geometry: prototypes are reused; only material maps (which also
         // encode per-prim visibility) and the top-level BVH are rebuilt
@@ -815,8 +815,8 @@ impl App {
                             if let Some(c) = mesh.color {
                                 mat.base_color = c;
                             }
-                            self.status = format!("Loaded {} ({} tris)", mesh.name, fmt_count(mesh.geoms.len()));
-                            self.push_object(mesh.name, mesh.geoms, mat);
+                            self.status = format!("Loaded {} ({} tris)", mesh.name, fmt_count(mesh.blas.triangles));
+                            self.push_object(mesh.name, mesh.blas, mat);
                             self.frame_on_build = true;
                             self.request_rebuild(ctx);
                         }
@@ -1211,10 +1211,18 @@ impl App {
             self.process_mem = memory_stats::memory_stats().map(|m| m.physical_mem);
             self.process_mem_at = Some(Instant::now());
         }
-        let source_geo: usize =
-            self.objects.iter().map(|o| o.geoms.capacity() * std::mem::size_of::<scene::Geom>()).sum();
-        let (shapes, bvh_nodes) = self.scene.memory();
-        let (proto_geo, proto_bvh, instance_bytes) = self.scene.instancing_memory();
+        // Every resident BLAS once (objects, hidden or not, and USD prototypes)
+        let mut blas_seen: HashSet<*const scene::Blas> = HashSet::new();
+        let (mut geo, mut bvh) = (0usize, 0usize);
+        let usd_blas = self.usd.iter().flat_map(|u| u.blas.iter());
+        for b in self.objects.iter().map(|o| &o.blas).chain(usd_blas) {
+            if blas_seen.insert(Arc::as_ptr(b)) {
+                let (g, n) = b.memory();
+                geo += g;
+                bvh += n;
+            }
+        }
+        let (tlas_bytes, instance_bytes) = self.scene.top_level_memory();
         // Textures are shared between materials: count each once
         let mut seen: HashSet<*const texturing::Texture> = HashSet::new();
         let mut textures = 0usize;
@@ -1230,8 +1238,8 @@ impl App {
         (
             self.process_mem,
             vec![
-                ("geometry", source_geo + shapes + proto_geo),
-                ("BVH", bvh_nodes + proto_bvh),
+                ("geometry", geo),
+                ("BVH", bvh + tlas_bytes),
                 ("instances", instance_bytes),
                 ("textures", textures),
                 ("env map", env),
@@ -1254,15 +1262,15 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(label("Geometry"));
             let total = s.triangles + s.instanced_triangles;
-            let text = if s.instances.is_empty() {
+            let text = if s.usd_instances == 0 {
                 format!("{} tris · {} spheres · {} objects", fmt_count(total), fmt_count(s.spheres), self.objects.len())
             } else {
                 format!(
                     "{} tris ({} stored) · {} instances of {} prototypes · {} spheres",
                     fmt_count(total),
                     fmt_count(s.unique_triangles),
-                    fmt_count(s.instances.len()),
-                    s.blas.len(),
+                    fmt_count(s.usd_instances),
+                    s.usd_prototypes,
                     fmt_count(s.spheres)
                 )
             };

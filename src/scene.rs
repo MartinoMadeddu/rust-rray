@@ -81,125 +81,170 @@ impl Geom {
     }
 }
 
-/// A primitive stored in the BVH.
-#[derive(Clone, Debug)]
-pub struct Shape {
-    pub geom: Geom,
-    /// Index into the per-render material table (one slot per scene object)
-    pub material: u32,
-    /// Cached bounding box (used by the BVH and for early-out in ordered traversal)
-    pub aabb: Aabb<f32, 3>,
+// ---------------------------------------------------------------------------
+// Indexed geometry
+// ---------------------------------------------------------------------------
+
+/// Indexed geometry of one *part* (one prim + material) before it goes into a BLAS.
+/// Normals / UVs are per vertex; empty = not present (faceted / no UVs).
+#[derive(Default, Clone, Debug)]
+pub struct Part {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub tris: Vec<[u32; 3]>,
+    /// Analytic spheres: center xyz, radius
+    pub spheres: Vec<[f32; 4]>,
+}
+
+impl Part {
+    pub fn primitive_count(&self) -> usize {
+        self.tris.len() + self.spheres.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.primitive_count() == 0
+    }
+
+    /// Append another part (indices re-based). If only one side has normals/UVs,
+    /// the other is padded with zeros (zero normal = fall back to faceted).
+    pub fn append(&mut self, mut o: Part) {
+        let base = self.positions.len() as u32;
+        let (n_self, n_other) = (self.positions.len(), o.positions.len());
+        if !o.normals.is_empty() && self.normals.is_empty() {
+            self.normals.resize(n_self, [0.0; 3]);
+        }
+        if !self.normals.is_empty() && o.normals.is_empty() {
+            o.normals.resize(n_other, [0.0; 3]);
+        }
+        if !o.uvs.is_empty() && self.uvs.is_empty() {
+            self.uvs.resize(n_self, [0.0; 2]);
+        }
+        if !self.uvs.is_empty() && o.uvs.is_empty() {
+            o.uvs.resize(n_other, [0.0; 2]);
+        }
+        self.positions.extend(o.positions);
+        self.normals.extend(o.normals);
+        self.uvs.extend(o.uvs);
+        self.tris.extend(o.tris.into_iter().map(|t| t.map(|i| i + base)));
+        self.spheres.extend(o.spheres);
+    }
+
+    /// Convert expanded per-triangle geometry (tessellated gprims, OBJ/STL, demo)
+    /// into an indexed part, sharing identical vertices.
+    pub fn from_geoms(geoms: &[Geom]) -> Part {
+        let with_n = geoms.iter().any(|g| matches!(g, Geom::Triangle { vn: Some(_), .. }));
+        let with_uv = geoms.iter().any(|g| matches!(g, Geom::Triangle { uv: Some(_), .. }));
+        let mut b = PartBuilder::new(with_n, with_uv);
+        for g in geoms {
+            match g {
+                Geom::Triangle { a, e1, e2, vn, uv, .. } => {
+                    let ps = [*a, a + e1, a + e2];
+                    let idx: [u32; 3] = std::array::from_fn(|k| {
+                        let n = vn.map_or([0.0; 3], |ns| [ns[k].x, ns[k].y, ns[k].z]);
+                        let t = uv.map_or([0.0; 2], |ts| ts[k]);
+                        b.vertex([ps[k].x, ps[k].y, ps[k].z], n, t)
+                    });
+                    b.triangle(idx);
+                }
+                Geom::Sphere { center, radius } => b.sphere([center.x, center.y, center.z], *radius),
+            }
+        }
+        b.finish()
+    }
+}
+
+/// Builds a [`Part`], de-duplicating vertices by (position, normal, UV) bits,
+/// so face-varying data only splits vertices along real seams.
+pub struct PartBuilder {
+    part: Part,
+    map: std::collections::HashMap<[u32; 8], u32>,
+    with_normals: bool,
+    with_uvs: bool,
+}
+
+impl PartBuilder {
+    pub fn new(with_normals: bool, with_uvs: bool) -> Self {
+        Self { part: Part::default(), map: std::collections::HashMap::new(), with_normals, with_uvs }
+    }
+
+    pub fn vertex(&mut self, p: [f32; 3], n: [f32; 3], uv: [f32; 2]) -> u32 {
+        let n = if self.with_normals { n } else { [0.0; 3] };
+        let uv = if self.with_uvs { uv } else { [0.0; 2] };
+        let key = [
+            p[0].to_bits(),
+            p[1].to_bits(),
+            p[2].to_bits(),
+            n[0].to_bits(),
+            n[1].to_bits(),
+            n[2].to_bits(),
+            uv[0].to_bits(),
+            uv[1].to_bits(),
+        ];
+        let part = &mut self.part;
+        let (wn, wu) = (self.with_normals, self.with_uvs);
+        *self.map.entry(key).or_insert_with(|| {
+            part.positions.push(p);
+            if wn {
+                part.normals.push(n);
+            }
+            if wu {
+                part.uvs.push(uv);
+            }
+            (part.positions.len() - 1) as u32
+        })
+    }
+
+    /// Add a triangle; degenerate (zero-area / non-finite) ones are dropped.
+    pub fn triangle(&mut self, t: [u32; 3]) {
+        let p = |i: u32| V3::from(self.part.positions[i as usize]);
+        let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+        let area = (b - a).cross(&(c - a)).norm();
+        if area > 0.0 && area.is_finite() {
+            self.part.tris.push(t);
+        }
+    }
+
+    pub fn sphere(&mut self, c: [f32; 3], r: f32) {
+        if r > 0.0 && r.is_finite() {
+            self.part.spheres.push([c[0], c[1], c[2], r]);
+        }
+    }
+
+    pub fn finish(mut self) -> Part {
+        self.part.positions.shrink_to_fit();
+        self.part.normals.shrink_to_fit();
+        self.part.uvs.shrink_to_fit();
+        self.part.tris.shrink_to_fit();
+        self.part
+    }
+}
+
+/// 16-byte primitive record. Triangle: three vertex indices. Sphere: `v[0] == SPHERE`,
+/// `v[1]` = sphere index. `part` = prototype-local part (→ material via the instance map).
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct Prim {
+    pub v: [u32; 3],
+    pub part: u32,
+}
+
+const SPHERE: u32 = u32::MAX;
+
+/// Temporary BVH build record.
+struct BuildRef {
+    prim: Prim,
+    aabb: Aabb<f32, 3>,
     node_index: usize,
 }
 
-impl Shape {
-    pub fn new(geom: Geom, material: u32) -> Self {
-        let aabb = geom.aabb();
-        Self { geom, material, aabb, node_index: 0 }
-    }
-
-    /// Ray/primitive test. Returns (t, u, v). `d` must be normalized.
-    ///
-    /// Note: we don't use `bvh::ray::Ray::intersects_triangle` because it culls
-    /// back faces, which makes meshes with inconsistent winding render with holes.
-    #[inline]
-    pub fn intersect(&self, o: &P3, d: &V3, t_max: f32) -> Option<(f32, f32, f32)> {
-        match &self.geom {
-            Geom::Triangle { a, e1, e2, .. } => {
-                // Two-sided Möller–Trumbore
-                let p = d.cross(e2);
-                let det = e1.dot(&p);
-                if det.abs() < 1e-20 {
-                    return None;
-                }
-                let inv = 1.0 / det;
-                let s = o - a;
-                let u = s.dot(&p) * inv;
-                if !(0.0..=1.0).contains(&u) {
-                    return None;
-                }
-                let q = s.cross(e1);
-                let v = d.dot(&q) * inv;
-                if v < 0.0 || u + v > 1.0 {
-                    return None;
-                }
-                let t = e2.dot(&q) * inv;
-                (t > 0.0 && t < t_max).then_some((t, u, v))
-            }
-            Geom::Sphere { center, radius } => {
-                let oc = o - center;
-                let b = oc.dot(d);
-                let c = oc.norm_squared() - radius * radius;
-                let disc = b * b - c;
-                if disc < 0.0 {
-                    return None;
-                }
-                let sq = disc.sqrt();
-                let mut t = -b - sq;
-                if t <= 0.0 {
-                    t = -b + sq;
-                }
-                (t > 0.0 && t < t_max).then_some((t, 0.0, 0.0))
-            }
-        }
-    }
-
-    /// Texture coordinates at a hit with barycentrics (u, v), plus the UV density
-    /// (UV units per world unit) used to turn a ray-cone width into a UV footprint.
-    #[inline]
-    pub fn texcoord(&self, p: &P3, u: f32, v: f32) -> ([f32; 2], f32) {
-        match &self.geom {
-            Geom::Triangle { uv: Some([t0, t1, t2]), e1, e2, .. } => {
-                let w = 1.0 - u - v;
-                let st = [w * t0[0] + u * t1[0] + v * t2[0], w * t0[1] + u * t1[1] + v * t2[1]];
-                let uv_area = ((t1[0] - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (t1[1] - t0[1])).abs();
-                let world_area = e1.cross(e2).norm();
-                let density = if world_area > 0.0 { (uv_area / world_area).sqrt() } else { 0.0 };
-                (st, density)
-            }
-            Geom::Triangle { .. } => ([0.0, 0.0], 0.0),
-            // Spherical (lat-long) mapping, v up
-            Geom::Sphere { center, radius } => {
-                let n = (p - center) / *radius;
-                let st = [0.5 + n.z.atan2(n.x) / std::f32::consts::TAU, 0.5 + n.y.clamp(-1.0, 1.0).asin() / std::f32::consts::PI];
-                (st, 1.0 / (4.44 * radius.max(1e-6)))
-            }
-        }
-    }
-
-    /// Geometric (true surface) normal at the hit point, not flipped.
-    #[inline]
-    pub fn geometric_normal(&self, p: &P3) -> V3 {
-        match &self.geom {
-            Geom::Triangle { n, .. } => *n,
-            Geom::Sphere { center, radius } => (p - center) / *radius,
-        }
-    }
-
-    /// Shading normal at hit point (not yet flipped toward the viewer).
-    #[inline]
-    pub fn normal(&self, p: &P3, u: f32, v: f32) -> V3 {
-        match &self.geom {
-            Geom::Triangle { n, vn, .. } => match vn {
-                Some([n0, n1, n2]) => {
-                    let s = n0 * (1.0 - u - v) + n1 * u + n2 * v;
-                    let len = s.norm();
-                    if len > 0.0 { s / len } else { *n }
-                }
-                None => *n,
-            },
-            Geom::Sphere { center, radius } => (p - center) / *radius,
-        }
-    }
-}
-
-impl Bounded<f32, 3> for Shape {
+impl Bounded<f32, 3> for BuildRef {
     fn aabb(&self) -> Aabb<f32, 3> {
         self.aabb
     }
 }
 
-impl BHShape<f32, 3> for Shape {
+impl BHShape<f32, 3> for BuildRef {
     fn set_bh_node_index(&mut self, index: usize) {
         self.node_index = index;
     }
@@ -208,15 +253,205 @@ impl BHShape<f32, 3> for Shape {
     }
 }
 
+fn padded(min: P3, max: P3) -> Aabb<f32, 3> {
+    // Pad slightly so axis-aligned (flat) triangles don't get zero-thickness boxes
+    let pad = (max - min).max() * 1e-4 + 1e-6;
+    Aabb::with_bounds(min - V3::repeat(pad), max + V3::repeat(pad))
+}
+
+/// Shading data at a hit, in the BLAS's local space.
+pub struct Surface {
+    pub n: V3,
+    pub ng: V3,
+    pub uv: [f32; 2],
+    /// UV units per (local) length unit
+    pub uv_density: f32,
+}
+
+/// Bottom-level acceleration structure: indexed geometry stored once in local
+/// space plus its BVH. Used both for prototypes and (as identity instances) for
+/// ordinary objects.
+pub struct Blas {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub sphere_data: Vec<[f32; 4]>,
+    /// Primitives in BVH leaf order
+    pub prims: Vec<Prim>,
+    pub bvh: Option<FlatBvh>,
+    pub bounds: Option<(P3, P3)>,
+    /// Number of primitives in each part (for per-prim counts)
+    pub part_counts: Vec<usize>,
+    pub triangles: usize,
+    pub spheres: usize,
+}
+
+impl Blas {
+    /// Build from parts (each part = the geometry of one prim/material pair).
+    pub fn build(parts: Vec<Part>) -> Blas {
+        let with_n = parts.iter().any(|p| !p.normals.is_empty());
+        let with_uv = parts.iter().any(|p| !p.uvs.is_empty());
+        let part_counts: Vec<usize> = parts.iter().map(Part::primitive_count).collect();
+        let (mut positions, mut normals, mut uvs, mut sphere_data) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut refs: Vec<BuildRef> = Vec::with_capacity(part_counts.iter().sum());
+        for (pi, part) in parts.into_iter().enumerate() {
+            let base = positions.len() as u32;
+            let nv = part.positions.len();
+            positions.extend_from_slice(&part.positions);
+            if with_n {
+                if part.normals.len() == nv {
+                    normals.extend_from_slice(&part.normals);
+                } else {
+                    normals.resize(normals.len() + nv, [0.0; 3]);
+                }
+            }
+            if with_uv {
+                if part.uvs.len() == nv {
+                    uvs.extend_from_slice(&part.uvs);
+                } else {
+                    uvs.resize(uvs.len() + nv, [0.0; 2]);
+                }
+            }
+            for t in &part.tris {
+                let v = t.map(|i| i + base);
+                let p = |i: u32| P3::from(positions[i as usize]);
+                let (a, b, c) = (p(v[0]), p(v[1]), p(v[2]));
+                refs.push(BuildRef { prim: Prim { v, part: pi as u32 }, aabb: padded(a.inf(&b).inf(&c), a.sup(&b).sup(&c)), node_index: 0 });
+            }
+            for s in &part.spheres {
+                let si = sphere_data.len() as u32;
+                sphere_data.push(*s);
+                let (c, r) = (P3::new(s[0], s[1], s[2]), V3::repeat(s[3]));
+                refs.push(BuildRef { prim: Prim { v: [SPHERE, si, 0], part: pi as u32 }, aabb: padded(c - r, c + r), node_index: 0 });
+            }
+        }
+        let bounds = bounds_of(refs.iter().map(|r| &r.aabb));
+        let bvh = FlatBvh::build(&mut refs);
+        let prims: Vec<Prim> = refs.into_iter().map(|r| r.prim).collect();
+        let spheres = sphere_data.len();
+        let triangles = prims.len() - spheres;
+        positions.shrink_to_fit();
+        Blas { positions, normals, uvs, sphere_data, prims, bvh, bounds, part_counts, triangles, spheres }
+    }
+
+    #[inline(always)]
+    fn pos(&self, i: u32) -> V3 {
+        let p = self.positions[i as usize];
+        V3::new(p[0], p[1], p[2])
+    }
+
+    /// Ray/primitive test on primitive `i` (leaf order). Returns (t, u, v). `d` normalized.
+    #[inline]
+    pub fn intersect(&self, i: u32, o: &P3, d: &V3, t_max: f32) -> Option<(f32, f32, f32)> {
+        let pr = &self.prims[i as usize];
+        if pr.v[0] == SPHERE {
+            let s = self.sphere_data[pr.v[1] as usize];
+            let oc = o.coords - V3::new(s[0], s[1], s[2]);
+            let b = oc.dot(d);
+            let c = oc.norm_squared() - s[3] * s[3];
+            let disc = b * b - c;
+            if disc < 0.0 {
+                return None;
+            }
+            let sq = disc.sqrt();
+            let mut t = -b - sq;
+            if t <= 0.0 {
+                t = -b + sq;
+            }
+            return (t > 0.0 && t < t_max).then_some((t, 0.0, 0.0));
+        }
+        // Two-sided Möller–Trumbore on indexed vertices
+        let a = self.pos(pr.v[0]);
+        let e1 = self.pos(pr.v[1]) - a;
+        let e2 = self.pos(pr.v[2]) - a;
+        let p = d.cross(&e2);
+        let det = e1.dot(&p);
+        if det.abs() < 1e-20 {
+            return None;
+        }
+        let inv = 1.0 / det;
+        let s = o.coords - a;
+        let u = s.dot(&p) * inv;
+        if !(0.0..=1.0).contains(&u) {
+            return None;
+        }
+        let q = s.cross(&e1);
+        let v = d.dot(&q) * inv;
+        if v < 0.0 || u + v > 1.0 {
+            return None;
+        }
+        let t = e2.dot(&q) * inv;
+        (t > 0.0 && t < t_max).then_some((t, u, v))
+    }
+
+    /// Part index of primitive `i` (for material maps / visibility).
+    #[inline(always)]
+    pub fn part_of(&self, i: u32) -> u32 {
+        self.prims[i as usize].part
+    }
+
+    /// Shading data at a hit on primitive `i` (only called for the final hit).
+    pub fn surface(&self, i: u32, p: &P3, u: f32, v: f32) -> Surface {
+        let pr = &self.prims[i as usize];
+        if pr.v[0] == SPHERE {
+            let s = self.sphere_data[pr.v[1] as usize];
+            let n = (p.coords - V3::new(s[0], s[1], s[2])) / s[3];
+            let uv = [0.5 + n.z.atan2(n.x) / std::f32::consts::TAU, 0.5 + n.y.clamp(-1.0, 1.0).asin() / std::f32::consts::PI];
+            return Surface { n, ng: n, uv, uv_density: 1.0 / (4.44 * s[3].max(1e-6)) };
+        }
+        let [i0, i1, i2] = pr.v;
+        let a = self.pos(i0);
+        let cross = (self.pos(i1) - a).cross(&(self.pos(i2) - a));
+        let world_area = cross.norm();
+        let ng = if world_area > 0.0 { cross / world_area } else { V3::y() };
+        let w = 1.0 - u - v;
+        let n = if self.normals.is_empty() {
+            ng
+        } else {
+            let f = |k: u32| V3::from(self.normals[k as usize]);
+            let s = f(i0) * w + f(i1) * u + f(i2) * v;
+            let len = s.norm();
+            if len > 1e-8 { s / len } else { ng }
+        };
+        let (uv, uv_density) = if self.uvs.is_empty() {
+            ([0.0, 0.0], 0.0)
+        } else {
+            let (t0, t1, t2) = (self.uvs[i0 as usize], self.uvs[i1 as usize], self.uvs[i2 as usize]);
+            let st = [w * t0[0] + u * t1[0] + v * t2[0], w * t0[1] + u * t1[1] + v * t2[1]];
+            let uv_area = ((t1[0] - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (t1[1] - t0[1])).abs();
+            (st, if world_area > 0.0 { (uv_area / world_area).sqrt() } else { 0.0 })
+        };
+        Surface { n, ng, uv, uv_density }
+    }
+
+    /// (geometry bytes, BVH node bytes)
+    pub fn memory(&self) -> (usize, usize) {
+        let geo = self.positions.capacity() * 12
+            + self.normals.capacity() * 12
+            + self.uvs.capacity() * 8
+            + self.sphere_data.capacity() * 16
+            + self.prims.capacity() * std::mem::size_of::<Prim>();
+        (geo, self.bvh.as_ref().map_or(0, FlatBvh::memory))
+    }
+}
+
+fn bounds_of<'a>(boxes: impl Iterator<Item = &'a Aabb<f32, 3>>) -> Option<(P3, P3)> {
+    boxes.fold(None, |acc, b| match acc {
+        None => Some((b.min, b.max)),
+        Some((mn, mx)) => Some((mn.inf(&b.min), mx.sup(&b.max))),
+    })
+}
+
 // ---------------------------------------------------------------------------
-// Scene objects (UI-side) and the built scene (render-side)
+// Scene objects (UI-side)
 // ---------------------------------------------------------------------------
 
-/// A loaded geometry the user can toggle / restyle / remove.
+/// A loaded geometry the user can toggle / restyle / remove. Its BLAS is built
+/// once (in a worker) and placed in the scene as an identity instance.
 pub struct SceneObject {
     pub id: u32,
     pub name: String,
-    pub geoms: Arc<Vec<Geom>>,
+    pub blas: Arc<Blas>,
     pub material: Material,
     /// Texture / node network driving some of the material's parameters
     pub network: Option<Arc<ShadingNetwork>>,
@@ -226,10 +461,9 @@ pub struct SceneObject {
 }
 
 impl SceneObject {
-    pub fn new(id: u32, name: String, geoms: Vec<Geom>, material: Material) -> Self {
-        let triangles = geoms.iter().filter(|g| matches!(g, Geom::Triangle { .. })).count();
-        let spheres = geoms.len() - triangles;
-        Self { id, name, geoms: Arc::new(geoms), material, network: None, visible: true, triangles, spheres }
+    pub fn new(id: u32, name: String, blas: Arc<Blas>, material: Material) -> Self {
+        let (triangles, spheres) = (blas.triangles, blas.spheres);
+        Self { id, name, blas, material, network: None, visible: true, triangles, spheres }
     }
 
     pub fn summary(&self) -> String {
@@ -252,54 +486,8 @@ pub fn fmt_count(n: usize) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Instancing: prototypes (BLAS) + instances + top-level BVH (TLAS)
+// Instances + top-level BVH
 // ---------------------------------------------------------------------------
-
-/// Bottom-level acceleration structure: one prototype's geometry, stored once in
-/// its local space. Each shape's `material` is the prototype-local *part* index;
-/// instances map parts to scene material slots.
-pub struct Blas {
-    /// Primitives in BVH leaf order
-    pub shapes: Vec<Shape>,
-    pub bvh: Option<FlatBvh>,
-    pub bounds: Option<(P3, P3)>,
-    /// Number of primitives in each part (for per-prim triangle counts)
-    pub part_counts: Vec<usize>,
-    pub triangles: usize,
-    pub spheres: usize,
-}
-
-impl Blas {
-    /// Build from parts (each part = the geometry of one prim/material pair).
-    pub fn build(parts: Vec<Vec<Geom>>) -> Blas {
-        let part_counts: Vec<usize> = parts.iter().map(Vec::len).collect();
-        let mut shapes: Vec<Shape> = parts
-            .into_iter()
-            .enumerate()
-            .flat_map(|(i, part)| part.into_iter().map(move |g| Shape::new(g, i as u32)))
-            .collect();
-        let bvh = FlatBvh::build(&mut shapes);
-        let bounds = bounds_of(shapes.iter().map(|s| &s.aabb));
-        let triangles = shapes.iter().filter(|s| matches!(s.geom, Geom::Triangle { .. })).count();
-        let spheres = shapes.len() - triangles;
-        Blas { shapes, bvh, bounds, part_counts, triangles, spheres }
-    }
-
-    /// (primitive bytes, BVH node bytes)
-    pub fn memory(&self) -> (usize, usize) {
-        (
-            self.shapes.capacity() * std::mem::size_of::<Shape>(),
-            self.bvh.as_ref().map_or(0, FlatBvh::memory),
-        )
-    }
-}
-
-fn bounds_of<'a>(boxes: impl Iterator<Item = &'a Aabb<f32, 3>>) -> Option<(P3, P3)> {
-    boxes.fold(None, |acc, b| match acc {
-        None => Some((b.min, b.max)),
-        Some((mn, mx)) => Some((mn.inf(&b.min), mx.sup(&b.max))),
-    })
-}
 
 /// Affine transform: p' = m·p + t.
 #[derive(Clone, Copy, Debug)]
@@ -309,6 +497,10 @@ pub struct Affine {
 }
 
 impl Affine {
+    pub fn identity() -> Affine {
+        Affine { m: Matrix3::identity(), t: V3::zeros() }
+    }
+
     /// From a row-major 3×4 matrix [m | t].
     pub fn from_rows(r: &[f32; 12]) -> Self {
         Self {
@@ -333,7 +525,7 @@ impl Affine {
     }
 }
 
-/// How the app describes an instance to the scene builder.
+/// How the app describes a USD instance to the scene builder.
 #[derive(Clone, Copy, Debug)]
 pub struct InstanceDesc {
     /// Index into the prototype (BLAS) list
@@ -344,19 +536,21 @@ pub struct InstanceDesc {
     pub xform: [f32; 12],
 }
 
-/// Everything needed to add instanced geometry to a scene build.
+/// USD instanced geometry for a scene build.
 pub struct InstancingInput {
     pub blas: Vec<Arc<Blas>>,
     pub instances: Arc<Vec<InstanceDesc>>,
     /// Per binding: part index → material index (app-side USD material table),
-    /// or `u32::MAX` for hidden parts
+    /// or `HIDDEN` for hidden parts
     pub maps: Vec<Vec<u32>>,
 }
 
-/// One placed prototype in the top-level BVH.
+/// One placed BLAS in the top-level BVH.
 pub struct Instance {
     pub blas: u32,
     pub map: u32,
+    /// Identity transform (plain objects): rays are used as-is
+    pub identity: bool,
     pub xf: Affine,
     pub inv: Affine,
     /// World-space bounds
@@ -382,64 +576,65 @@ impl BHShape<f32, 3> for Instance {
 /// Marks a hidden part in a material map.
 pub const HIDDEN: u32 = u32::MAX;
 
-/// Immutable, shareable (Arc) render scene: a two-level structure.
-///
-/// * flat geometry (OBJ/STL, demo, non-instanced USD) in one world-space BVH
-/// * instanced geometry: prototypes (BLAS) placed by instances in a top-level BVH
+fn make_instance(blas: &[Arc<Blas>], maps: &[Vec<u32>], b: u32, map: u32, xf: Option<Affine>) -> Option<Instance> {
+    let (mn, mx) = blas.get(b as usize)?.bounds?;
+    if maps.get(map as usize)?.iter().all(|&x| x == HIDDEN) {
+        return None; // fully hidden: not in the TLAS at all
+    }
+    let Some(xf) = xf else {
+        return Some(Instance { blas: b, map, identity: true, xf: Affine::identity(), inv: Affine::identity(), aabb: Aabb::with_bounds(mn, mx), node_index: 0 });
+    };
+    let inv = xf.inverse()?;
+    let mut wmin = P3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+    let mut wmax = P3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for k in 0..8 {
+        let c = P3::new(
+            if k & 1 != 0 { mx.x } else { mn.x },
+            if k & 2 != 0 { mx.y } else { mn.y },
+            if k & 4 != 0 { mx.z } else { mn.z },
+        );
+        let w = xf.point(&c);
+        wmin = wmin.inf(&w);
+        wmax = wmax.sup(&w);
+    }
+    Some(Instance { blas: b, map, identity: false, xf, inv, aabb: Aabb::with_bounds(wmin, wmax), node_index: 0 })
+}
+
+/// Immutable, shareable (Arc) render scene. Everything is an instance of a BLAS:
+/// plain objects are identity instances, USD instances are transformed ones.
+/// Rebuilding only touches the top-level BVH; BLASes are shared and reused.
 pub struct Scene {
-    /// Flat primitives, in BVH leaf order
-    pub shapes: Vec<Shape>,
-    pub bvh: Option<FlatBvh>,
     pub bounds: Option<(P3, P3)>,
-    /// Material slot -> SceneObject id (flat geometry); USD materials follow at `usd_slot_base`
+    /// Material slot -> SceneObject id; USD materials follow at `usd_slot_base`
     pub object_ids: Vec<u32>,
+    /// Visible plain-object geometry
     pub triangles: usize,
     pub spheres: usize,
+    /// All BVH nodes (every BLAS in the scene + top level)
     pub node_count: usize,
     pub build_time: Duration,
 
-    // ---- instancing ----
     pub blas: Vec<Arc<Blas>>,
     /// Instances, in top-level BVH leaf order
     pub instances: Vec<Instance>,
     pub tlas: Option<FlatBvh>,
-    /// Per binding: part → material slot (already offset by `usd_slot_base`) or HIDDEN
+    /// Per map: part → material slot or HIDDEN
     pub material_maps: Vec<Vec<u32>>,
     /// First material slot of the USD material table
     pub usd_slot_base: u32,
-    /// Triangles as seen by rays (every instance counted)
+    /// USD instanced triangles as seen by rays (every instance counted)
     pub instanced_triangles: usize,
-    /// Triangles actually stored (flat + each prototype once)
+    /// Triangles actually stored for the scene (each BLAS once)
     pub unique_triangles: usize,
+    /// Number of USD (non-identity) instances
+    pub usd_instances: usize,
+    /// Number of USD prototypes
+    pub usd_prototypes: usize,
 }
 
 impl Scene {
-    /// Approximate memory of the flat part: (primitives, BVH nodes).
-    pub fn memory(&self) -> (usize, usize) {
-        let shapes = self.shapes.capacity() * std::mem::size_of::<Shape>();
-        let nodes = self.bvh.as_ref().map_or(0, FlatBvh::memory);
-        (shapes, nodes)
-    }
-
-    /// Approximate memory of the instancing part: (prototype primitives, prototype + top-level
-    /// BVH nodes, instance records).
-    pub fn instancing_memory(&self) -> (usize, usize, usize) {
-        let (mut geo, mut bvh) = (0, 0);
-        for b in &self.blas {
-            let (g, n) = b.memory();
-            geo += g;
-            bvh += n;
-        }
-        bvh += self.tlas.as_ref().map_or(0, FlatBvh::memory);
-        let inst = self.instances.capacity() * std::mem::size_of::<Instance>()
-            + self.material_maps.iter().map(|m| m.capacity() * 4).sum::<usize>();
-        (geo, bvh, inst)
-    }
-
     pub fn empty() -> Self {
         Self {
-            shapes: Vec::new(),
-            bvh: None,
             bounds: None,
             object_ids: Vec::new(),
             triangles: 0,
@@ -453,80 +648,80 @@ impl Scene {
             usd_slot_base: 0,
             instanced_triangles: 0,
             unique_triangles: 0,
+            usd_instances: 0,
+            usd_prototypes: 0,
         }
     }
 
-    /// Build the flat BVH from objects and the top-level BVH from instances (both in parallel).
-    /// Prototype BLASes are reused as-is: visibility changes only rebuild the cheap levels.
-    pub fn build(parts: Vec<(u32, Arc<Vec<Geom>>)>, instancing: Option<InstancingInput>) -> Scene {
+    /// (top-level BVH bytes, instance record + material map bytes)
+    pub fn top_level_memory(&self) -> (usize, usize) {
+        let tlas = self.tlas.as_ref().map_or(0, FlatBvh::memory);
+        let inst = self.instances.capacity() * std::mem::size_of::<Instance>()
+            + self.material_maps.iter().map(|m| m.capacity() * 4).sum::<usize>();
+        (tlas, inst)
+    }
+
+    /// Build the top-level BVH over plain objects (identity instances) and USD instances.
+    pub fn build(objects: Vec<(u32, Arc<Blas>)>, instancing: Option<InstancingInput>) -> Scene {
         let t0 = Instant::now();
-        let object_ids: Vec<u32> = parts.iter().map(|(id, _)| *id).collect();
-
-        let mut shapes: Vec<Shape> = parts
-            .par_iter()
-            .enumerate()
-            .flat_map_iter(|(slot, (_, geoms))| geoms.iter().map(move |g| Shape::new(g.clone(), slot as u32)))
-            .collect();
-        // Parallel SAH build, flattened to the compact layout (reorders `shapes`)
-        let bvh = FlatBvh::build(&mut shapes);
-        let triangles = shapes.iter().filter(|s| matches!(s.geom, Geom::Triangle { .. })).count();
-        let spheres = shapes.len() - triangles;
-        let mut node_count = bvh.as_ref().map_or(0, |b| b.nodes.len());
-        let mut bounds = bounds_of(shapes.iter().map(|s| &s.aabb));
-
+        let object_ids: Vec<u32> = objects.iter().map(|(id, _)| *id).collect();
         let usd_slot_base = object_ids.len() as u32;
+        let (triangles, spheres) = objects.iter().fold((0, 0), |(t, s), (_, b)| (t + b.triangles, s + b.spheres));
+
+        // Plain objects: BLAS i, map i (every part → slot i), identity transform
+        let mut blas: Vec<Arc<Blas>> = objects.iter().map(|(_, b)| b.clone()).collect();
+        let mut maps: Vec<Vec<u32>> =
+            objects.iter().enumerate().map(|(i, (_, b))| vec![i as u32; b.part_counts.len().max(1)]).collect();
+        let mut instances: Vec<Instance> = (0..objects.len() as u32)
+            .filter_map(|i| make_instance(&blas, &maps, i, i, None))
+            .collect();
+        drop(objects);
+
         let mut scene = Scene { usd_slot_base, ..Scene::empty() };
         if let Some(input) = instancing {
-            let maps: Vec<Vec<u32>> = input
-                .maps
-                .into_iter()
-                .map(|m| m.into_iter().map(|x| if x == HIDDEN { HIDDEN } else { x + usd_slot_base }).collect())
-                .collect();
-            let blas = input.blas;
-            let mut instances: Vec<Instance> = input
+            let (bb, mb) = (blas.len() as u32, maps.len() as u32);
+            scene.usd_prototypes = input.blas.len();
+            blas.extend(input.blas);
+            maps.extend(
+                input
+                    .maps
+                    .into_iter()
+                    .map(|m| m.into_iter().map(|x| if x == HIDDEN { HIDDEN } else { x + usd_slot_base }).collect()),
+            );
+            let usd: Vec<Instance> = input
                 .instances
                 .par_iter()
-                .filter_map(|d| {
-                    let b = blas.get(d.blas as usize)?;
-                    let (mn, mx) = b.bounds?;
-                    let map = maps.get(d.map as usize)?;
-                    if map.iter().all(|&x| x == HIDDEN) {
-                        return None; // fully hidden: not in the TLAS at all
-                    }
-                    let xf = Affine::from_rows(&d.xform);
-                    let inv = xf.inverse()?;
-                    let mut wmin = P3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-                    let mut wmax = P3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-                    for k in 0..8 {
-                        let c = P3::new(
-                            if k & 1 != 0 { mx.x } else { mn.x },
-                            if k & 2 != 0 { mx.y } else { mn.y },
-                            if k & 4 != 0 { mx.z } else { mn.z },
-                        );
-                        let w = xf.point(&c);
-                        wmin = wmin.inf(&w);
-                        wmax = wmax.sup(&w);
-                    }
-                    Some(Instance { blas: d.blas, map: d.map, xf, inv, aabb: Aabb::with_bounds(wmin, wmax), node_index: 0 })
-                })
+                .filter_map(|d| make_instance(&blas, &maps, d.blas + bb, d.map + mb, Some(Affine::from_rows(&d.xform))))
                 .collect();
-            let tlas = FlatBvh::build(&mut instances);
-            node_count += tlas.as_ref().map_or(0, |t| t.nodes.len());
-            if let Some(ib) = bounds_of(instances.iter().map(|i| &i.aabb)) {
-                bounds = Some(match bounds {
-                    None => ib,
-                    Some((mn, mx)) => (mn.inf(&ib.0), mx.sup(&ib.1)),
-                });
-            }
-            scene.instanced_triangles = instances.iter().map(|i| blas[i.blas as usize].triangles).sum();
-            scene.unique_triangles = blas.iter().map(|b| b.triangles).sum();
-            scene.blas = blas;
-            scene.instances = instances;
-            scene.tlas = tlas;
-            scene.material_maps = maps;
+            scene.usd_instances = usd.len();
+            scene.instanced_triangles = usd.iter().map(|i| blas[i.blas as usize].triangles).sum();
+            instances.extend(usd);
         }
-        scene.unique_triangles += triangles;
-        Scene { shapes, bvh, bounds, object_ids, triangles, spheres, node_count, build_time: t0.elapsed(), ..scene }
+
+        let bounds = bounds_of(instances.iter().map(|i| &i.aabb));
+        let tlas = FlatBvh::build(&mut instances);
+        let mut seen = std::collections::HashSet::new();
+        let (mut unique, mut nodes) = (0usize, tlas.as_ref().map_or(0, |t| t.nodes.len()));
+        for b in &blas {
+            if seen.insert(Arc::as_ptr(b)) {
+                unique += b.triangles;
+                nodes += b.bvh.as_ref().map_or(0, |t| t.nodes.len());
+            }
+        }
+        Scene {
+            bounds,
+            object_ids,
+            triangles,
+            spheres,
+            node_count: nodes,
+            build_time: t0.elapsed(),
+            blas,
+            instances,
+            tlas,
+            material_maps: maps,
+            unique_triangles: unique,
+            ..scene
+        }
     }
 }
 
@@ -536,7 +731,8 @@ impl Scene {
 
 pub struct LoadedMesh {
     pub name: String,
-    pub geoms: Vec<Geom>,
+    /// Built in the loading worker, ready to be instanced
+    pub blas: Arc<Blas>,
     pub color: Option<[f32; 3]>,
 }
 
@@ -567,7 +763,8 @@ pub fn load_mesh(path: &Path, z_up: bool) -> Result<LoadedMesh, String> {
     if geoms.is_empty() {
         return Err(format!("{name}: no triangles found"));
     }
-    Ok(LoadedMesh { name, geoms, color })
+    let blas = Arc::new(Blas::build(vec![Part::from_geoms(&geoms)]));
+    Ok(LoadedMesh { name, blas, color })
 }
 
 fn load_obj(path: &Path, z_up: bool) -> Result<(Vec<Geom>, Option<[f32; 3]>), String> {

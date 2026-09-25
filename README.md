@@ -239,8 +239,17 @@ This is the layer MoonRay hands off to Embree.
 - **Closest hit:** allocation-free, front to back. Each stacked node remembers its entry
   distance and is skipped once a closer hit exists.
 - **Shadow rays:** a separate any-hit traversal that stops at the first blocker.
-- **Both levels:** the same code serves the flat BVH, the top-level instance BVH and each
-  prototype's BVH, with the closest distance carried across instances.
+- **Everything is an instance of a BLAS.** Plain objects (OBJ/STL, demo, non-instanced USD prims)
+  get their own BLAS, built once when loaded, and are placed as identity instances. USD
+  instances are transformed ones. Rebuilds (visibility, edits) only touch the top-level BVH, and
+  identity instances skip the ray transform.
+- **Indexed geometry:** each BLAS stores shared vertex positions, per-vertex normals and UVs (only
+  if present), and a 16-byte record per triangle (three indices plus a part index). Spheres live
+  in their own array.
+  - Vertices are de-duplicated by position, normal and UV, so face-varying data only splits
+    vertices along real seams.
+  - USD meshes are built directly from `points` / `faceVertexIndices` / primvars.
+  - Intersection reads only the three positions; normals and UVs are fetched for the final hit.
 
 The stats bar shows the last render's rays (camera, bounce, shadow) and, per ray, the BVH nodes
 visited, triangles tested and instances entered. The **Tri heatmap** and **Node heatmap** modes

@@ -32,7 +32,7 @@ use openusd::usd::{Prim, Stage, TimeCode};
 use crate::render::Light;
 use rayon::prelude::*;
 
-use crate::scene::{Blas, Geom, InstanceDesc, P3, V3};
+use crate::scene::{Blas, Geom, InstanceDesc, Part, PartBuilder, P3, V3};
 use crate::shading::network::{Channel, Input, Node, Nv, Param, ShadingNetwork};
 use crate::shading::Material;
 use crate::texturing::{self, AddressMode, Texture, TextureKey};
@@ -109,11 +109,11 @@ pub struct UsdBinding {
     pub nodes: Vec<usize>,
 }
 
-/// Geometry of one prim with one material.
+/// Geometry of one (non-instanced) prim with one material, built as its own BLAS.
 pub struct UsdChunk {
     pub node: usize,
     pub material: usize,
-    pub geoms: Vec<Geom>,
+    pub blas: Arc<Blas>,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -285,7 +285,6 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let mut mat_index: HashMap<String, usize> = HashMap::new();
     let mut materials: Vec<(String, Material)> = Vec::new();
     let mut chunk_index: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut chunks: Vec<UsdChunk> = Vec::new();
     let Emit { batches, instances: inst_refs } = emit;
     // Material key → index in the output table (registers new materials on first use)
     let ctx_materials = &ctx.materials;
@@ -301,22 +300,23 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         mat_index.insert(key.to_string(), materials.len() - 1);
         materials.len() - 1
     };
+    let mut chunk_parts: Vec<(usize, usize, Part)> = Vec::new();
     for b in batches {
-        if b.geoms.is_empty() {
+        if b.part.is_empty() {
             continue;
         }
         let key = b.key.unwrap_or_else(|| DEFAULT_KEY.to_string());
         let mi = material_of(&key);
         let ci = *chunk_index.entry((b.node, mi)).or_insert_with(|| {
-            chunks.push(UsdChunk { node: b.node, material: mi, geoms: Vec::new() });
-            chunks.len() - 1
+            chunk_parts.push((b.node, mi, Part::default()));
+            chunk_parts.len() - 1
         });
-        chunks[ci].geoms.extend(b.geoms);
+        chunk_parts[ci].2.append(b.part);
     }
-    let flat_triangles: usize = chunks.iter().map(|c| c.geoms.len()).sum();
+    let flat_triangles: usize = chunk_parts.iter().map(|c| c.2.tris.len()).sum();
 
     // Instances: keep references to non-empty prototypes, compact the bindings they use
-    let proto_parts: Vec<usize> = ctx.proto_geoms.iter().map(|p| p.iter().map(Vec::len).sum()).collect();
+    let proto_parts: Vec<usize> = ctx.proto_geoms.iter().map(|p| p.iter().map(Part::primitive_count).sum()).collect();
     let mut binding_index: HashMap<u32, u32> = HashMap::new();
     let mut bindings: Vec<UsdBinding> = Vec::new();
     let mut instances: Vec<InstanceDesc> = Vec::with_capacity(inst_refs.len());
@@ -335,6 +335,12 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         instances.push(InstanceDesc { blas: r.proto, map, xform: r.xf });
     }
     drop(inst_refs);
+
+    // Every non-instanced prim/material chunk becomes its own BLAS (placed as an identity instance)
+    let chunks: Vec<UsdChunk> = chunk_parts
+        .into_par_iter()
+        .map(|(node, material, part)| UsdChunk { node, material, blas: Arc::new(Blas::build(vec![part])) })
+        .collect();
 
     // Build every prototype's BLAS once, in parallel
     let prototype_names = std::mem::take(&mut ctx.proto_names);
@@ -421,7 +427,7 @@ struct Inherit {
 #[derive(Clone)]
 struct Batch {
     key: Option<String>,
-    geoms: Vec<Geom>,
+    part: Part,
     /// Hierarchy node that owns this geometry (index into the tree being built)
     node: usize,
 }
@@ -471,7 +477,7 @@ struct Ctx<'s> {
     /// (prototype path, include root xform) -> local-space batches
     proto_cache: HashMap<(String, bool), Arc<ProtoData>>,
     /// Prototype geometry: per prototype, per part (local space)
-    proto_geoms: Vec<Vec<Vec<Geom>>>,
+    proto_geoms: Vec<Vec<Part>>,
     proto_names: Vec<String>,
     /// All bindings created while instancing (InstRef::binding indexes this)
     bindings: Vec<Binding>,
@@ -709,7 +715,7 @@ impl<'s> Ctx<'s> {
             keys: emit.batches.iter().map(|b| b.key.clone()).collect(),
             nodes: emit.batches.iter().map(|b| b.node).collect(),
         };
-        self.proto_geoms.push(emit.batches.into_iter().map(|b| b.geoms).collect());
+        self.proto_geoms.push(emit.batches.into_iter().map(|b| b.part).collect());
         self.proto_names.push(path.to_string());
         let data = Arc::new(ProtoData { id, nodes, own, nested: emit.instances });
         self.proto_cache.insert(key, data.clone());
@@ -1061,7 +1067,10 @@ impl<'s> Ctx<'s> {
                 face_bucket.insert(f, bi);
             }
         }
-        let mut buckets: Vec<Vec<Geom>> = vec![Vec::new(); subsets.len() + 1];
+        // One indexed part per material bucket; vertices shared unless attributes differ
+        let with_n = authored.is_some() || computed.is_some();
+        let with_uv = uvs.is_some();
+        let mut builders: Vec<PartBuilder> = (0..=subsets.len()).map(|_| PartBuilder::new(with_n, with_uv)).collect();
         let base_bucket = subsets.len();
 
         let wp: Vec<P3> = points.iter().map(|p| xf_point(world, *p)).collect();
@@ -1095,10 +1104,6 @@ impl<'s> Ctx<'s> {
                         }?;
                         Some(xf_normal(&nm, V3::new(n[0], n[1], n[2])))
                     };
-                    let vn = match (normal_at(f0), normal_at(f1), normal_at(f2)) {
-                        (Some(a), Some(b), Some(c)) => Some([a, b, c]),
-                        _ => None,
-                    };
                     let uv_at = |fv: usize| -> Option<[f32; 2]> {
                         match &uvs {
                             Some((t, Interp::Vertex)) => t.get(vi(fv)).copied(),
@@ -1108,25 +1113,29 @@ impl<'s> Ctx<'s> {
                             None => None,
                         }
                     };
-                    let tuv = match (uv_at(f0), uv_at(f1), uv_at(f2)) {
-                        (Some(a), Some(b), Some(c)) => Some([a, b, c]),
-                        _ => None,
-                    };
-                    if let Some(g) = Geom::triangle_uv(wp[vi(f0)], wp[vi(f1)], wp[vi(f2)], vn, tuv) {
-                        buckets[bucket].push(g);
-                    }
+                    let b = &mut builders[bucket];
+                    let tri = [f0, f1, f2].map(|fv| {
+                        let p = wp[vi(fv)];
+                        let n = normal_at(fv).map_or([0.0; 3], |n| {
+                            let len = n.norm();
+                            if len > 0.0 { [n.x / len, n.y / len, n.z / len] } else { [0.0; 3] }
+                        });
+                        b.vertex([p.x, p.y, p.z], n, uv_at(fv).unwrap_or([0.0; 2]))
+                    });
+                    b.triangle(tri);
                 }
             }
             cursor += c;
         }
 
-        for (i, geoms) in buckets.into_iter().enumerate() {
-            if geoms.is_empty() {
+        for (i, b) in builders.into_iter().enumerate() {
+            let part = b.finish();
+            if part.is_empty() {
                 continue;
             }
-            self.count(geoms.len());
+            self.count(part.primitive_count());
             let key = if i == base_bucket { base_key.clone() } else { Some(subsets[i].1.clone()) };
-            out.batches.push(Batch { key, geoms, node: self.cur_node });
+            out.batches.push(Batch { key, part, node: self.cur_node });
         }
     }
 
@@ -1427,9 +1436,10 @@ impl<'s> Ctx<'s> {
         let m = if ty == "Sphere" { *world } else { world * axis_m };
         let nm = normal_matrix(&m);
         let geoms: Vec<Geom> = local.iter().filter_map(|g| transform_geom(g, &m, &nm)).collect();
-        self.count(geoms.len());
+        let part = Part::from_geoms(&geoms);
+        self.count(part.primitive_count());
         let key = self.surface_key(prim, inh);
-        out.batches.push(Batch { key, geoms, node: self.cur_node });
+        out.batches.push(Batch { key, part, node: self.cur_node });
     }
 
     fn points(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
@@ -1446,9 +1456,10 @@ impl<'s> Ctx<'s> {
                 transform_geom(&s, world, &nm)
             })
             .collect();
-        self.count(geoms.len());
+        let part = Part::from_geoms(&geoms);
+        self.count(part.primitive_count());
         let key = self.surface_key(prim, inh);
-        out.batches.push(Batch { key, geoms, node: self.cur_node });
+        out.batches.push(Batch { key, part, node: self.cur_node });
     }
 
     fn point_instancer(&mut self, prim: &Prim, world: &M4, inh: &Inherit, node: usize, out: &mut Emit) {
