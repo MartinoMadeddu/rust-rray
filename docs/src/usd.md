@@ -1,0 +1,146 @@
+# USD support
+
+rray reads USD through the pure-Rust [`openusd`](https://crates.io/crates/openusd) crate, which
+resolves composition: sublayers, references, payloads, variants, inherits and specializes. The
+`rray-usd` crate then walks the composed stage and translates it into renderer data. This page
+lists what is translated.
+
+## Stage
+
+| Feature | Support |
+|---|---|
+| `.usda`, `.usdc`, `.usdz` | ✅ |
+| `upAxis = "Z"` | ✅ The stage is rotated into the renderer's Y-up space. |
+| `metersPerUnit` | Read and shown; scenes aren't rescaled. |
+| Time samples | ✅ Evaluated at the requested frame (`-frame`, **Reload at frame**). |
+| `active = false`, `visibility = invisible`, `purpose = guide / proxy` | ✅ Skipped (shown dimmed in the GUI hierarchy). |
+| Composition errors | Reported as import notes. |
+
+## Transforms
+
+The full `xformOpOrder` is supported: `translate`, `scale`, every `rotateX/Y/Z` and `rotateXYZ`
+ordering, `orient` (quaternion), `transform` (matrix), `!invert!` ops and `!resetXformStack!`.
+
+Non-instanced geometry keeps its authored local-space points and is placed by its world
+transform, like an instance. Nothing is baked into world space.
+
+## Geometry
+
+| Prim | Support |
+|---|---|
+| **Mesh** | ✅ N-gons (fan-triangulated), `holeIndices`, `orientation = leftHanded`, normals of any interpolation (vertex, faceVarying, uniform, constant, indexed), UVs from `primvars:st` (or `st0`, `UVMap`, `uv`, `map1`). Vertices are shared unless their attributes differ. |
+| **Subdivision** (`subdivisionScheme` catmullClark / loop) | ✅ Catmull-Clark refinement with limit-surface projection, `interpolateBoundary`, creases and corners. See [Subdivision surfaces](#subdivision-surfaces). |
+| **GeomSubset** (`familyName` materialBind) | ✅ Per-face material assignments. |
+| **Sphere** | ✅ Analytic (exact ellipsoids under non-uniform scale). |
+| **Cube, Cylinder, Cone, Capsule, Plane** | ✅ Tessellated. |
+| **Points** | ✅ One sphere per point, radius = width / 2. |
+| **BasisCurves** | ✅ See [Curves](#curves). |
+| NurbsCurves, HermiteCurves, NurbsPatch, TetMesh, Volume | ❌ Skipped (listed in import notes). |
+| UsdSkel | ❌ Skinned meshes render in their authored pose (one import note). |
+
+### Subdivision surfaces
+
+Meshes with `subdivisionScheme = "catmullClark"` (the USD default) are refined with uniform
+Catmull-Clark subdivision, and the final vertices are projected onto the limit surface, so level
+2 already gives the smooth shape. `loop` is refined with Catmull-Clark too. `bilinear` and `none`
+render as authored.
+
+| Attribute | Support |
+|---|---|
+| `interpolateBoundary` | ✅ `edgeAndCorner` (default), `edgeOnly`. `none` is treated as `edgeOnly`. |
+| `creaseIndices`, `creaseLengths`, `creaseSharpnesses` | ✅ Semi-sharp creases: sharpness ≥ 1 is sharp and drops by 1 per level, fractions blend. Per-crease and per-edge sharpness both work. |
+| `cornerIndices`, `cornerSharpnesses` | ✅ |
+| `faceVaryingLinearInterpolation` | UVs are always refined linearly. |
+| Normals | Computed from the refined surface. Authored normals are ignored, as USD specifies. |
+
+The level is set with **USD: subdivision level** in the GUI or `-subd-level` on the command line
+(default 2; each level multiplies the face count by about 4; 0 renders the control cage).
+
+### Curves
+
+`BasisCurves` render as native curve primitives (no tessellation into triangles), which keeps fur
+and hair memory-efficient.
+
+| Attribute | Support |
+|---|---|
+| `type` linear / cubic | ✅ |
+| `basis` bezier, bspline, catmullRom | ✅ Converted exactly to Bézier segments. |
+| `wrap` nonperiodic, periodic, pinned | ✅ Pinned curves get USD's phantom endpoints. |
+| `widths` | ✅ constant, uniform, vertex, varying. Missing widths default to 0.01. |
+| `normals` | ✅ When authored, curves render as **oriented ribbons** (e.g. grass blades). Otherwise they are **ray-facing ribbons** shaded with a rounded normal, reading as round fibres. |
+
+Curves are currently shaded with OpenPBR. A dedicated hair BSDF (MaterialX `chiang_hair_bsdf`)
+is on the [roadmap](limitations.md).
+
+## Instancing
+
+| Feature | Support |
+|---|---|
+| Native instancing (`instanceable = true`) | ✅ Each prototype is stored once; instances reference it. Instance proxies appear in the hierarchy. |
+| **PointInstancer** | ✅ `protoIndices`, `positions`, `orientations`, `scales`. `invisibleIds` is ignored. |
+| Nested instancing | ✅ Flattened into a single level of instances with composed transforms. |
+| Per-instance material inheritance | ✅ Instances of one prototype can inherit different material bindings. |
+
+The render scene is two-level: one BVH per prototype, plus a top-level BVH of instances (see
+[Architecture](architecture.md#the-render-scene)). Very large environments stay cheap: a park
+with 2.9 million instances and 56 billion effective triangles stores 60 million.
+
+## Materials
+
+| Feature | Support |
+|---|---|
+| `material:binding`, `material:binding:full`, `material:binding:preview` | ✅ Inherited down the hierarchy. |
+| Collection-based bindings | ❌ |
+| `primvars:displayColor` | ✅ Used when nothing is bound. |
+| MaterialX **OpenPBR Surface** (`ND_open_pbr_surface_surfaceshader`) | ✅ All parameters map 1:1. |
+| MaterialX / Autodesk **Standard Surface** | ✅ Converted to OpenPBR. |
+| **UsdPreviewSurface** | ✅ Converted (diffuse, metallic, roughness, IOR, clearcoat, opacity, emission). |
+| **OmniPBR** | ✅ Basic parameters. |
+| Shader graphs (textures, math nodes) | ✅ See [Textures and shader networks](textures.md). |
+| Materials referenced from `.mtlx` files | ❌ Needs USD's MaterialX file-format plugin, which `openusd` doesn't have. Such materials fall back to the default. |
+| Other shader ids (e.g. renderer-specific) | Fall back to UsdPreviewSurface-style inputs, or the default material. |
+
+See [Materials](materials.md) for how each is mapped.
+
+## Lights
+
+All UsdLux light types except mesh and portal lights. See [Lights](lights.md).
+
+| Light | Support |
+|---|---|
+| DistantLight, SphereLight, RectLight, DiskLight, CylinderLight | ✅ |
+| DomeLight, DomeLight_1 | ✅ As the environment map. |
+| `treatAsPoint` spheres | ✅ Point lights. |
+| ShapingAPI (cone, softness, focus) | ✅ |
+| GeometryLight / MeshLight, PortalLight | ❌ |
+| RectLight textures | ❌ Constant color (listed in import notes). |
+
+## Cameras
+
+| Attribute | Support |
+|---|---|
+| Transform | ✅ Full basis, roll included. |
+| `focalLength`, `horizontalAperture`, `verticalAperture` | ✅ |
+| `horizontalApertureOffset`, `verticalApertureOffset` | ✅ |
+| Aspect conform | USD's default **expandAperture**: when the image aspect differs from the film back, the aperture grows to fit. |
+| `clippingRange` | Read, not applied. |
+| `focusDistance`, `fStop` (depth of field) | ❌ |
+| Motion blur | ❌ |
+
+`rray` renders through the camera named by `-camera`, else the RenderSettings camera, else the
+first camera on the stage.
+
+## RenderSettings
+
+| Attribute | Support |
+|---|---|
+| `resolution` | ✅ Default image size for `rray`. |
+| `camera` relationship | ✅ Default camera for `rray`. |
+| Stage metadata `renderSettingsPrimPath` | ✅ Picks which RenderSettings prim to use. |
+| RenderProduct / RenderVar (AOVs) | ❌ Planned with AOV output. |
+
+## Memory guard
+
+**USD: max triangles** / `-max-triangles` stops importing geometry once the number of *stored*
+triangles exceeds the limit (instanced geometry counts once per prototype). It prevents a huge
+stage from exhausting RAM; the import notes say when it triggered.

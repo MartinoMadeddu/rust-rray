@@ -33,7 +33,7 @@ pub struct SessionOptions {
 
 impl Default for SessionOptions {
     fn default() -> Self {
-        Self { time: None, max_triangles: 0, subdiv_level: 2, dome_pole: crate::DomePole::Auto, use_dome: true }
+        Self { time: None, max_triangles: 0, subdiv_level: 2, dome_pole: crate::DomePole::Y, use_dome: true }
     }
 }
 

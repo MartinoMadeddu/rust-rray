@@ -1,0 +1,123 @@
+# The `rray` command line
+
+`rray` renders a USD stage to an image on disk, with no UI. It uses the same renderer as the GUI,
+so a frame rendered with `rray` matches what the GUI's **Render** mode produces.
+
+```sh
+rray my_scene.usd -o renders/my_render.1001.exr
+```
+
+Options follow [MoonRay's](https://docs.openmoonray.org/user-reference/tools/moonray/)
+single-dash style. The GNU-style `--long` form works too, and `_` and `-` are interchangeable
+(`-max_depth` is the same as `-max-depth`).
+
+## Installing
+
+`cargo build --release` builds `rray` alongside the GUI in `target/release/`. To use it from any
+folder:
+
+```sh
+cargo install --path apps/rray
+```
+
+## Options
+
+### Input and output
+
+| Option | Description | Default |
+|---|---|---|
+| `-in scene.usd` | Input stage (`.usd`, `.usda`, `.usdc`, `.usdz`). May also be given positionally. | — |
+| `-out`, `-o image.exr` | Output image; the format follows the extension (see [Output formats](#output-formats)). | `<scene>.exr` |
+| `-frame n` | USD time code to render. | frame number in the output name, else the stage start |
+
+### Camera and resolution
+
+| Option | Description | Default |
+|---|---|---|
+| `-camera path` | Camera prim path, or any suffix of it (`-camera cam` matches `/World/cam`). | RenderSettings camera, else the first camera |
+| `-size W H` | Image size in pixels. | RenderSettings `resolution`, else `1280 720` |
+| `-res d` | Resolution divisor: `-res 2` renders at half size. | `1` |
+
+### Quality
+
+| Option | Description | Default |
+|---|---|---|
+| `-spp n` | Samples per pixel. | `16` |
+| `-max-depth n` | Maximum path depth (bounces). | `4` |
+| `-sampler name` | `zsobol` (Z-ordered Sobol, lower noise) or `random`. | `zsobol` |
+| `-bucket n` | Bucket size in pixels. Buckets render in a spiral from the centre. | `32` |
+| `-threads n` | Number of render threads. | all cores |
+
+### Scene translation
+
+| Option | Description | Default |
+|---|---|---|
+| `-subd-level n` | Catmull-Clark refinement for subdivision meshes; `0` renders the control cage. | `2` |
+| `-max-triangles m` | Memory guard in millions of *stored* triangles; `0` = unlimited. | `0` |
+| `-no-dome` | Ignore the stage's DomeLight. | off |
+| `-dome-rotate deg` | Extra rotation of the DomeLight around the up axis. | `0` |
+| `-dome-pole auto\|y\|z` | Where the latlong map's pole points in dome space. | `y` |
+
+> **Note — dome pole.** `y` (the default) keeps the latlong map's pole on the dome's +Y axis,
+> matching pipelines that don't apply USD's up-axis correction to domes, including the MoonRay
+> references this project is validated against. `auto` follows the USD spec: a `DomeLight_1` on a
+> Z-up stage gets its pole on +Z. See [Lights › DomeLight](lights.md#domelight-and-environment-maps).
+
+### Diagnostics
+
+| Option | Description |
+|---|---|
+| `-info` | Verbose output: stage summary, import notes, ray and traversal counters. |
+| `-help`, `-h` | Print the option summary. |
+
+## Output formats
+
+| Extension | Contents |
+|---|---|
+| `.exr` | **Linear**, scene-referred half-float RGBA. Alpha is camera-ray coverage. Use this for compositing. |
+| `.png`, `.tif` | 8-bit RGBA through the standard sRGB display transform. |
+| `.jpg` | 8-bit RGB through the standard sRGB display transform. |
+
+Missing output folders are created. EXRs are never tone mapped (see
+[Color and output](rendering.md#linear-output-and-the-viewer-transform)). The GUI's viewer settings
+(exposure, ACES look) only affect what it displays and its own 8-bit saves.
+
+## Frame numbers
+
+If `-frame` isn't given, `rray` takes the frame from the last dot-separated number in the output
+name:
+
+```sh
+rray shot.usd -o out/beauty.1001.exr   # renders time code 1001
+rray shot.usd -o out/beauty.exr        # renders the stage start time
+```
+
+## Examples
+
+```sh
+# Quick sRGB preview at half resolution
+rray kitchen.usd -o preview.png -res 2 -spp 4
+
+# Final frame from a specific camera, more samples, verbose statistics
+rray kitchen.usd -camera /World/cameras/shotCam -spp 128 -o finals/kitchen.1001.exr -info
+
+# Follow the USD spec for the dome pole, and turn the dome 90°
+rray lion.usda -dome-pole auto -dome-rotate 90 -o lion.exr
+```
+
+## Reading the output
+
+A render prints progress on stderr and a one-line summary when done:
+
+```text
+  100%
+Wrote finals/kitchen.1001.exr (1920×1080) · render 42.3 s · 3.81 Mrays/s · total 47.9 s
+```
+
+With `-info` it also prints the stage summary before rendering and the ray counters after:
+
+```text
+Rays: 33177600 camera · 71842113 bounce · 98511204 shadow · per ray 38.2 nodes, 6.9 tri tests, 1.84 instances
+```
+
+See [Rendering and output](rendering.md#ray-counters) for what the counters mean.

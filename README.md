@@ -17,6 +17,19 @@ cargo install --path apps/rray        # put `rray` on your PATH (likewise apps/r
 
 Linux needs the usual windowing and file-dialog development packages.
 
+## Documentation
+
+The full user and developer guide is an [mdBook](https://rust-lang.github.io/mdBook/) in
+[`docs/`](docs/src/SUMMARY.md):
+
+```sh
+cargo install mdbook          # one-time
+mdbook serve docs --open      # browse locally, rebuilds as you edit
+mdbook build docs             # static site in docs/book/
+```
+
+API documentation for the libraries: `cargo doc --no-deps --open`.
+
 ## Command-line rendering: `rray`
 
 ```sh

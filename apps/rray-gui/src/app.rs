@@ -19,7 +19,7 @@ impl App {
             usd_apply_dome: true,
             usd_max_tris_m: 200,
             usd_subd_level: 2,
-            usd_dome_pole: usd::DomePole::Auto,
+            usd_dome_pole: usd::DomePole::Y,
             demo_ids: Vec::new(),
             env: None,
             env_texture: None,

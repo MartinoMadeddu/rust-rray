@@ -1,0 +1,12 @@
+[book]
+title = "rray"
+description = "User and developer guide for the rray renderer"
+authors = ["rray contributors"]
+language = "en"
+src = "src"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+# Set to your repository to get "view source" / "edit this page" links:
+# git-repository-url = "https://github.com/your-org/rray"

@@ -1,0 +1,155 @@
+# Materials (OpenPBR)
+
+Every surface in rray uses one material model: the
+[OpenPBR Surface](https://academysoftwarefoundation.github.io/OpenPBR/) uber-shader (version
+1.1). Other shading models found in USD files are converted to it on import.
+
+## How the model is built
+
+OpenPBR describes a surface as physical layers combined by *layering* and *mixing*:
+
+```text
+surface      = fuzz layered over coated_base
+coated_base  = coat layered over base
+base         = mix of dielectric_base and metal         (by base_metalness)
+dielectric   = mix of opaque_base and translucent_base  (by transmission_weight)
+opaque_base  = mix of glossy_diffuse and subsurface      (by subsurface_weight)
+glossy_diff. = gloss layered over diffuse
+```
+
+rray evaluates this as a fixed stack of lobes weighted by *albedo scaling*, as the spec and
+Adobe's reference implementation do. Each layer takes its share of the energy, and what it
+doesn't reflect flows to the layers below. The lobes:
+
+| Lobe | Model |
+|---|---|
+| Metal | GGX microfacet with **F82-tint** Fresnel and multiple-scattering compensation. |
+| Gloss / glass | Rough GGX dielectric (reflection + refraction), anisotropic, with the `specular_weight` IOR modulation and the coat-aware IOR (including the total-internal-reflection fix). |
+| Diffuse | **EON**: energy-preserving Oren-Nayar. |
+| Coat | GGX dielectric with view-dependent absorption, darkening and base roughening. |
+| Fuzz | Sheen lobe. |
+| Thin film | Interference on the specular Fresnel. |
+
+Energy-compensation terms come from directional-albedo tables integrated numerically when
+the renderer starts, so they always match the exact lobe models used.
+
+## Parameters
+
+Names, ranges and defaults follow the OpenPBR 1.1 parameter reference.
+
+### Base
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `base_weight` | 1 | Scales the base color. |
+| `base_color` | (0.8, 0.8, 0.8) | Diffuse albedo, or metal reflectance at normal incidence. |
+| `base_metalness` | 0 | Dielectric (0) to metal (1). |
+| `base_diffuse_roughness` | 0 | Oren-Nayar roughness (0 = Lambertian). |
+
+### Specular
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `specular_weight` | 1 | Scales specular reflectance (modulates the IOR for dielectrics). |
+| `specular_color` | (1, 1, 1) | Tint of dielectric reflection; edge tint for metals (F82). |
+| `specular_roughness` | 0.3 | Microfacet roughness. |
+| `specular_roughness_anisotropy` | 0 | Stretches highlights along the tangent. |
+| `specular_ior` | 1.5 | Index of refraction. |
+
+### Transmission
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `transmission_weight` | 0 | Opaque (0) to transparent (1). |
+| `transmission_color` | (1, 1, 1) | Tint; with `transmission_depth` > 0 it becomes the colour reached at that depth (Beer's law). |
+| `transmission_depth` | 0 | Absorption distance. |
+| `transmission_dispersion_scale` | 0 | Dispersion strength. |
+| `transmission_dispersion_abbe_number` | 20 | Abbe number (lower = more dispersion). |
+| `transmission_scatter`, `transmission_scatter_anisotropy` | — | Read, not used yet (absorption only). |
+
+### Subsurface
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `subsurface_weight` | 0 | Mix toward subsurface. |
+| `subsurface_color` | (0.8, 0.8, 0.8) | Subsurface albedo. |
+| `subsurface_radius`, `subsurface_radius_scale`, `subsurface_scatter_anisotropy` | — | Read, not used yet. |
+
+Subsurface is currently rendered as a diffuse lobe with `subsurface_color`.
+
+### Coat
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `coat_weight` | 0 | Coverage of the clear coat. |
+| `coat_color` | (1, 1, 1) | Absorption tint (view-dependent). |
+| `coat_roughness` | 0 | Coat roughness. |
+| `coat_roughness_anisotropy` | 0 | Coat anisotropy. |
+| `coat_ior` | 1.6 | Coat index of refraction. |
+| `coat_darkening` | 1 | Physically motivated darkening of the base under the coat. |
+
+### Fuzz
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `fuzz_weight` | 0 | Sheen coverage. |
+| `fuzz_color` | (1, 1, 1) | Sheen colour. |
+| `fuzz_roughness` | 0.5 | Sheen spread. |
+
+### Thin film
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `thin_film_weight` | 0 | Coverage of the film. |
+| `thin_film_thickness` | 0.5 | Thickness in micrometres. |
+| `thin_film_ior` | 1.4 | Film index of refraction. |
+
+### Emission and geometry
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `emission_luminance` | 0 | Emitted luminance in scene units (1 ≈ display white). |
+| `emission_color` | (1, 1, 1) | Emission colour. |
+| `geometry_opacity` | 1 | Cutout opacity (stochastic). |
+| `geometry_thin_walled` | false | Thin shell: transmission passes straight through without refraction. |
+
+## Approximations
+
+These are documented departures from the full physical model:
+
+- Subsurface is rendered as diffuse (no volumetric random walk).
+- Translucent interiors absorb but don't scatter.
+- Fuzz uses a Charlie sheen lobe rather than the Zeltner LTC fit.
+- Thin-film interference is evaluated at three RGB wavelengths rather than spectrally.
+- Without authored tangents the anisotropy direction is arbitrary but consistent.
+- Shadow rays treat glass and cutouts as opaque.
+
+## Presets
+
+The GUI's material editor has presets as starting points: Default (OpenPBR), Matte white,
+Plastic red, Rubber black, Clay, Gold, Silver, Copper, Aluminium brushed, Chrome, Glass clear,
+Glass green, Glass frosted, Diamond (dispersive), Water, Car paint, Lacquered wood, Velvet,
+Skin (approx.), Soap bubble and Emitter.
+
+## Editing materials in the GUI
+
+Materials appear in two places:
+
+- **USD stages**: select a prim in the hierarchy; the materials used under it are listed with the
+  editor. Edits apply everywhere the material is used.
+- **OBJ / STL objects**: each object has its own editor in the object list.
+
+The editor is grouped like the OpenPBR reference: Base, Specular, Transmission, Subsurface,
+Coat, Fuzz, Thin film, Emission and Geometry. When a texture or node graph drives a parameter,
+the editor lists the binding (for example `base_color ← wood_diff.png (2048×2048)`). The bound
+value overrides the slider.
+
+## Converting other shading models
+
+| Source | Mapping |
+|---|---|
+| **MaterialX OpenPBR Surface** | 1:1. |
+| **Autodesk Standard Surface** | `base` → `base_weight`, `metalness` → `base_metalness`, `specular` → `specular_weight`, `specular_IOR` → `specular_ior`, `specular_anisotropy` → `specular_roughness_anisotropy`, `transmission*`, `subsurface*`, `coat*`, `sheen*` → `fuzz*`, `thin_film_thickness` (nm → µm), `emission` × `emission_color`, `opacity`, `thin_walled`. |
+| **UsdPreviewSurface** | `diffuseColor` → `base_color`, `metallic` → `base_metalness`, `roughness` → `specular_roughness`, `ior`, `clearcoat` / `clearcoatRoughness` → coat, `emissiveColor` → emission. A constant `opacity` below 1 becomes transmission (glass); a *textured* opacity becomes a cutout (`geometry_opacity`). |
+| **OmniPBR** | Diffuse, metallic and roughness constants; emission gated by `enable_emission` and scaled by `emissive_intensity`. |
+| `displayColor` (no material) | `base_color`, roughness 0.5. |

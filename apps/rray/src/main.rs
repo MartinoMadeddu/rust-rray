@@ -37,7 +37,7 @@ Options:
     -subd-level n           Catmull-Clark level for subdivision meshes (default 2, 0 = cage).
     -no-dome                Don't use the stage's DomeLight as environment.
     -dome-rotate deg        Extra rotation of the DomeLight around the up axis (degrees).
-    -dome-pole auto|y|z     DomeLight pole axis: auto (USD spec, default), or force the dome's +Y / +Z.
+    -dome-pole auto|y|z     DomeLight pole axis: y (dome's +Y, default), auto (USD spec) or z.
     -info                   Verbose progress and statistics.
     -help, -h               Print this message.
 ";

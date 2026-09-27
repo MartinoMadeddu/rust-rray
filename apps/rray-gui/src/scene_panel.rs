@@ -41,7 +41,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("USD: max triangles");
             ui.add(egui::DragValue::new(&mut self.usd_max_tris_m).range(0..=10_000).suffix(" M"))
-                .on_hover_text("Memory guard for huge stages: import stops after this many triangles (0 = unlimited).\nRoughly 250–400 bytes per triangle today, because instances are expanded.");
+                .on_hover_text("Memory guard for huge stages: import stops after this many stored triangles (0 = unlimited).\nInstanced geometry is stored once per prototype.");
         });
         ui.horizontal(|ui| {
             ui.label("USD: subdivision level");

@@ -1,0 +1,150 @@
+# The GUI
+
+`rray-gui` is the interactive front end. It uses the same renderer as the
+[`rray` command line](cli.md), plus a fast viewport integrator for interaction.
+
+```sh
+cargo run --release -p rray-gui
+```
+
+The window has three areas:
+
+| Area | Contents |
+|---|---|
+| **Left panel** | The scene: loading files, import options, the USD stage hierarchy and properties, the object list for OBJ/STL files. |
+| **Centre** | The image, with a status bar underneath. |
+| **Right panel** | Viewport/Render mode, output size, render settings, lighting, viewer, camera and output. |
+
+## Navigating
+
+| Action | Result |
+|---|---|
+| Left-drag | Orbit around the target |
+| Right- or middle-drag | Pan |
+| Mouse wheel | Zoom (dolly) |
+| Double-click | Frame the whole scene |
+
+The GUI camera is an orbit controller. To look through a USD camera, select the camera prim in
+the hierarchy and click **View through**, or use **View** in the stage's camera list. Renders from
+`rray` always use the USD camera exactly (see [USD support › Cameras](usd.md#cameras)).
+
+## Viewport and Render modes
+
+The buttons at the top of the right panel switch between two integrators:
+
+| Mode | What it does |
+|---|---|
+| **Viewport** | Fast, interactive shading: one camera ray per pixel, direct light from light centres with optional shadows, environment from a prefiltered map. No secondary bounces or noise-driven sampling. |
+| **Render** | The full path tracer with the render settings below. Clicking **Render** again restarts the render. |
+
+In both modes, moving the camera shows a low-resolution preview immediately. The full-quality
+image renders in [spiral buckets](rendering.md#buckets) from the centre once you stop, with
+active buckets outlined in orange.
+
+Viewport options, shown in Viewport mode:
+
+- **Shadows**: one shadow ray per light (off is faster).
+- **Textures**: load and show textures (off by default; see
+  [deferred loading](textures.md#deferred-loading)). Render mode always uses textures.
+- **AA samples**: antialiasing samples once the view settles.
+
+## Output size
+
+| Button | Behaviour |
+|---|---|
+| **Resolution** | Render at a fixed pixel size (default 1280 × 720), letterboxed in the view and never enlarged past 1:1. Type a size, pick from **Presets**, or swap width and height with ⇄. Resizing the window doesn't re-render. |
+| **Free mode** | Follow the view panel's size, scaled by **Resolution scale** (in Camera & output). |
+
+## Render settings
+
+| Setting | Meaning |
+|---|---|
+| **Shaded / Normals / Tri heatmap / Node heatmap** | Render mode. The heatmaps show triangles tested / BVH nodes visited per camera ray (scale with **Heatmap max**). |
+| **Samples / pixel** | Samples per pixel for Render mode. |
+| **Max bounces** | Maximum path depth. |
+| **Shadows** | Shadow rays for lights. |
+| **Ground plane** | A helper checkerboard ground under the scene (switched off automatically for USD stages). |
+| **Sampler** | **Z-Sobol** (default) or **Random**; see [Sampling](rendering.md#sampling). |
+| **Bucket size** | 16 / 32 / 64 / 128 pixels. |
+
+## Lighting
+
+| Setting | Meaning |
+|---|---|
+| **Load HDRI… / Remove HDRI** | Use an equirectangular `.exr` / `.hdr` as environment light (you can also drop it on the window). |
+| **Intensity / Rotation°** | Environment intensity and extra rotation around the up axis. |
+| **Show as background** | Show the environment to camera rays. |
+| **Env light samples / hit** | Environment samples per shading point (MIS with BSDF sampling). |
+| **Sky intensity** | Brightness of the procedural sky used when no HDRI is loaded. |
+| **Sun (directional light)**, **intensity / azimuth / elevation** | The built-in sun. It's switched off automatically when a USD stage brings its own lights or a DomeLight. |
+| **USD lights**, **USD light scale** | Toggle and scale the stage's UsdLux lights. |
+| **Light samples / hit** | Lights picked per shading point through the [light BVH](lights.md#choosing-a-light-the-light-bvh). |
+| **Area lights visible to camera** | Also show area lights to camera rays (they're always visible in reflections). |
+| **Firefly clamp** | Clamp per-sample radiance to suppress fireflies (0 = off). |
+
+## Viewer
+
+The viewer settings are a **display transform** only. Changing them never re-renders, and
+they never affect EXR output (see
+[Linear output](rendering.md#linear-output-and-the-viewer-transform)).
+
+| Setting | Meaning |
+|---|---|
+| **sRGB curve** | Encode with the sRGB transfer function. Off shows raw linear values (dark and contrasty, as expected). |
+| **Exposure (EV)** | Viewer exposure. |
+| **ACES look** | Optional filmic tone curve before encoding. |
+
+## Camera & output
+
+**FOV°**, **Resolution scale** (Free mode), **Threads**, **Frame all**, and **Save image…**.
+Save image writes the last full render: `.exr` is linear, `.png` / `.jpg` use the current viewer
+transform.
+
+## The scene panel
+
+### Loading
+
+**Open…** accepts USD (`.usd`, `.usda`, `.usdc`, `.usdz`), OBJ and STL. **Demo scene** restores
+the built-in demo, **Clear** removes everything. Import options:
+
+| Option | Meaning |
+|---|---|
+| **Import OBJ/STL as Z-up** | Rotate Z-up meshes into the renderer's Y-up space. |
+| **USD: use DomeLight as environment** | Use a stage's DomeLight as the environment map. |
+| **USD: max triangles** | Memory guard in millions of stored triangles (0 = unlimited). |
+| **USD: subdivision level** | Catmull-Clark level for subdivision meshes (0 = control cage). |
+| **USD: dome pole** | Where the dome's latlong pole points; see [DomeLight](lights.md#domelight-and-environment-maps). |
+
+The last three apply on the next load or **Reload at frame**.
+
+### The USD stage
+
+After loading a stage the panel shows its name, up axis, units, prim / triangle / material /
+instance counts and load time. It also has:
+
+- **Frame** + **Reload at frame**: re-import at another time code. Visibility toggles and the
+  selection are kept.
+- **Hierarchy**: the composed prim tree, like usdview's. Each row has a visibility checkbox
+  (hides the prim and its children), the prim name (click to select), its type and counts.
+  Instances and instance proxies are italic. Inactive, invisible, guide/proxy-purpose and
+  shading prims are dimmed. **Show all** resets visibility.
+- **Selected prim**: path, type, descendant prims and triangles, plus **Frame**, **Isolate** and
+  (for cameras) **View through**. The materials used under the prim are listed with a full
+  [OpenPBR editor](materials.md#editing-materials-in-the-gui). Edits apply everywhere the
+  material is used.
+- **Cameras**, **Import notes** (warnings such as unsupported node types or missing textures).
+
+### OBJ / STL objects
+
+Each loaded file becomes an object with a visibility toggle, **Remove**, a material editor and
+**Texture…**, which binds an image to the base color using the mesh's UVs.
+
+## The status bar
+
+| Row | Contents |
+|---|---|
+| **Geometry / BVH** | Triangles as seen by rays and actually stored, instances and prototypes, curve segments; BVH node count and build time. |
+| **Memory** | Process memory (from the OS) and estimates for geometry, BVH, instances, textures, environment map and image. |
+| **Last frame** | Mode, size, time, throughput. |
+| **Status / Rendering** | Messages, or a progress bar during a full render. |
+| **Rays** | Camera / bounce / shadow ray counts, and nodes visited, triangles tested and instances entered per ray. See [Ray counters](rendering.md#ray-counters). |

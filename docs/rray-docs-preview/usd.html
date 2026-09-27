@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>USD support - rray</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { --sidebar-width: 300px; --bg:#fff; --fg:#000; --sidebar-bg:#fafafa; --sidebar-fg:#000;
+  --sidebar-active:#1f1fff; --links:#20609f; --inline-code:#301900; --quote-bg:#f1f6fc; --quote-border:#e6f0fb;
+  --table-border:#e8e8e8; --table-header:#ececec; --table-alt:#f7f7f7; --icons:#747474; --code-bg:#f6f7f6; }
+body.navy { --bg:#161923; --fg:#bcbdd0; --sidebar-bg:#282d3f; --sidebar-fg:#c8c9db; --sidebar-active:#2b79a2;
+  --links:#2b79a2; --inline-code:#c5c8c6; --quote-bg:#262625; --quote-border:#434343; --table-border:#2f3549;
+  --table-header:#282d3f; --table-alt:#1e2130; --icons:#737480; --code-bg:#1d1f21; }
+* { box-sizing:border-box; }
+html,body { margin:0; font-family:"Open Sans",-apple-system,"Segoe UI",Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); font-size:1.6rem; }
+html { font-size:62.5%; }
+.sidebar { position:fixed; left:0; top:0; bottom:0; width:var(--sidebar-width); background:var(--sidebar-bg); color:var(--sidebar-fg);
+  overflow-y:auto; padding:10px 10px 10px 10px; font-size:1.4rem; }
+.sidebar ol { list-style:none; margin:0; padding:0; }
+.chapter-item { margin:0; padding:0.6rem 0 0.6rem 1rem; line-height:1.9rem; }
+.chapter-item a { color:var(--sidebar-fg); text-decoration:none; }
+.chapter-item a.active { color:var(--sidebar-active); }
+.draft-item { opacity:0.5; }
+.part-title { margin:1.6rem 0 0.4rem 1rem; font-weight:bold; font-size:1.4rem; opacity:0.8; }
+.page { margin-left:var(--sidebar-width); }
+.menu-bar { position:sticky; top:0; height:50px; display:flex; align-items:center; justify-content:space-between;
+  background:var(--bg); border-bottom:1px solid var(--table-border); padding:0 10px; z-index:10; }
+.menu-title { font-size:2rem; font-weight:200; }
+.icon { color:var(--icons); background:none; border:none; font-size:1.8rem; cursor:pointer; padding:0 8px; }
+main { max-width:750px; margin:0 auto; padding:0 15px 60px; line-height:1.45; }
+h1,h2,h3 { font-weight:normal; }
+h1 { margin-top:2.5rem; } h2 { margin-top:2.5rem; } h3 { margin-top:2.5rem; }
+a.header { color:inherit; text-decoration:none; }
+a { color:var(--links); text-decoration:none; } a:hover { text-decoration:underline; }
+a.draft { color:var(--links); opacity:0.6; cursor:default; }
+code { font-family:"Source Code Pro",Consolas,Menlo,monospace; font-size:0.875em; color:var(--inline-code); }
+pre { background:var(--code-bg); padding:0.8em 1em; border-radius:3px; overflow-x:auto; }
+pre code { color:var(--fg); font-size:0.875em; }
+table { border-collapse:collapse; margin:0 auto 1.5em; width:100%; }
+table td, table th { padding:3px 20px; border:1px solid var(--table-border); text-align:left; vertical-align:top; }
+table thead th { background:var(--table-header); font-weight:700; }
+table tbody tr:nth-child(2n) { background:var(--table-alt); }
+blockquote { margin:20px 0; padding:0 20px; background:var(--quote-bg); border-top:0.1em solid var(--quote-border);
+  border-bottom:0.1em solid var(--quote-border); }
+.nav-chapters { position:fixed; top:50px; bottom:0; width:90px; display:flex; align-items:center; justify-content:center;
+  font-size:2.5em; color:var(--icons); text-decoration:none; }
+.nav-prev { left:var(--sidebar-width); } .nav-next { right:0; }
+.banner { background:#fff8d6; color:#5b4a00; font-size:1.3rem; padding:6px 12px; text-align:center; }
+body.navy .banner { background:#3a3520; color:#f0e3a0; }
+</style>
+<script>if(localStorage.getItem('rray-theme')==='navy')document.documentElement.classList.add('pre-navy');</script>
+</head>
+<body>
+<nav class="sidebar"><ol><li class="chapter-item"><a href="index.html">Introduction</a></li>
+<li class="part-title">User guide</li>
+<li class="chapter-item"><a href="getting-started.html"><strong>1.</strong> Getting started</a></li>
+<li class="chapter-item"><a href="cli.html"><strong>2.</strong> The <code>rray</code> command line</a></li>
+<li class="chapter-item"><a href="gui.html"><strong>3.</strong> The GUI</a></li>
+<li class="chapter-item"><a class="active" href="usd.html"><strong>4.</strong> USD support</a></li>
+<li class="chapter-item"><a href="materials.html"><strong>5.</strong> Materials (OpenPBR)</a></li>
+<li class="chapter-item" style="padding-left:2.4rem"><a href="textures.html"><strong>5.1.</strong> Textures and shader networks</a></li>
+<li class="chapter-item"><a href="lights.html"><strong>6.</strong> Lights</a></li>
+<li class="chapter-item"><a href="rendering.html"><strong>7.</strong> Rendering and output</a></li>
+<li class="part-title">Developer guide</li>
+<li class="chapter-item"><a href="architecture.html"><strong>8.</strong> Architecture</a></li>
+<li class="chapter-item"><a href="adding-a-shader-node.html"><strong>9.</strong> Adding a shader node</a></li>
+<li class="chapter-item"><a href="limitations.html"><strong>10.</strong> Known limitations and roadmap</a></li></ol></nav>
+<div class="page">
+  <div class="menu-bar">
+    <div><button class="icon" title="Theme" onclick="toggleTheme()">&#9728;</button></div>
+    <div class="menu-title">rray</div>
+    <div></div>
+  </div>
+  <div class="banner">Static preview of the rray guide. The real site (with search) is built from <code>docs/</code> with <code>mdbook build docs</code>.</div>
+  <a class="nav-chapters nav-prev" href="gui.html" title="Previous chapter">&#10094;</a><a class="nav-chapters nav-next" href="materials.html" title="Next chapter">&#10095;</a>
+  <main>
+<h1 id="usd-support"><a class="header" href="#usd-support">USD support</a></h1>
+<p>rray reads USD through the pure-Rust <a href="https://crates.io/crates/openusd"><code>openusd</code></a> crate, which
+resolves composition: sublayers, references, payloads, variants, inherits and specializes. The
+<code>rray-usd</code> crate then walks the composed stage and translates it into renderer data. This page
+lists what is translated.</p>
+<h2 id="stage"><a class="header" href="#stage">Stage</a></h2>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.usda</code>, <code>.usdc</code>, <code>.usdz</code></td>
+<td>✅</td>
+</tr>
+<tr>
+<td><code>upAxis = "Z"</code></td>
+<td>✅ The stage is rotated into the renderer's Y-up space.</td>
+</tr>
+<tr>
+<td><code>metersPerUnit</code></td>
+<td>Read and shown; scenes aren't rescaled.</td>
+</tr>
+<tr>
+<td>Time samples</td>
+<td>✅ Evaluated at the requested frame (<code>-frame</code>, <strong>Reload at frame</strong>).</td>
+</tr>
+<tr>
+<td><code>active = false</code>, <code>visibility = invisible</code>, <code>purpose = guide / proxy</code></td>
+<td>✅ Skipped (shown dimmed in the GUI hierarchy).</td>
+</tr>
+<tr>
+<td>Composition errors</td>
+<td>Reported as import notes.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="transforms"><a class="header" href="#transforms">Transforms</a></h2>
+<p>The full <code>xformOpOrder</code> is supported: <code>translate</code>, <code>scale</code>, every <code>rotateX/Y/Z</code> and <code>rotateXYZ</code>
+ordering, <code>orient</code> (quaternion), <code>transform</code> (matrix), <code>!invert!</code> ops and <code>!resetXformStack!</code>.</p>
+<p>Non-instanced geometry keeps its authored local-space points and is placed by its world
+transform, like an instance. Nothing is baked into world space.</p>
+<h2 id="geometry"><a class="header" href="#geometry">Geometry</a></h2>
+<table>
+<thead>
+<tr>
+<th>Prim</th>
+<th>Support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Mesh</strong></td>
+<td>✅ N-gons (fan-triangulated), <code>holeIndices</code>, <code>orientation = leftHanded</code>, normals of any interpolation (vertex, faceVarying, uniform, constant, indexed), UVs from <code>primvars:st</code> (or <code>st0</code>, <code>UVMap</code>, <code>uv</code>, <code>map1</code>). Vertices are shared unless their attributes differ.</td>
+</tr>
+<tr>
+<td><strong>Subdivision</strong> (<code>subdivisionScheme</code> catmullClark / loop)</td>
+<td>✅ Catmull-Clark refinement with limit-surface projection, <code>interpolateBoundary</code>, creases and corners. See <a href="#subdivision-surfaces">Subdivision surfaces</a>.</td>
+</tr>
+<tr>
+<td><strong>GeomSubset</strong> (<code>familyName</code> materialBind)</td>
+<td>✅ Per-face material assignments.</td>
+</tr>
+<tr>
+<td><strong>Sphere</strong></td>
+<td>✅ Analytic (exact ellipsoids under non-uniform scale).</td>
+</tr>
+<tr>
+<td><strong>Cube, Cylinder, Cone, Capsule, Plane</strong></td>
+<td>✅ Tessellated.</td>
+</tr>
+<tr>
+<td><strong>Points</strong></td>
+<td>✅ One sphere per point, radius = width / 2.</td>
+</tr>
+<tr>
+<td><strong>BasisCurves</strong></td>
+<td>✅ See <a href="#curves">Curves</a>.</td>
+</tr>
+<tr>
+<td>NurbsCurves, HermiteCurves, NurbsPatch, TetMesh, Volume</td>
+<td>❌ Skipped (listed in import notes).</td>
+</tr>
+<tr>
+<td>UsdSkel</td>
+<td>❌ Skinned meshes render in their authored pose (one import note).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="subdivision-surfaces"><a class="header" href="#subdivision-surfaces">Subdivision surfaces</a></h3>
+<p>Meshes with <code>subdivisionScheme = "catmullClark"</code> (the USD default) are refined with uniform
+Catmull-Clark subdivision, and the final vertices are projected onto the limit surface, so level
+2 already gives the smooth shape. <code>loop</code> is refined with Catmull-Clark too. <code>bilinear</code> and <code>none</code>
+render as authored.</p>
+<table>
+<thead>
+<tr>
+<th>Attribute</th>
+<th>Support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>interpolateBoundary</code></td>
+<td>✅ <code>edgeAndCorner</code> (default), <code>edgeOnly</code>. <code>none</code> is treated as <code>edgeOnly</code>.</td>
+</tr>
+<tr>
+<td><code>creaseIndices</code>, <code>creaseLengths</code>, <code>creaseSharpnesses</code></td>
+<td>✅ Semi-sharp creases: sharpness ≥ 1 is sharp and drops by 1 per level, fractions blend. Per-crease and per-edge sharpness both work.</td>
+</tr>
+<tr>
+<td><code>cornerIndices</code>, <code>cornerSharpnesses</code></td>
+<td>✅</td>
+</tr>
+<tr>
+<td><code>faceVaryingLinearInterpolation</code></td>
+<td>UVs are always refined linearly.</td>
+</tr>
+<tr>
+<td>Normals</td>
+<td>Computed from the refined surface. Authored normals are ignored, as USD specifies.</td>
+</tr>
+</tbody>
+</table>
+<p>The level is set with <strong>USD: subdivision level</strong> in the GUI or <code>-subd-level</code> on the command line
+(default 2; each level multiplies the face count by about 4; 0 renders the control cage).</p>
+<h3 id="curves"><a class="header" href="#curves">Curves</a></h3>
+<p><code>BasisCurves</code> render as native curve primitives (no tessellation into triangles), which keeps fur
+and hair memory-efficient.</p>
+<table>
+<thead>
+<tr>
+<th>Attribute</th>
+<th>Support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>type</code> linear / cubic</td>
+<td>✅</td>
+</tr>
+<tr>
+<td><code>basis</code> bezier, bspline, catmullRom</td>
+<td>✅ Converted exactly to Bézier segments.</td>
+</tr>
+<tr>
+<td><code>wrap</code> nonperiodic, periodic, pinned</td>
+<td>✅ Pinned curves get USD's phantom endpoints.</td>
+</tr>
+<tr>
+<td><code>widths</code></td>
+<td>✅ constant, uniform, vertex, varying. Missing widths default to 0.01.</td>
+</tr>
+<tr>
+<td><code>normals</code></td>
+<td>✅ When authored, curves render as <strong>oriented ribbons</strong> (e.g. grass blades). Otherwise they are <strong>ray-facing ribbons</strong> shaded with a rounded normal, reading as round fibres.</td>
+</tr>
+</tbody>
+</table>
+<p>Curves are currently shaded with OpenPBR. A dedicated hair BSDF (MaterialX <code>chiang_hair_bsdf</code>)
+is on the <a href="limitations.html">roadmap</a>.</p>
+<h2 id="instancing"><a class="header" href="#instancing">Instancing</a></h2>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Native instancing (<code>instanceable = true</code>)</td>
+<td>✅ Each prototype is stored once; instances reference it. Instance proxies appear in the hierarchy.</td>
+</tr>
+<tr>
+<td><strong>PointInstancer</strong></td>
+<td>✅ <code>protoIndices</code>, <code>positions</code>, <code>orientations</code>, <code>scales</code>. <code>invisibleIds</code> is ignored.</td>
+</tr>
+<tr>
+<td>Nested instancing</td>
+<td>✅ Flattened into a single level of instances with composed transforms.</td>
+</tr>
+<tr>
+<td>Per-instance material inheritance</td>
+<td>✅ Instances of one prototype can inherit different material bindings.</td>
+</tr>
+</tbody>
+</table>
+<p>The render scene is two-level: one BVH per prototype, plus a top-level BVH of instances (see
+<a href="architecture.html#the-render-scene">Architecture</a>). Very large environments stay cheap: a park
+with 2.9 million instances and 56 billion effective triangles stores 60 million.</p>
+<h2 id="materials"><a class="header" href="#materials">Materials</a></h2>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>material:binding</code>, <code>material:binding:full</code>, <code>material:binding:preview</code></td>
+<td>✅ Inherited down the hierarchy.</td>
+</tr>
+<tr>
+<td>Collection-based bindings</td>
+<td>❌</td>
+</tr>
+<tr>
+<td><code>primvars:displayColor</code></td>
+<td>✅ Used when nothing is bound.</td>
+</tr>
+<tr>
+<td>MaterialX <strong>OpenPBR Surface</strong> (<code>ND_open_pbr_surface_surfaceshader</code>)</td>
+<td>✅ All parameters map 1:1.</td>
+</tr>
+<tr>
+<td>MaterialX / Autodesk <strong>Standard Surface</strong></td>
+<td>✅ Converted to OpenPBR.</td>
+</tr>
+<tr>
+<td><strong>UsdPreviewSurface</strong></td>
+<td>✅ Converted (diffuse, metallic, roughness, IOR, clearcoat, opacity, emission).</td>
+</tr>
+<tr>
+<td><strong>OmniPBR</strong></td>
+<td>✅ Basic parameters.</td>
+</tr>
+<tr>
+<td>Shader graphs (textures, math nodes)</td>
+<td>✅ See <a href="textures.html">Textures and shader networks</a>.</td>
+</tr>
+<tr>
+<td>Materials referenced from <code>.mtlx</code> files</td>
+<td>❌ Needs USD's MaterialX file-format plugin, which <code>openusd</code> doesn't have. Such materials fall back to the default.</td>
+</tr>
+<tr>
+<td>Other shader ids (e.g. renderer-specific)</td>
+<td>Fall back to UsdPreviewSurface-style inputs, or the default material.</td>
+</tr>
+</tbody>
+</table>
+<p>See <a href="materials.html">Materials</a> for how each is mapped.</p>
+<h2 id="lights"><a class="header" href="#lights">Lights</a></h2>
+<p>All UsdLux light types except mesh and portal lights. See <a href="lights.html">Lights</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Light</th>
+<th>Support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DistantLight, SphereLight, RectLight, DiskLight, CylinderLight</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>DomeLight, DomeLight_1</td>
+<td>✅ As the environment map.</td>
+</tr>
+<tr>
+<td><code>treatAsPoint</code> spheres</td>
+<td>✅ Point lights.</td>
+</tr>
+<tr>
+<td>ShapingAPI (cone, softness, focus)</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>GeometryLight / MeshLight, PortalLight</td>
+<td>❌</td>
+</tr>
+<tr>
+<td>RectLight textures</td>
+<td>❌ Constant color (listed in import notes).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="cameras"><a class="header" href="#cameras">Cameras</a></h2>
+<table>
+<thead>
+<tr>
+<th>Attribute</th>
+<th>Support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Transform</td>
+<td>✅ Full basis, roll included.</td>
+</tr>
+<tr>
+<td><code>focalLength</code>, <code>horizontalAperture</code>, <code>verticalAperture</code></td>
+<td>✅</td>
+</tr>
+<tr>
+<td><code>horizontalApertureOffset</code>, <code>verticalApertureOffset</code></td>
+<td>✅</td>
+</tr>
+<tr>
+<td>Aspect conform</td>
+<td>USD's default <strong>expandAperture</strong>: when the image aspect differs from the film back, the aperture grows to fit.</td>
+</tr>
+<tr>
+<td><code>clippingRange</code></td>
+<td>Read, not applied.</td>
+</tr>
+<tr>
+<td><code>focusDistance</code>, <code>fStop</code> (depth of field)</td>
+<td>❌</td>
+</tr>
+<tr>
+<td>Motion blur</td>
+<td>❌</td>
+</tr>
+</tbody>
+</table>
+<p><code>rray</code> renders through the camera named by <code>-camera</code>, else the RenderSettings camera, else the
+first camera on the stage.</p>
+<h2 id="rendersettings"><a class="header" href="#rendersettings">RenderSettings</a></h2>
+<table>
+<thead>
+<tr>
+<th>Attribute</th>
+<th>Support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>resolution</code></td>
+<td>✅ Default image size for <code>rray</code>.</td>
+</tr>
+<tr>
+<td><code>camera</code> relationship</td>
+<td>✅ Default camera for <code>rray</code>.</td>
+</tr>
+<tr>
+<td>Stage metadata <code>renderSettingsPrimPath</code></td>
+<td>✅ Picks which RenderSettings prim to use.</td>
+</tr>
+<tr>
+<td>RenderProduct / RenderVar (AOVs)</td>
+<td>❌ Planned with AOV output.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="memory-guard"><a class="header" href="#memory-guard">Memory guard</a></h2>
+<p><strong>USD: max triangles</strong> / <code>-max-triangles</code> stops importing geometry once the number of <em>stored</em>
+triangles exceeds the limit (instanced geometry counts once per prototype). It prevents a huge
+stage from exhausting RAM; the import notes say when it triggered.</p>
+  </main>
+</div>
+<script>
+function toggleTheme(){document.body.classList.toggle('navy');localStorage.setItem('rray-theme',document.body.classList.contains('navy')?'navy':'light');}
+if(localStorage.getItem('rray-theme')==='navy')document.body.classList.add('navy');
+</script>
+</body></html>

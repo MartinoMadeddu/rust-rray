@@ -1,0 +1,106 @@
+# Lights
+
+rray implements the UsdLux light types as physically based emitters. Lights are importance
+sampled, intersectable (so they appear in reflections), and combined with BSDF sampling by
+multiple importance sampling.
+
+## Units
+
+Following UsdLux:
+
+- **Radiance** = `intensity` × 2^`exposure` × `color`.
+- `enableColorTemperature` / `colorTemperature` multiply the colour by a blackbody colour
+  relative to D65, so 6500 K is white, lower is warmer and higher is cooler.
+- `normalize` divides by the light's world-space surface area, so resizing the light doesn't
+  change its power.
+- **ShapingAPI**: `shaping:cone:angle`, `shaping:cone:softness` and `shaping:focus` shape the
+  emission around the light's −Z axis (spotlights).
+
+**DistantLight** intensity is treated as irradiance. **USD light scale** in the GUI scales all
+stage lights, useful when a DCC's units differ.
+
+## Light types
+
+| Type | Shape | Sampling |
+|---|---|---|
+| **RectLight** | `width` × `height`, one-sided along −Z | Spherical rectangle sampling (Ureña et al. 2013), uniform in solid angle; area sampling when tiny or skewed. |
+| **DiskLight** | `radius`, one-sided along −Z | Area sampling converted to solid angle. |
+| **SphereLight** | `radius` | Spherical-cap (cone) sampling from outside; area sampling from inside. |
+| Point (`treatAsPoint`, or radius 0) | — | Delta light. |
+| **CylinderLight** | `length` along X, `radius` | Area sampling on the side (no caps). |
+| **DistantLight** | `angle` | Cone sampling within the angle; sampled at every hit. |
+| **DomeLight** / **DomeLight_1** | — | The environment map; see below. |
+
+Rect and disk lights take their emission direction from their edges, so mirrored transforms
+stay consistent.
+
+## Choosing a light: the light BVH
+
+Scenes can have many lights, and testing every light at every hit would make cost grow linearly
+with their number. Instead, local lights are organised in a **light BVH** (after PBRT-v4's
+`BVHLightSampler`, based on Estevez & Kulla 2018):
+
+- Each light gets **bounds**: a box, its power, a cone bounding its emission normals, and an
+  emission falloff angle (90° for an area light, narrower with a ShapingAPI cone).
+- Nodes hold the union of their children's bounds. The tree is built to minimise PBRT's cost
+  (power × emission solid angle × box area).
+- At a shading point the tree is walked from the root. At each node a child is chosen in
+  proportion to its **importance**: power over squared distance, reduced by how far its emission
+  cone faces away and how far the surface faces away. Nearby, facing, bright lights get the
+  samples.
+- Each light's path through the tree is stored, so the probability of choosing a given light at
+  a given point can be recomputed exactly for MIS.
+
+**Light samples / hit** (GUI) sets how many lights are chosen per shading point.
+
+Distant lights and the built-in sun are few and at infinity, so they're sampled directly at every
+hit.
+
+## MIS and visibility
+
+Area lights are intersectable. When a BSDF-sampled ray hits a light, its emission is added with
+a power-heuristic weight against light sampling, and vice versa. This keeps both glossy
+reflections of lights and soft lighting from large lights clean.
+
+- Lights are **always visible in reflections**.
+- Lights are **hidden from camera rays** by default. Enable **Area lights visible to camera**
+  in the GUI, or set `karma:light:renderlightgeo` on a light.
+- Lights don't cast shadows onto each other or block rays.
+
+## DomeLight and environment maps
+
+A DomeLight becomes the environment light. Its texture (or constant colour) is importance
+sampled in proportion to luminance, and combined with BSDF sampling by MIS.
+
+| Aspect | Behaviour |
+|---|---|
+| Texture | Equirectangular (latlong) EXR/HDR, **always linear**. `inputs:color` tints it. |
+| Intensity | `intensity` × 2^`exposure`, no normalisation (as MoonRay's EnvLight). |
+| Orientation | The UsdLux / OpenEXR latlong convention, identical to MoonRay's EnvLight: +Y at the top row, the image centre facing +Z, a quarter from the left facing +X. The dome's full transform rotation is applied. |
+| Pole axis | See below. |
+| No texture | The dome's constant colour. |
+| No DomeLight | A procedural sky (**Sky intensity** in the GUI). |
+
+### Dome pole
+
+USD's `DomeLight_1` has a `poleAxis` attribute: with `"scene"` (the default) on a Z-up stage,
+the map's pole should point along +Z. Not every pipeline applies that correction. The pole
+option chooses the behaviour:
+
+| Setting | Behaviour |
+|---|---|
+| **Y** (default) | The pole stays on the dome's +Y axis, whatever the stage's up axis. This matches the MoonRay reference renders this project is validated against. |
+| **Auto** | The USD spec: `DomeLight_1` with `poleAxis` "Z", or "scene" on a Z-up stage, is rotated so its pole is +Z (USD's `OrientToStageUpAxis` correction). |
+| **Z** | Always rotate the pole to +Z. |
+
+Set it with **USD: dome pole** in the GUI (applies on load / reload) or `-dome-pole` on the
+command line. **Rotation°** / `-dome-rotate` add an extra spin around the up axis.
+
+### Manually loaded HDRIs
+
+**Load HDRI…** in the GUI uses the same latlong convention with no dome transform; **Rotation°**
+turns it.
+
+## Not yet supported
+
+Mesh / geometry lights, portal lights, RectLight textures, IES profiles and light linking.
