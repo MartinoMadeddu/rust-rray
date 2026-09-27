@@ -1,7 +1,8 @@
-# bvh-raytracer
+# Rray Render
 
-A small interactive raytracer built on the [`bvh`](https://crates.io/crates/bvh) crate (0.12),
+A small interactive raytracer built improving on the [`bvh`](https://crates.io/crates/bvh) crate (0.12),
 parallelized with rayon, with an egui window for loading and viewing geometry.
+Includes a rray command line tool for rendering.
 
 ## Build and run
 
@@ -45,25 +46,11 @@ Options use MoonRay's single-dash style (`--long` also works; `_` and `-` are in
   expanded to fit, which is USD's default conform policy.
 - **Linear output:** renders are linear and scene-referred, and alpha is camera-ray coverage.
   Nothing display-related is part of a render. The GUI's **Viewer** section (sRGB curve,
-  exposure, optional ACES look) is a display transform applied to the linear image. Changing it
-  never re-renders, and with the sRGB curve off you see the raw linear values. EXRs are always
+  exposure, optional ACES look) is a display transform applied to the linear image. EXRs are always
   written linear. 8-bit files get the viewer transform: plain sRGB from `rray`, and whatever the
   viewer shows from the GUI.
 
-## Use
-
-Click **Open mesh…** or drag `.obj` / `.stl` files onto the window. Each file becomes an
-object with its own color, reflectivity, and roughness, which you can change without
-rebuilding the BVH. Many STL files are Z-up; tick "Import as Z-up" before loading them.
-
-Camera controls: left-drag orbits, right- or middle-drag pans, the wheel zooms, and a
-double-click frames the whole scene.
-
-Render modes:
-
-- **Shaded**: diffuse and Blinn lighting, hard shadows, and glossy reflections.
-- **Normals**: surface normals as colors.
-- **BVH heatmap**: how many primitives the BVH handed back for testing on each pixel.
+## Rray-gui usage
 
 ## OpenUSD
 
@@ -146,7 +133,7 @@ Supported:
   **Reload at frame**.
 
 Not yet supported (listed under *Import notes* when encountered): texture sampling (texture
-fallbacks are used instead), UsdSkel skinning, curves, volumes, `invisibleIds`, collection-based
+fallbacks are used instead), UsdSkel skinning, volumes, `invisibleIds`, collection-based
 material bindings, and textures packed inside `.usdz` archives.
 
 ## HDRI / image-based lighting
