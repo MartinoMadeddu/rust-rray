@@ -58,15 +58,21 @@ The level is set with **USD: subdivision level** in the GUI or `-subd-level` on 
 
 ### Curves
 
-`BasisCurves` render as native curve primitives (no tessellation into triangles), which keeps fur
-and hair memory-efficient.
+`BasisCurves` render as native curve primitives: no tessellation into triangles, and no conversion
+at import. As in MoonRay and Embree, control vertices are stored once in their **native basis** as
+`[x, y, z, radius]` (16 bytes each). Each segment is a 16-byte record pointing at its window of
+vertices, converted to Bézier only while a ray tests it. Long, thin segments get up to 3 BVH pieces
+for tighter bounds, all referencing the same vertices.
+
+Memory is roughly **16 bytes per control vertex + 30–100 bytes per segment** (record plus BVH),
+so a production groom costs a few GB rather than tens.
 
 | Attribute | Support |
 |---|---|
 | `type` linear / cubic | ✅ |
 | `basis` bezier, bspline, catmullRom | ✅ Converted exactly to Bézier segments. |
 | `wrap` nonperiodic, periodic, pinned | ✅ Pinned curves get USD's phantom endpoints. |
-| `widths` | ✅ constant, uniform, vertex, varying. Missing widths default to 0.01. |
+| `widths` | ✅ constant, uniform, vertex (interpolated with the curve basis, as USD specifies), varying. Missing widths default to 0.01. |
 | `normals` | ✅ When authored, curves render as **oriented ribbons** (e.g. grass blades). Otherwise they are **ray-facing ribbons** shaded with a rounded normal, reading as round fibres. |
 
 Curves are currently shaded with OpenPBR. A dedicated hair BSDF (MaterialX `chiang_hair_bsdf`)

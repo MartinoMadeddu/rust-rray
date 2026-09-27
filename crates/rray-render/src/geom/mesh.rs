@@ -1,7 +1,7 @@
 //! Authoring-side geometry: expanded primitives (`Geom`) and indexed parts.
 
 use bvh::aabb::Aabb;
-use super::curves::CurveSeg;
+use super::curves::Basis;
 use super::{P3, V3};
 
 // ---------------------------------------------------------------------------
@@ -81,13 +81,24 @@ pub struct Part {
     pub tris: Vec<[u32; 3]>,
     /// Analytic spheres: center xyz, radius
     pub spheres: Vec<[f32; 4]>,
-    /// Cubic Bézier curve segments (hair, fur, grass)
-    pub curves: Vec<CurveSeg>,
+    /// Curves: `[x, y, z, radius]` control vertices in `curve_basis` (phantom and
+    /// periodic vertices already written out, so each segment is a vertex window)
+    pub curve_verts: Vec<[f32; 4]>,
+    /// Optional per-vertex ribbon normals (empty = ray-facing curves)
+    pub curve_normals: Vec<[f32; 3]>,
+    /// Per curve: (first vertex, segment count)
+    pub curves: Vec<[u32; 2]>,
+    pub curve_basis: Basis,
 }
 
 impl Part {
     pub fn primitive_count(&self) -> usize {
-        self.tris.len() + self.spheres.len() + self.curves.len()
+        self.tris.len() + self.spheres.len() + self.curve_segments()
+    }
+
+    /// Number of curve segments.
+    pub fn curve_segments(&self) -> usize {
+        self.curves.iter().map(|c| c[1] as usize).sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -116,7 +127,21 @@ impl Part {
         self.uvs.extend(o.uvs);
         self.tris.extend(o.tris.into_iter().map(|t| t.map(|i| i + base)));
         self.spheres.extend(o.spheres);
-        self.curves.extend(o.curves);
+        // Curves: re-base vertex indices (one basis per part; parts come from one prim)
+        let cbase = self.curve_verts.len() as u32;
+        if !o.curve_normals.is_empty() && self.curve_normals.is_empty() {
+            self.curve_normals.resize(self.curve_verts.len(), [0.0; 3]);
+        }
+        if !self.curve_normals.is_empty() && o.curve_normals.is_empty() {
+            self.curve_normals.resize(self.curve_verts.len() + o.curve_verts.len(), [0.0; 3]);
+        } else {
+            self.curve_normals.extend(o.curve_normals);
+        }
+        self.curve_verts.extend(o.curve_verts);
+        self.curves.extend(o.curves.into_iter().map(|c| [c[0] + cbase, c[1]]));
+        if !self.curves.is_empty() {
+            self.curve_basis = o.curve_basis;
+        }
     }
 
     /// Convert expanded per-triangle geometry (tessellated gprims, OBJ/STL, demo)

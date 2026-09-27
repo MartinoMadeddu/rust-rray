@@ -1,13 +1,17 @@
 //! Bottom-level acceleration structures: indexed geometry stored once in local space plus its BVH.
 
-use bvh::aabb::{Aabb, Bounded};
-use bvh::bounding_hierarchy::BHShape;
-use crate::accel::FlatBvh;
-use super::curves::CurveSeg;
-use super::{bounds_of, Part, P3, V3};
+use crate::accel::{Aabb3, FlatBvh};
+use super::curves::{pieces, window_to_bezier, Basis, BezierSeg};
+use super::{Part, P3, V3};
 
-/// 16-byte primitive record. Triangle: three vertex indices. Sphere: `v[0] == SPHERE`,
-/// `v[1]` = sphere index. `part` = prototype-local part (→ material via the instance map).
+/// 16-byte primitive record.
+///
+/// * triangle: three vertex indices
+/// * sphere: `v[0] == SPHERE`, `v[1]` = sphere index
+/// * curve piece: `v[0] = CURVE_BASE | piece << 4 | pieces`, `v[1]` = first vertex of the
+///   segment's window in `curve_verts`, `v[2]` = curve index (for the curve parameter)
+///
+/// `part` = BLAS-local part (→ material via the instance map).
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
 pub struct Prim {
@@ -16,38 +20,17 @@ pub struct Prim {
 }
 
 const SPHERE: u32 = u32::MAX;
+/// `v[0]` values in `[CURVE_BASE, SPHERE)` mark curve pieces (triangle meshes must
+/// stay below ~4.29 billion vertices per BLAS)
+const CURVE_BASE: u32 = 0xFFF0_0000;
 
-/// Curve primitive: `v[1]` = curve segment index
-const CURVE: u32 = u32::MAX - 1;
-
-/// Temporary BVH build record.
-struct BuildRef {
-    prim: Prim,
-    aabb: Aabb<f32, 3>,
-    node_index: usize,
-}
-
-impl Bounded<f32, 3> for BuildRef {
-    fn aabb(&self) -> Aabb<f32, 3> {
-        self.aabb
-    }
-}
-
-impl BHShape<f32, 3> for BuildRef {
-    fn set_bh_node_index(&mut self, index: usize) {
-        self.node_index = index;
-    }
-
-    fn bh_node_index(&self) -> usize {
-        self.node_index
-    }
-}
-
-fn padded(min: P3, max: P3) -> Aabb<f32, 3> {
-    // Pad slightly so axis-aligned (flat) triangles don't get zero-thickness boxes
+#[inline]
+fn pad3(min: P3, max: P3) -> Aabb3 {
+    // Pad slightly so axis-aligned (flat) primitives don't get zero-thickness boxes
     let pad = (max - min).max() * 1e-4 + 1e-6;
-    Aabb::with_bounds(min - V3::repeat(pad), max + V3::repeat(pad))
+    Aabb3 { min: [min.x - pad, min.y - pad, min.z - pad], max: [max.x + pad, max.y + pad, max.z + pad] }
 }
+
 
 /// Shading data at a hit, in the BLAS's local space.
 pub struct Surface {
@@ -68,7 +51,15 @@ pub struct Blas {
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub sphere_data: Vec<[f32; 4]>,
-    pub curve_data: Vec<CurveSeg>,
+    /// Curve control vertices `[x, y, z, radius]` in each part's native basis
+    pub curve_verts: Vec<[f32; 4]>,
+    /// Per curve vertex ribbon normals (only if some part has them)
+    pub curve_normals: Vec<[f32; 3]>,
+    /// Per curve: (first vertex, segment count)
+    pub curve_table: Vec<[u32; 2]>,
+    /// Per part: curve basis, and whether its curves are oriented ribbons
+    pub part_basis: Vec<Basis>,
+    pub part_oriented: Vec<bool>,
     /// Primitives in BVH leaf order
     pub prims: Vec<Prim>,
     pub bvh: Option<FlatBvh>,
@@ -77,6 +68,7 @@ pub struct Blas {
     pub part_counts: Vec<usize>,
     pub triangles: usize,
     pub spheres: usize,
+    /// Curve segments (not counting BVH pieces)
     pub curves: usize,
 }
 
@@ -85,11 +77,16 @@ impl Blas {
     pub fn build(parts: Vec<Part>) -> Blas {
         let with_n = parts.iter().any(|p| !p.normals.is_empty());
         let with_uv = parts.iter().any(|p| !p.uvs.is_empty());
+        let with_cn = parts.iter().any(|p| !p.curve_normals.is_empty());
         let part_counts: Vec<usize> = parts.iter().map(Part::primitive_count).collect();
         let (mut positions, mut normals, mut uvs, mut sphere_data) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut curve_data: Vec<CurveSeg> = Vec::new();
-        let mut refs: Vec<BuildRef> = Vec::with_capacity(part_counts.iter().sum());
+        let (mut curve_verts, mut curve_normals, mut curve_table) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut part_basis, mut part_oriented) = (Vec::with_capacity(parts.len()), Vec::with_capacity(parts.len()));
+        let estimate: usize = part_counts.iter().sum();
+        let mut prims: Vec<Prim> = Vec::with_capacity(estimate);
+        let mut boxes: Vec<Aabb3> = Vec::with_capacity(estimate);
         for (pi, part) in parts.into_iter().enumerate() {
+            let pi32 = pi as u32;
             let base = positions.len() as u32;
             let nv = part.positions.len();
             positions.extend_from_slice(&part.positions);
@@ -111,30 +108,111 @@ impl Blas {
                 let v = t.map(|i| i + base);
                 let p = |i: u32| P3::from(positions[i as usize]);
                 let (a, b, c) = (p(v[0]), p(v[1]), p(v[2]));
-                refs.push(BuildRef { prim: Prim { v, part: pi as u32 }, aabb: padded(a.inf(&b).inf(&c), a.sup(&b).sup(&c)), node_index: 0 });
+                prims.push(Prim { v, part: pi32 });
+                boxes.push(pad3(a.inf(&b).inf(&c), a.sup(&b).sup(&c)));
             }
-            for s in &part.spheres {
+            for sp in &part.spheres {
                 let si = sphere_data.len() as u32;
-                sphere_data.push(*s);
-                let (c, r) = (P3::new(s[0], s[1], s[2]), V3::repeat(s[3]));
-                refs.push(BuildRef { prim: Prim { v: [SPHERE, si, 0], part: pi as u32 }, aabb: padded(c - r, c + r), node_index: 0 });
+                sphere_data.push(*sp);
+                let (c, r) = (P3::new(sp[0], sp[1], sp[2]), V3::repeat(sp[3]));
+                prims.push(Prim { v: [SPHERE, si, 0], part: pi32 });
+                boxes.push(pad3(c - r, c + r));
             }
+            // Curves: vertices are shared; each segment (or BVH piece of one) is a 16-byte record
+            let basis = part.curve_basis;
+            part_basis.push(basis);
+            part_oriented.push(!part.curve_normals.is_empty());
+            let cv_base = curve_verts.len() as u32;
+            let nverts = part.curve_verts.len();
+            curve_verts.extend_from_slice(&part.curve_verts);
+            if with_cn {
+                if part.curve_normals.len() == nverts {
+                    curve_normals.extend_from_slice(&part.curve_normals);
+                } else {
+                    curve_normals.resize(curve_normals.len() + nverts, [0.0; 3]);
+                }
+            }
+            let (step, window) = (basis.step(), basis.window() as usize);
             for c in &part.curves {
-                let ci = curve_data.len() as u32;
-                curve_data.push(*c);
-                let (mn, mx) = c.bounds();
-                refs.push(BuildRef { prim: Prim { v: [CURVE, ci, 0], part: pi as u32 }, aabb: padded(mn, mx), node_index: 0 });
+                let curve_idx = curve_table.len() as u32;
+                let vstart = c[0] + cv_base;
+                curve_table.push([vstart, c[1]]);
+                for s in 0..c[1] {
+                    let win = vstart + s * step;
+                    let w = &curve_verts[win as usize..win as usize + window];
+                    let (cp, r) = window_to_bezier(basis, w);
+                    let seg = BezierSeg { cp, r, n: [V3::z(); 2], oriented: false };
+                    let k = pieces(&cp, seg.max_radius());
+                    for piece in 0..k {
+                        let sub = if k == 1 { seg } else { seg.split(piece as f32 / k as f32, (piece + 1) as f32 / k as f32) };
+                        let (mn, mx) = sub.bounds();
+                        prims.push(Prim { v: [CURVE_BASE | (piece << 4) | k, win, curve_idx], part: pi32 });
+                        boxes.push(pad3(mn, mx));
+                    }
+                }
             }
         }
-        let bounds = bounds_of(refs.iter().map(|r| &r.aabb));
-        let bvh = FlatBvh::build(&mut refs);
-        let prims: Vec<Prim> = refs.into_iter().map(|r| r.prim).collect();
+        let bounds = boxes.iter().fold(None, |acc: Option<(P3, P3)>, b| {
+            let (mn, mx) = (P3::new(b.min[0], b.min[1], b.min[2]), P3::new(b.max[0], b.max[1], b.max[2]));
+            Some(match acc {
+                None => (mn, mx),
+                Some((a, c)) => (a.inf(&mn), c.sup(&mx)),
+            })
+        });
+        let (bvh, prims) = if prims.is_empty() {
+            (None, prims)
+        } else {
+            let (bvh, order) = FlatBvh::build_boxes(&boxes);
+            drop(boxes);
+            let reordered: Vec<Prim> = order.iter().map(|&i| prims[i as usize]).collect();
+            (Some(bvh), reordered)
+        };
         let spheres = sphere_data.len();
-        let curves = curve_data.len();
-        let triangles = prims.len() - spheres - curves;
+        let curves = curve_table.iter().map(|c: &[u32; 2]| c[1] as usize).sum();
+        let triangles = prims.iter().filter(|p| p.v[0] < CURVE_BASE).count();
         positions.shrink_to_fit();
-        curve_data.shrink_to_fit();
-        Blas { positions, normals, uvs, sphere_data, curve_data, prims, bvh, bounds, part_counts, triangles, spheres, curves }
+        curve_verts.shrink_to_fit();
+        Blas {
+            positions,
+            normals,
+            uvs,
+            sphere_data,
+            curve_verts,
+            curve_normals,
+            curve_table,
+            part_basis,
+            part_oriented,
+            prims,
+            bvh,
+            bounds,
+            part_counts,
+            triangles,
+            spheres,
+            curves,
+        }
+    }
+
+    /// Rebuild a curve segment from its vertex window; returns (segment, piece, pieces).
+    #[inline]
+    fn curve_segment(&self, pr: &Prim) -> (BezierSeg, u32, u32) {
+        let code = pr.v[0] - CURVE_BASE;
+        let (piece, count) = ((code >> 4) & 0xFFF, (code & 0xF).max(1));
+        let part = pr.part as usize;
+        let basis = self.part_basis[part];
+        let win = pr.v[1] as usize;
+        let (cp, r) = window_to_bezier(basis, &self.curve_verts[win..win + basis.window() as usize]);
+        let oriented = self.part_oriented[part];
+        let n = if oriented {
+            let (a, b) = basis.end_vertices();
+            let nv = |i: usize| {
+                let x = self.curve_normals[win + i];
+                V3::new(x[0], x[1], x[2])
+            };
+            [nv(a), nv(b)]
+        } else {
+            [V3::z(); 2]
+        };
+        (BezierSeg { cp, r, n, oriented }, piece, count)
     }
 
     #[inline(always)]
@@ -147,8 +225,14 @@ impl Blas {
     #[inline]
     pub fn intersect(&self, i: u32, o: &P3, d: &V3, t_max: f32) -> Option<(f32, f32, f32)> {
         let pr = &self.prims[i as usize];
-        if pr.v[0] == CURVE {
-            return self.curve_data[pr.v[1] as usize].intersect(o, d, t_max);
+        if pr.v[0] >= CURVE_BASE && pr.v[0] != SPHERE {
+            let (seg, piece, k) = self.curve_segment(pr);
+            if k == 1 {
+                return seg.intersect(o, d, t_max);
+            }
+            let (a, b) = (piece as f32 / k as f32, (piece + 1) as f32 / k as f32);
+            // u is reported for the whole segment so shading doesn't depend on the split
+            return seg.split(a, b).intersect(o, d, t_max).map(|(t, u, v)| (t, a + (b - a) * u, v));
         }
         if pr.v[0] == SPHERE {
             let s = self.sphere_data[pr.v[1] as usize];
@@ -200,11 +284,14 @@ impl Blas {
     /// `d` is the ray direction in this BLAS's space (curves face the ray).
     pub fn surface(&self, i: u32, p: &P3, u: f32, v: f32, d: &V3) -> Surface {
         let pr = &self.prims[i as usize];
-        if pr.v[0] == CURVE {
-            let c = &self.curve_data[pr.v[1] as usize];
-            let (n, ng, tangent) = c.surface(u, v, d);
-            // uv: along the curve (root → tip), across the fibre
-            return Surface { n, ng, tangent, uv: [c.curve_u(u), v], uv_density: 0.0 };
+        if pr.v[0] >= CURVE_BASE && pr.v[0] != SPHERE {
+            let (seg, _, _) = self.curve_segment(pr);
+            let (n, ng, tangent) = seg.surface(u, v, d);
+            // uv: along the whole curve (root → tip), across the fibre
+            let [vstart, nseg] = self.curve_table[pr.v[2] as usize];
+            let s = (pr.v[1] - vstart) / self.part_basis[pr.part as usize].step();
+            let curve_u = (s as f32 + u) / nseg.max(1) as f32;
+            return Surface { n, ng, tangent, uv: [curve_u, v], uv_density: 0.0 };
         }
         if pr.v[0] == SPHERE {
             let s = self.sphere_data[pr.v[1] as usize];
@@ -247,7 +334,9 @@ impl Blas {
             + self.normals.capacity() * 12
             + self.uvs.capacity() * 8
             + self.sphere_data.capacity() * 16
-            + self.curve_data.capacity() * std::mem::size_of::<CurveSeg>()
+            + self.curve_verts.capacity() * 16
+            + self.curve_normals.capacity() * 12
+            + self.curve_table.capacity() * 8
             + self.prims.capacity() * std::mem::size_of::<Prim>();
         (geo, self.bvh.as_ref().map_or(0, FlatBvh::memory))
     }

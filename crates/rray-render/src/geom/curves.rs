@@ -1,10 +1,15 @@
 //! Curve primitives (UsdGeomBasisCurves): hair, fur, grass.
 //!
-//! Every USD curve is converted to cubic Bézier segments ([`CurveSeg`]), which
-//! live in a BLAS next to triangles and spheres. Intersection follows PBRT-v4's
-//! `Curve`: project the segment into a ray-aligned frame, recursively subdivide
-//! to a depth derived from its curvature and width, and test the resulting
-//! near-linear piece against the (interpolated) width.
+//! Storage follows MoonRay / Embree: control vertices stay in their **native
+//! basis** (linear, Bézier, B-spline, Catmull-Rom) in one shared buffer of
+//! `[x, y, z, radius]` (16 bytes each). Phantom (pinned) and periodic vertices
+//! are written into the buffer once, so every segment is simply a window of
+//! consecutive vertices; a segment costs one 16-byte primitive record. Radius
+//! is interpolated with the curve basis, as USD specifies for vertex widths.
+//!
+//! At intersection time the window is converted to a cubic Bézier ([`BezierSeg`])
+//! and intersected PBRT-v4 style: project into a ray-aligned frame and
+//! recursively subdivide to a depth derived from curvature vs width.
 //!
 //! * ray-facing ribbons (no normals authored): shaded with a rounded normal, so
 //!   they read as round fibres; the default for hair and fur
@@ -12,22 +17,15 @@
 
 use crate::geom::{P3, V3};
 
-/// One cubic Bézier curve segment in its BLAS's local space.
+/// A cubic Bézier curve segment built on the fly from a vertex window.
 #[derive(Clone, Copy, Debug)]
-pub struct CurveSeg {
-    pub cp: [[f32; 3]; 4],
-    /// Width at the segment start / end
-    pub width: [f32; 2],
-    /// Ribbon normals at start / end (used when `oriented`)
-    pub normal: [[f32; 3]; 2],
+pub struct BezierSeg {
+    pub cp: [V3; 4],
+    /// Radius control values (Bézier in the same parameter)
+    pub r: [f32; 4],
+    /// Ribbon normals at start / end (when `oriented`)
+    pub n: [V3; 2],
     pub oriented: bool,
-    /// Parametric range of this segment along the whole curve (0 = root, 1 = tip)
-    pub u: [f32; 2],
-}
-
-#[inline]
-fn v3(a: [f32; 3]) -> V3 {
-    V3::new(a[0], a[1], a[2])
 }
 
 #[inline]
@@ -64,53 +62,64 @@ fn blossom(cp: &[V3; 4], u0: f32, u1: f32, u2: f32) -> V3 {
     lerp(u2, b[0], b[1])
 }
 
-impl CurveSeg {
-    fn points(&self) -> [V3; 4] {
-        [v3(self.cp[0]), v3(self.cp[1]), v3(self.cp[2]), v3(self.cp[3])]
+#[inline]
+fn bez1(r: &[f32; 4], u: f32) -> f32 {
+    let t = 1.0 - u;
+    t * t * t * r[0] + 3.0 * t * t * u * r[1] + 3.0 * t * u * u * r[2] + u * u * u * r[3]
+}
+
+fn blossom1(r: &[f32; 4], u0: f32, u1: f32, u2: f32) -> f32 {
+    let l = |t: f32, a: f32, b: f32| a + (b - a) * t;
+    let a = [l(u0, r[0], r[1]), l(u0, r[1], r[2]), l(u0, r[2], r[3])];
+    let b = [l(u1, a[0], a[1]), l(u1, a[1], a[2])];
+    l(u2, b[0], b[1])
+}
+
+impl BezierSeg {
+    /// Largest radius on the segment (the Bézier radius stays within its control hull).
+    #[inline]
+    pub fn max_radius(&self) -> f32 {
+        self.r[0].max(self.r[1]).max(self.r[2]).max(self.r[3]).max(0.0)
     }
 
-    /// Bounds: convex hull of the control points grown by half the maximum width.
+    /// Bounds: convex hull of the control points grown by the maximum radius.
     pub fn bounds(&self) -> (P3, P3) {
-        let p = self.points();
-        let mut mn = p[0];
-        let mut mx = p[0];
-        for q in &p[1..] {
+        let mut mn = self.cp[0];
+        let mut mx = self.cp[0];
+        for q in &self.cp[1..] {
             mn = mn.inf(q);
             mx = mx.sup(q);
         }
-        let r = V3::repeat(0.5 * self.width[0].max(self.width[1]));
+        let r = V3::repeat(self.max_radius());
         (P3::from(mn - r), P3::from(mx + r))
     }
 
-    /// The part of this segment between local parameters `a` and `b` (0..1).
-    pub fn split(&self, a: f32, b: f32) -> CurveSeg {
-        let p = self.points();
-        let c = [blossom(&p, a, a, a), blossom(&p, a, a, b), blossom(&p, a, b, b), blossom(&p, b, b, b)];
-        let w = |t: f32| self.width[0] + (self.width[1] - self.width[0]) * t;
-        let n = |t: f32| {
-            let v = lerp(t, v3(self.normal[0]), v3(self.normal[1]));
-            let l = v.norm();
-            if l > 0.0 { v / l } else { v }
-        };
-        let (na, nb) = (n(a), n(b));
-        let du = self.u[1] - self.u[0];
-        CurveSeg {
-            cp: c.map(|q| [q.x, q.y, q.z]),
-            width: [w(a), w(b)],
-            normal: [[na.x, na.y, na.z], [nb.x, nb.y, nb.z]],
-            oriented: self.oriented,
-            u: [self.u[0] + du * a, self.u[0] + du * b],
-        }
+    /// The part between local parameters `a` and `b` (0..1).
+    pub fn split(&self, a: f32, b: f32) -> BezierSeg {
+        let c = [
+            blossom(&self.cp, a, a, a),
+            blossom(&self.cp, a, a, b),
+            blossom(&self.cp, a, b, b),
+            blossom(&self.cp, b, b, b),
+        ];
+        let r = [
+            blossom1(&self.r, a, a, a),
+            blossom1(&self.r, a, a, b),
+            blossom1(&self.r, a, b, b),
+            blossom1(&self.r, b, b, b),
+        ];
+        let n = [self.normal_at(a), self.normal_at(b)];
+        BezierSeg { cp: c, r, n, oriented: self.oriented }
     }
 
     #[inline]
     fn width_at(&self, u: f32) -> f32 {
-        self.width[0] + (self.width[1] - self.width[0]) * u
+        2.0 * bez1(&self.r, u).max(0.0)
     }
 
     #[inline]
     fn normal_at(&self, u: f32) -> V3 {
-        let v = lerp(u, v3(self.normal[0]), v3(self.normal[1]));
+        let v = lerp(u, self.n[0], self.n[1]);
         let l = v.norm();
         if l > 0.0 { v / l } else { V3::z() }
     }
@@ -118,7 +127,7 @@ impl CurveSeg {
     /// Ray/curve intersection. `d` must be normalized. Returns (t, u, v) with `u`
     /// local to this segment (0..1) and `v` across the width (0..1, 0.5 = centre).
     pub fn intersect(&self, o: &P3, d: &V3, t_max: f32) -> Option<(f32, f32, f32)> {
-        let p = self.points();
+        let p = &self.cp;
         // Ray-aligned frame: z along the ray, "up" roughly across the segment
         let mut up = d.cross(&(p[3] - p[0]));
         if up.norm_squared() < 1e-20 {
@@ -133,7 +142,7 @@ impl CurveSeg {
         };
         let cp = [to_ray(p[0]), to_ray(p[1]), to_ray(p[2]), to_ray(p[3])];
 
-        let max_w = self.width[0].max(self.width[1]);
+        let max_w = 2.0 * self.max_radius();
         if !overlaps(&cp, 0.5 * max_w, t_max) {
             return None;
         }
@@ -164,7 +173,7 @@ impl CurveSeg {
             let um = 0.5 * (u0 + u1);
             for (half, (a, b)) in [(0usize, (u0, um)), (3usize, (um, u1))] {
                 let c = [s[half], s[half + 1], s[half + 2], s[half + 3]];
-                let w = self.width_at(a).max(self.width_at(b));
+                let w = self.width_at(a).max(self.width_at(b)).max(self.width_at(0.5 * (a + b)));
                 if overlaps(&c, 0.5 * w, *t_best) {
                     self.recurse(&c, a, b, depth - 1, d, t_best, best);
                 }
@@ -180,7 +189,6 @@ impl CurveSeg {
         if edge1 < 0.0 {
             return;
         }
-        // Closest point of the piece's chord to the ray (the origin in ray space)
         let seg = (cp[3].x - cp[0].x, cp[3].y - cp[0].y);
         let denom = seg.0 * seg.0 + seg.1 * seg.1;
         if denom == 0.0 {
@@ -209,7 +217,7 @@ impl CurveSeg {
     /// `d` = ray direction in the same space. Ray-facing ribbons get a normal
     /// rotated across the width so they shade like round fibres.
     pub fn surface(&self, u: f32, v: f32, d: &V3) -> (V3, V3, V3) {
-        let (_, dp) = eval(&self.points(), u);
+        let (_, dp) = eval(&self.cp, u);
         let t = if dp.norm_squared() > 0.0 { dp.normalize() } else { V3::y() };
         if self.oriented {
             let mut n = self.normal_at(u);
@@ -218,7 +226,6 @@ impl CurveSeg {
             }
             return (n, n, t);
         }
-        // Normal facing the ray, perpendicular to the tangent
         let mut facing = -(d - t * t.dot(d));
         if facing.norm_squared() < 1e-12 {
             facing = t.cross(&if t.x.abs() > 0.9 { V3::y() } else { V3::x() });
@@ -228,11 +235,6 @@ impl CurveSeg {
         let theta = (v - 0.5) * std::f32::consts::PI;
         let n = (facing * theta.cos() + b * theta.sin()).normalize();
         (n, facing, t)
-    }
-
-    /// Global parameter along the whole curve for a local `u`.
-    pub fn curve_u(&self, u: f32) -> f32 {
-        self.u[0] + (self.u[1] - self.u[0]) * u
     }
 }
 
@@ -254,9 +256,10 @@ fn overlaps(cp: &[V3; 4], r: f32, t_max: f32) -> bool {
 // UsdGeomBasisCurves → Bézier segments
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Basis {
     Linear,
+    #[default]
     Bezier,
     Bspline,
     CatmullRom,
@@ -348,11 +351,76 @@ pub fn to_bezier(basis: Basis, p: [V3; 4]) -> [V3; 4] {
     }
 }
 
-/// How many pieces to split a segment into so BVH boxes stay tight.
-pub fn pieces(cp: &[V3; 4], max_width: f32) -> usize {
-    let len = (cp[1] - cp[0]).norm() + (cp[2] - cp[1]).norm() + (cp[3] - cp[2]).norm();
-    if max_width <= 0.0 {
-        return 8;
+impl Basis {
+    /// Vertices between consecutive segment windows.
+    #[inline]
+    pub fn step(self) -> u32 {
+        match self {
+            Basis::Bezier => 3,
+            _ => 1,
+        }
     }
-    ((len / (4.0 * max_width)).ceil() as usize).clamp(1, 8)
+
+    /// Vertices in one segment window.
+    #[inline]
+    pub fn window(self) -> u32 {
+        match self {
+            Basis::Linear => 2,
+            _ => 4,
+        }
+    }
+
+    /// Segments of a curve with `n` (already expanded) vertices.
+    #[inline]
+    pub fn segment_count(self, n: u32) -> u32 {
+        match self {
+            Basis::Linear => n.saturating_sub(1),
+            Basis::Bezier => n.saturating_sub(1) / 3,
+            _ => n.saturating_sub(3),
+        }
+    }
+
+    /// Offsets (within a window) of the vertices at the segment's start and end.
+    #[inline]
+    pub fn end_vertices(self) -> (usize, usize) {
+        match self {
+            Basis::Linear => (0, 1),
+            Basis::Bezier => (0, 3),
+            _ => (1, 2),
+        }
+    }
+}
+
+/// Convert a window of `[x, y, z, radius]` vertices to Bézier control values.
+/// Linear windows use their first two vertices.
+pub fn window_to_bezier(basis: Basis, w: &[[f32; 4]]) -> ([V3; 4], [f32; 4]) {
+    let v = |i: usize| V3::new(w[i][0], w[i][1], w[i][2]);
+    let r = |i: usize| w[i][3];
+    match basis {
+        Basis::Linear => {
+            let (a, b) = (v(0), v(1));
+            let (ra, rb) = (r(0), r(1));
+            (
+                [a, lerp(1.0 / 3.0, a, b), lerp(2.0 / 3.0, a, b), b],
+                [ra, ra + (rb - ra) / 3.0, ra + 2.0 * (rb - ra) / 3.0, rb],
+            )
+        }
+        _ => {
+            let cp = to_bezier(basis, [v(0), v(1), v(2), v(3)]);
+            let rs = to_bezier(basis, [V3::new(r(0), 0.0, 0.0), V3::new(r(1), 0.0, 0.0), V3::new(r(2), 0.0, 0.0), V3::new(r(3), 0.0, 0.0)]);
+            (cp, [rs[0].x, rs[1].x, rs[2].x, rs[3].x])
+        }
+    }
+}
+
+/// Maximum BVH pieces per segment (all pieces reference the same vertices).
+pub const MAX_PIECES: u32 = 3;
+
+/// How many BVH pieces a segment gets: long, thin segments get tighter boxes.
+pub fn pieces(cp: &[V3; 4], max_radius: f32) -> u32 {
+    let len = (cp[1] - cp[0]).norm() + (cp[2] - cp[1]).norm() + (cp[3] - cp[2]).norm();
+    if max_radius <= 0.0 {
+        return MAX_PIECES;
+    }
+    ((len / (16.0 * max_radius)).ceil() as u32).clamp(1, MAX_PIECES)
 }

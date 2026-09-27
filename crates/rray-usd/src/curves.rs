@@ -1,9 +1,13 @@
-//! BasisCurves → Bézier curve segments.
+//! BasisCurves → native-basis curve vertices (converted to Bézier only at intersection time).
 
 use crate::*;
 
 impl<'s> Ctx<'s> {
-    /// UsdGeomBasisCurves → Bézier curve segments (in local or prototype space).
+    /// UsdGeomBasisCurves → native-basis control vertices (MoonRay/Embree layout).
+    ///
+    /// Vertices are stored once as `[x, y, z, radius]`; pinned phantom points and
+    /// periodic wrap-around vertices are written out so every segment is a window
+    /// of consecutive vertices. Nothing is converted or split here.
     pub(crate) fn basis_curves(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
         self.stats.gprims += 1;
         let Some(points) = self.attr(prim, "points").and_then(vec3_array) else { return };
@@ -29,115 +33,139 @@ impl<'s> Ctx<'s> {
         let widths = self.attr(prim, "widths").and_then(float_array).unwrap_or_default();
         let normals = self.attr(prim, "normals").and_then(vec3_array).unwrap_or_default();
 
-        let (bake, place) = self.placement(world);
-        let nm = normal_matrix(&bake);
-        let width_scale = bake.fixed_view::<3, 3>(0, 0).determinant().abs().cbrt() as f32;
         let n_points = points.len();
         let n_curves = counts.len();
-
-        // Per-curve segment tables (needed to resolve "varying" primvars)
-        let mut bases = Vec::with_capacity(n_curves);
-        let mut segs_per_curve = Vec::with_capacity(n_curves);
-        let mut base = 0usize;
-        for &c in &counts {
-            let c = c.max(0) as usize;
-            bases.push(base);
-            segs_per_curve.push(crv::segments(c, basis, wrap));
-            base += c;
-        }
-        if base > n_points {
+        let total: usize = counts.iter().map(|&c| c.max(0) as usize).sum();
+        if total > n_points {
             self.warnings.push(format!("{}: curveVertexCounts exceed points", prim.path()));
             return;
         }
-        let varying_total: usize = segs_per_curve
-            .iter()
-            .map(|s| if wrap == Wrap::Periodic { s.len() } else { s.len() + usize::from(!s.is_empty()) })
-            .sum();
-        // Interpolation inferred from array length (constant / uniform / vertex / varying)
+        // Width / normal interpolation, inferred from array length
         #[derive(Clone, Copy, PartialEq)]
-        enum Interp {
+        enum Rate {
+            None,
             Constant,
             Uniform,
             Vertex,
+            /// One value per segment end, spread over the curve's vertices
             Varying,
-            None,
         }
-        let interp_of = |len: usize| {
-            if len == 0 {
-                Interp::None
-            } else if len == n_points {
-                Interp::Vertex
-            } else if len == n_curves {
-                Interp::Uniform
-            } else if len == varying_total {
-                Interp::Varying
-            } else {
-                Interp::Constant
+        let rate_of = |len: usize| match len {
+            0 => Rate::None,
+            l if l == n_points => Rate::Vertex,
+            l if l == n_curves => Rate::Uniform,
+            1 => Rate::Constant,
+            _ => Rate::Varying,
+        };
+        let (wr, nr) = (rate_of(widths.len()), rate_of(normals.len()));
+        // Segments of an authored curve with `c` vertices (UsdGeomBasisCurves rules)
+        let authored_segments = move |c: usize| -> usize {
+            match (basis, wrap) {
+                (Basis::Bspline | Basis::CatmullRom, Wrap::Pinned) => c.saturating_sub(1),
+                (Basis::Bspline | Basis::CatmullRom, Wrap::Periodic) => c,
+                (Basis::Bezier, Wrap::Periodic) => c / 3,
+                (Basis::Linear, Wrap::Periodic) => c,
+                _ => basis.segment_count(c as u32) as usize,
             }
         };
-        let (wi, ni) = (interp_of(widths.len()), interp_of(normals.len()));
+        let varying_per_curve = |c: usize| {
+            let segs = authored_segments(c);
+            if wrap == Wrap::Periodic { segs.max(1) } else { segs + 1 }
+        };
 
-        let mut part = Part::default();
-        let mut vary_base = 0usize;
-        for (ci, segs) in segs_per_curve.iter().enumerate() {
-            let b0 = bases[ci];
-            let c = counts[ci].max(0) as usize;
+        let (bake, place) = self.placement(world);
+        let nm = normal_matrix(&bake);
+        let radius_scale = 0.5 * bake.fixed_view::<3, 3>(0, 0).determinant().abs().cbrt() as f32;
+        let oriented = nr != Rate::None;
+
+        let mut part = Part { curve_basis: basis, ..Part::default() };
+        part.curve_verts.reserve(total + 2 * n_curves);
+        if oriented {
+            part.curve_normals.reserve(total + 2 * n_curves);
+        }
+        let (mut base, mut vary_base) = (0usize, 0usize);
+        for (ci, &c) in counts.iter().enumerate() {
+            let c = c.max(0) as usize;
+            let (b0, curve_vary) = (base, vary_base);
+            base += c;
+            // Varying arrays are laid out with the *authored* curve's segment count
+            vary_base += if wr == Rate::Varying || nr == Rate::Varying { varying_per_curve(c) } else { 0 };
             if c < 2 {
                 continue;
             }
-            let pts: Vec<V3> = points[b0..b0 + c].iter().map(|p| xf_point(&bake, *p).coords).collect();
-            let n_seg = segs.len();
-            let value = |interp: Interp, vals_len: usize, s: usize, end: usize, vertex: usize| -> Option<usize> {
-                match interp {
-                    Interp::None => None,
-                    Interp::Constant => Some(0),
-                    Interp::Uniform => Some(ci),
-                    Interp::Vertex => Some(b0 + vertex),
-                    Interp::Varying => {
-                        let k = if wrap == Wrap::Periodic { (s + end) % n_seg.max(1) } else { s + end };
-                        Some((vary_base + k).min(vals_len.saturating_sub(1)))
+            let radius = |i: usize| -> f32 {
+                let w = match wr {
+                    Rate::None => 0.01,
+                    Rate::Constant => widths[0],
+                    Rate::Uniform => widths[ci],
+                    Rate::Vertex => widths[b0 + i],
+                    Rate::Varying => {
+                        let nv = varying_per_curve(c);
+                        let k = if c > 1 { (i * (nv - 1) + (c - 1) / 2) / (c - 1) } else { 0 };
+                        widths.get(curve_vary + k.min(nv - 1)).copied().unwrap_or(0.01)
                     }
+                };
+                w * radius_scale
+            };
+            let normal = |i: usize| -> [f32; 3] {
+                let n = match nr {
+                    Rate::None => return [0.0; 3],
+                    Rate::Constant => normals[0],
+                    Rate::Uniform => normals[ci],
+                    Rate::Vertex => normals[b0 + i],
+                    Rate::Varying => {
+                        let nv = varying_per_curve(c);
+                        let k = if c > 1 { (i * (nv - 1) + (c - 1) / 2) / (c - 1) } else { 0 };
+                        normals.get(curve_vary + k.min(nv - 1)).copied().unwrap_or([0.0, 0.0, 1.0])
+                    }
+                };
+                let v = xf_normal(&nm, V3::new(n[0], n[1], n[2]));
+                let l = v.norm();
+                if l > 0.0 { [v.x / l, v.y / l, v.z / l] } else { [0.0, 0.0, 1.0] }
+            };
+            let pos = |i: usize| xf_point(&bake, points[b0 + i]).coords;
+            let vstart = part.curve_verts.len() as u32;
+            let push = |part: &mut Part, p: V3, r: f32, n: [f32; 3]| {
+                part.curve_verts.push([p.x, p.y, p.z, r]);
+                if oriented {
+                    part.curve_normals.push(n);
                 }
             };
-            for (s, sg) in segs.iter().enumerate() {
-                let raw = [crv::point(&pts, sg.pts[0]), crv::point(&pts, sg.pts[1]), crv::point(&pts, sg.pts[2]), crv::point(&pts, sg.pts[3])];
-                let cp = crv::to_bezier(basis, raw);
-                let w = |end: usize, vtx: usize| {
-                    value(wi, widths.len(), s, end, vtx).and_then(|i| widths.get(i)).copied().unwrap_or(0.01) * width_scale
+            let pinned = wrap == Wrap::Pinned && matches!(basis, Basis::Bspline | Basis::CatmullRom);
+            // Pinned: phantom P[-1] = 2·P[0] − P[1]
+            if pinned {
+                push(&mut part, pos(0) * 2.0 - pos(1), radius(0), normal(0));
+            }
+            for i in 0..c {
+                push(&mut part, pos(i), radius(i), normal(i));
+            }
+            if pinned {
+                push(&mut part, pos(c - 1) * 2.0 - pos(c - 2), radius(c - 1), normal(c - 1));
+            }
+            // Periodic: repeat leading vertices so the last windows wrap around
+            if wrap == Wrap::Periodic {
+                let extra = match basis {
+                    Basis::Bspline | Basis::CatmullRom => 3.min(c),
+                    _ => 1,
                 };
-                let (w0, w1) = (w(0, sg.ends.0), w(1, sg.ends.1));
-                let nrm = |end: usize, vtx: usize| {
-                    value(ni, normals.len(), s, end, vtx).and_then(|i| normals.get(i)).map(|n| {
-                        let v = xf_normal(&nm, V3::new(n[0], n[1], n[2]));
-                        let l = v.norm();
-                        if l > 0.0 { v / l } else { v }
-                    })
-                };
-                let (n0, n1) = (nrm(0, sg.ends.0), nrm(1, sg.ends.1));
-                let oriented = n0.is_some() && n1.is_some();
-                let (n0, n1) = (n0.unwrap_or(V3::z()), n1.unwrap_or(V3::z()));
-                let seg = CurveSeg {
-                    cp: cp.map(|q| [q.x, q.y, q.z]),
-                    width: [w0, w1],
-                    normal: [[n0.x, n0.y, n0.z], [n1.x, n1.y, n1.z]],
-                    oriented,
-                    u: [s as f32 / n_seg as f32, (s + 1) as f32 / n_seg as f32],
-                };
-                // Split long segments so BVH boxes stay tight
-                let k = crv::pieces(&cp, w0.max(w1));
-                if k == 1 {
-                    part.curves.push(seg);
-                } else {
-                    for j in 0..k {
-                        part.curves.push(seg.split(j as f32 / k as f32, (j + 1) as f32 / k as f32));
-                    }
+                for i in 0..extra {
+                    push(&mut part, pos(i), radius(i), normal(i));
                 }
             }
-            vary_base += if wrap == Wrap::Periodic { n_seg } else { n_seg + usize::from(n_seg > 0) };
+            let expanded = part.curve_verts.len() as u32 - vstart;
+            let nseg = match (basis, wrap) {
+                (Basis::Bezier, Wrap::Periodic) => (c / 3) as u32,
+                _ => basis.segment_count(expanded),
+            };
+            if nseg > 0 {
+                part.curves.push([vstart, nseg]);
+            }
         }
         if part.curves.is_empty() {
             return;
         }
+        part.curve_verts.shrink_to_fit();
+        part.curve_normals.shrink_to_fit();
         self.count(part.primitive_count());
         let key = self.surface_key(prim, inh);
         out.batches.push(Batch { key, part, node: self.cur_node, xform: place });

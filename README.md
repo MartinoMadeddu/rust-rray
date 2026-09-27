@@ -296,9 +296,8 @@ Below the Viewport/Render switch you choose how big the image is.
 ## Ray-tracing core (`rray-render/src/accel/`)
 
 This is the layer MoonRay hands off to Embree.
-- **Build:** the `bvh` crate's parallel SAH builder, then its tree is flattened into compact
-  32-byte nodes. Subtrees of up to 4 primitives collapse into one leaf, and primitives are
-  reordered into leaf order. The crate's tree is freed immediately.
+- **Build:** our own parallel binned-SAH builder (about 60 B/primitive of transient memory),
+  flattened into compact 32-byte nodes with small leaves and primitives in leaf order.
 - **Closest hit:** allocation-free, front to back. Each stacked node remembers its entry
   distance and is skipped once a closer hit exists.
 - **Shadow rays:** a separate any-hit traversal that stops at the first blocker.

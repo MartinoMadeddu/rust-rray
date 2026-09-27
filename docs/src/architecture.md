@@ -77,9 +77,10 @@ EXR (linear) · PNG/JPEG (display transform) · GUI texture (viewer transform)
 
 Everything is an **instance of a BLAS** (bottom-level acceleration structure):
 
-- A **BLAS** stores indexed geometry once in local space: shared vertex positions, per-vertex
-  normals and UVs, 16-byte primitive records (three indices plus a *part* index), spheres and
-  curve segments, and its BVH.
+- A **BLAS** stores geometry once in local space: shared vertex positions, per-vertex normals and
+  UVs, 16-byte primitive records (three indices plus a *part* index), spheres, curve control
+  vertices in their native basis (`[x, y, z, radius]`), and its BVH. A curve segment is a record
+  pointing at its vertex window.
 - An **instance** places a BLAS with a transform and a **material map**: part → material slot,
   or *hidden* (which is how per-prim visibility works inside instances). Plain objects are
   identity instances.
@@ -91,9 +92,10 @@ loading worker.
 
 ## Ray traversal
 
-`accel::FlatBvh` is built with the `bvh` crate's parallel SAH builder, then flattened: 32-byte
-nodes, subtrees of ≤ 4 primitives collapsed into leaves, primitives reordered into leaf order.
-The builder's tree is then dropped.
+`accel::FlatBvh` has its own builder: parallel **binned SAH** (16 bins, all three axes), with
+subtrees built concurrently via `rayon::join` and bounds and binning computed in parallel chunks
+for large nodes. It needs about 60 bytes of transient memory per primitive, and flattens into
+32-byte nodes with small leaves and primitives reordered into leaf order.
 
 - **Closest hit**: fixed stack, both children tested, near child first. Each stacked node keeps
   its entry distance and is skipped once a closer hit exists.

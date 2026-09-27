@@ -1,7 +1,8 @@
 //! Ray-tracing core (the layer MoonRay delegates to Embree).
 //!
-//! * [`bvh`]: compact flattened BVH (32-byte nodes, multi-primitive leaves,
-//!   primitives stored in leaf order) built from the `bvh` crate's SAH builder
+//! * [`bvh`]: compact BVH (32-byte nodes, multi-primitive leaves, primitives in
+//!   leaf order) from our own parallel binned-SAH builder (~60 B/primitive of
+//!   transient memory; subtrees build in parallel with `rayon::join`)
 //! * allocation-free, front-to-back traversal with distance culling for closest
 //!   hits, and an early-out traversal for shadow rays
 //!
@@ -10,4 +11,4 @@
 
 pub mod bvh;
 
-pub use self::bvh::{Counters, FlatBvh, RtRay};
+pub use self::bvh::{Aabb3, Counters, FlatBvh, RtRay};
