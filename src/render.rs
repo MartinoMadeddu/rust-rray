@@ -558,6 +558,9 @@ struct Hit {
     n: V3,
     /// Geometric normal, facing the incoming ray's side
     ng: V3,
+    /// Surface / fibre tangent (curves: along the curve)
+    #[allow(dead_code)]
+    tangent: V3,
     /// The ray hit the outside (front face) of the surface
     front: bool,
     /// Interpolated texture coordinates
@@ -773,17 +776,30 @@ impl<'a> Tracer<'a> {
             // Shading data only for the final hit; instanced hits go back to world
             // space through the inverse-transpose
             if inst.identity {
-                let sf = blas.surface(j, &p, u, v);
-                Hit { t: best_t, p, n: sf.n, ng: sf.ng, front: true, uv: sf.uv, uv_density: sf.uv_density, surf: Surf::Mat(slot) }
+                let sf = blas.surface(j, &p, u, v, &ray.direction);
+                Hit {
+                    t: best_t,
+                    p,
+                    n: sf.n,
+                    ng: sf.ng,
+                    tangent: sf.tangent,
+                    front: true,
+                    uv: sf.uv,
+                    uv_density: sf.uv_density,
+                    surf: Surf::Mat(slot),
+                }
             } else {
                 let pl = inst.inv.point(&p);
+                let dl = inst.inv.vector(&ray.direction).normalize();
                 let nm = inst.inv.m.transpose();
-                let sf = blas.surface(j, &pl, u, v);
+                let sf = blas.surface(j, &pl, u, v, &dl);
                 Hit {
                     t: best_t,
                     p,
                     n: (nm * sf.n).normalize(),
                     ng: (nm * sf.ng).normalize(),
+                    // Tangents are directions: they transform with the object→world matrix
+                    tangent: inst.xf.vector(&sf.tangent).normalize(),
                     front: true,
                     uv: sf.uv,
                     uv_density: sf.uv_density * len,
@@ -801,6 +817,7 @@ impl<'a> Tracer<'a> {
                     p: ray.origin + ray.direction * t,
                     n: V3::y(),
                     ng: V3::y(),
+                    tangent: V3::x(),
                     front: true,
                     uv: [0.0, 0.0],
                     uv_density: 0.0,

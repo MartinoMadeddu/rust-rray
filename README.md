@@ -114,6 +114,16 @@ Supported:
     the instance and prototype counts.
 - **Max triangles** (Scene panel, default 200 M, 0 = unlimited) guards memory on huge stages. It
   counts triangles actually stored: flat geometry plus each prototype once.
+- **Curves (`BasisCurves`):** hair, fur, grass.
+  - **Conversion:** every basis and wrap is converted exactly to cubic Bézier segments: linear,
+    bezier, bspline and catmullRom; nonperiodic, periodic and pinned (with phantom points).
+  - **Primvars:** widths and normals in any interpolation (constant, uniform, vertex, varying).
+  - **Intersection:** PBRT-v4 style, a ray-aligned frame with curvature-driven recursive
+    subdivision.
+  - **Styles:** curves without normals are ray-facing ribbons shaded with a rounded normal, so
+    they read as round fibres. Curves with normals are oriented ribbons.
+  - **Placement:** curves live in BLASes like any geometry (instancing, visibility, local-space
+    placement), and hits carry the fibre tangent.
 - **Time samples:** evaluated at the stage start frame. Pick another frame and hit
   **Reload at frame**.
 

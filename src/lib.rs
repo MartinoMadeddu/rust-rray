@@ -9,6 +9,7 @@
 //! [`texturing`]), sampling ([`sampling`]), integration ([`render`]), plus the
 //! headless [`session`] API and image [`output`].
 
+pub mod curves;
 pub mod display;
 pub mod envmap;
 pub mod lights;

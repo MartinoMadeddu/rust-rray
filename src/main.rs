@@ -1327,6 +1327,7 @@ impl App {
                     fmt_count(s.spheres)
                 )
             };
+            let text = if s.curves > 0 { format!("{text} · {} curve segs", fmt_count(s.curves)) } else { text };
             ui.label(value(text));
             ui.label(label("BVH"));
             ui.label(value(format!("{} nodes · {:.1} ms build", fmt_count(s.node_count), s.build_time.as_secs_f64() * 1000.0)));

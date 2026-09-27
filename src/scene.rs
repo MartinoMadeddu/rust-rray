@@ -11,6 +11,7 @@ use bvh::bounding_hierarchy::BHShape;
 use nalgebra::{Matrix3, Point3, Vector3};
 use rayon::prelude::*;
 
+use crate::curves::CurveSeg;
 use crate::rt::FlatBvh;
 use crate::shading::network::ShadingNetwork;
 use crate::shading::Material;
@@ -95,11 +96,13 @@ pub struct Part {
     pub tris: Vec<[u32; 3]>,
     /// Analytic spheres: center xyz, radius
     pub spheres: Vec<[f32; 4]>,
+    /// Cubic Bézier curve segments (hair, fur, grass)
+    pub curves: Vec<CurveSeg>,
 }
 
 impl Part {
     pub fn primitive_count(&self) -> usize {
-        self.tris.len() + self.spheres.len()
+        self.tris.len() + self.spheres.len() + self.curves.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -128,6 +131,7 @@ impl Part {
         self.uvs.extend(o.uvs);
         self.tris.extend(o.tris.into_iter().map(|t| t.map(|i| i + base)));
         self.spheres.extend(o.spheres);
+        self.curves.extend(o.curves);
     }
 
     /// Convert expanded per-triangle geometry (tessellated gprims, OBJ/STL, demo)
@@ -230,6 +234,8 @@ pub struct Prim {
 }
 
 const SPHERE: u32 = u32::MAX;
+/// Curve primitive: `v[1]` = curve segment index
+const CURVE: u32 = u32::MAX - 1;
 
 /// Temporary BVH build record.
 struct BuildRef {
@@ -263,6 +269,8 @@ fn padded(min: P3, max: P3) -> Aabb<f32, 3> {
 pub struct Surface {
     pub n: V3,
     pub ng: V3,
+    /// Surface / fibre tangent (curves: along the curve)
+    pub tangent: V3,
     pub uv: [f32; 2],
     /// UV units per (local) length unit
     pub uv_density: f32,
@@ -276,6 +284,7 @@ pub struct Blas {
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub sphere_data: Vec<[f32; 4]>,
+    pub curve_data: Vec<CurveSeg>,
     /// Primitives in BVH leaf order
     pub prims: Vec<Prim>,
     pub bvh: Option<FlatBvh>,
@@ -284,6 +293,7 @@ pub struct Blas {
     pub part_counts: Vec<usize>,
     pub triangles: usize,
     pub spheres: usize,
+    pub curves: usize,
 }
 
 impl Blas {
@@ -293,6 +303,7 @@ impl Blas {
         let with_uv = parts.iter().any(|p| !p.uvs.is_empty());
         let part_counts: Vec<usize> = parts.iter().map(Part::primitive_count).collect();
         let (mut positions, mut normals, mut uvs, mut sphere_data) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut curve_data: Vec<CurveSeg> = Vec::new();
         let mut refs: Vec<BuildRef> = Vec::with_capacity(part_counts.iter().sum());
         for (pi, part) in parts.into_iter().enumerate() {
             let base = positions.len() as u32;
@@ -324,14 +335,22 @@ impl Blas {
                 let (c, r) = (P3::new(s[0], s[1], s[2]), V3::repeat(s[3]));
                 refs.push(BuildRef { prim: Prim { v: [SPHERE, si, 0], part: pi as u32 }, aabb: padded(c - r, c + r), node_index: 0 });
             }
+            for c in &part.curves {
+                let ci = curve_data.len() as u32;
+                curve_data.push(*c);
+                let (mn, mx) = c.bounds();
+                refs.push(BuildRef { prim: Prim { v: [CURVE, ci, 0], part: pi as u32 }, aabb: padded(mn, mx), node_index: 0 });
+            }
         }
         let bounds = bounds_of(refs.iter().map(|r| &r.aabb));
         let bvh = FlatBvh::build(&mut refs);
         let prims: Vec<Prim> = refs.into_iter().map(|r| r.prim).collect();
         let spheres = sphere_data.len();
-        let triangles = prims.len() - spheres;
+        let curves = curve_data.len();
+        let triangles = prims.len() - spheres - curves;
         positions.shrink_to_fit();
-        Blas { positions, normals, uvs, sphere_data, prims, bvh, bounds, part_counts, triangles, spheres }
+        curve_data.shrink_to_fit();
+        Blas { positions, normals, uvs, sphere_data, curve_data, prims, bvh, bounds, part_counts, triangles, spheres, curves }
     }
 
     #[inline(always)]
@@ -344,6 +363,9 @@ impl Blas {
     #[inline]
     pub fn intersect(&self, i: u32, o: &P3, d: &V3, t_max: f32) -> Option<(f32, f32, f32)> {
         let pr = &self.prims[i as usize];
+        if pr.v[0] == CURVE {
+            return self.curve_data[pr.v[1] as usize].intersect(o, d, t_max);
+        }
         if pr.v[0] == SPHERE {
             let s = self.sphere_data[pr.v[1] as usize];
             let oc = o.coords - V3::new(s[0], s[1], s[2]);
@@ -391,13 +413,22 @@ impl Blas {
     }
 
     /// Shading data at a hit on primitive `i` (only called for the final hit).
-    pub fn surface(&self, i: u32, p: &P3, u: f32, v: f32) -> Surface {
+    /// `d` is the ray direction in this BLAS's space (curves face the ray).
+    pub fn surface(&self, i: u32, p: &P3, u: f32, v: f32, d: &V3) -> Surface {
         let pr = &self.prims[i as usize];
+        if pr.v[0] == CURVE {
+            let c = &self.curve_data[pr.v[1] as usize];
+            let (n, ng, tangent) = c.surface(u, v, d);
+            // uv: along the curve (root → tip), across the fibre
+            return Surface { n, ng, tangent, uv: [c.curve_u(u), v], uv_density: 0.0 };
+        }
         if pr.v[0] == SPHERE {
             let s = self.sphere_data[pr.v[1] as usize];
             let n = (p.coords - V3::new(s[0], s[1], s[2])) / s[3];
             let uv = [0.5 + n.z.atan2(n.x) / std::f32::consts::TAU, 0.5 + n.y.clamp(-1.0, 1.0).asin() / std::f32::consts::PI];
-            return Surface { n, ng: n, uv, uv_density: 1.0 / (4.44 * s[3].max(1e-6)) };
+            let tangent = V3::y().cross(&n);
+            let tangent = if tangent.norm_squared() > 1e-12 { tangent.normalize() } else { V3::x() };
+            return Surface { n, ng: n, tangent, uv, uv_density: 1.0 / (4.44 * s[3].max(1e-6)) };
         }
         let [i0, i1, i2] = pr.v;
         let a = self.pos(i0);
@@ -421,7 +452,9 @@ impl Blas {
             let uv_area = ((t1[0] - t0[0]) * (t2[1] - t0[1]) - (t2[0] - t0[0]) * (t1[1] - t0[1])).abs();
             (st, if world_area > 0.0 { (uv_area / world_area).sqrt() } else { 0.0 })
         };
-        Surface { n, ng, uv, uv_density }
+        let e1 = self.pos(i1) - a;
+        let tangent = if e1.norm_squared() > 0.0 { e1.normalize() } else { V3::x() };
+        Surface { n, ng, tangent, uv, uv_density }
     }
 
     /// (geometry bytes, BVH node bytes)
@@ -430,6 +463,7 @@ impl Blas {
             + self.normals.capacity() * 12
             + self.uvs.capacity() * 8
             + self.sphere_data.capacity() * 16
+            + self.curve_data.capacity() * std::mem::size_of::<CurveSeg>()
             + self.prims.capacity() * std::mem::size_of::<Prim>();
         (geo, self.bvh.as_ref().map_or(0, FlatBvh::memory))
     }
@@ -460,20 +494,27 @@ pub struct SceneObject {
     pub visible: bool,
     pub triangles: usize,
     pub spheres: usize,
+    pub curves: usize,
 }
 
 impl SceneObject {
     pub fn new(id: u32, name: String, blas: Arc<Blas>, material: Material) -> Self {
-        let (triangles, spheres) = (blas.triangles, blas.spheres);
-        Self { id, name, blas, material, network: None, xform: None, visible: true, triangles, spheres }
+        let (triangles, spheres, curves) = (blas.triangles, blas.spheres, blas.curves);
+        Self { id, name, blas, material, network: None, xform: None, visible: true, triangles, spheres, curves }
     }
 
     pub fn summary(&self) -> String {
-        match (self.triangles, self.spheres) {
-            (t, 0) => format!("{} tris", fmt_count(t)),
-            (0, s) => format!("{} spheres", fmt_count(s)),
-            (t, s) => format!("{} tris, {} spheres", fmt_count(t), fmt_count(s)),
+        let mut parts = Vec::new();
+        if self.triangles > 0 {
+            parts.push(format!("{} tris", fmt_count(self.triangles)));
         }
+        if self.spheres > 0 {
+            parts.push(format!("{} spheres", fmt_count(self.spheres)));
+        }
+        if self.curves > 0 {
+            parts.push(format!("{} curve segs", fmt_count(self.curves)));
+        }
+        if parts.is_empty() { "empty".into() } else { parts.join(", ") }
     }
 }
 
@@ -630,6 +671,8 @@ pub struct Scene {
     /// Visible plain-object geometry
     pub triangles: usize,
     pub spheres: usize,
+    /// Curve segments (plain objects + instanced, as seen by rays)
+    pub curves: usize,
     /// All BVH nodes (every BLAS in the scene + top level)
     pub node_count: usize,
     pub build_time: Duration,
@@ -659,6 +702,7 @@ impl Scene {
             object_ids: Vec::new(),
             triangles: 0,
             spheres: 0,
+            curves: 0,
             node_count: 0,
             build_time: Duration::ZERO,
             blas: Vec::new(),
@@ -689,6 +733,7 @@ impl Scene {
         let object_ids: Vec<u32> = objects.iter().map(|(id, _, _)| *id).collect();
         let usd_slot_base = object_ids.len() as u32;
         let (triangles, spheres) = objects.iter().fold((0, 0), |(t, s), (_, b, _)| (t + b.triangles, s + b.spheres));
+        let mut curves: usize = objects.iter().map(|(_, b, _)| b.curves).sum();
 
         // Plain objects: BLAS i, map i (every part → slot i), placed by their transform
         let mut blas: Vec<Arc<Blas>> = objects.iter().map(|(_, b, _)| b.clone()).collect();
@@ -719,6 +764,7 @@ impl Scene {
                 .collect();
             scene.usd_instances = usd.len();
             scene.instanced_triangles = usd.iter().map(|i| blas[i.blas as usize].triangles).sum();
+            curves += usd.iter().map(|i| blas[i.blas as usize].curves).sum::<usize>();
             instances.extend(usd);
         }
 
@@ -737,6 +783,7 @@ impl Scene {
             object_ids,
             triangles,
             spheres,
+            curves,
             node_count: nodes,
             build_time: t0.elapsed(),
             blas,
