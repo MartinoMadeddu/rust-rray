@@ -51,7 +51,8 @@ pub struct DomeInfo {
     pub color: [f32; 3],
     /// intensity * 2^exposure
     pub intensity: f32,
-    pub yaw_deg: f32,
+    /// Environment → world rotation, row-major 3×3 (dome transform, poleAxis applied)
+    pub orientation: [f32; 9],
 }
 
 /// One prim in the composed stage hierarchy (arena node; parents always precede children).
@@ -103,6 +104,8 @@ pub struct UsdChunk {
 
 #[derive(Default, Clone, Debug)]
 pub struct UsdStats {
+    /// Meshes refined as subdivision surfaces
+    pub subdivided: usize,
     pub prims: usize,
     pub meshes: usize,
     pub gprims: usize,
@@ -150,6 +153,19 @@ pub struct UsdImport {
     pub time: Option<f64>,
 }
 
+/// Which dome-space axis the latlong map's pole is mapped to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DomePole {
+    /// USD spec: +Y for DomeLight; DomeLight_1 uses poleAxis ("scene" = stage up axis)
+    #[default]
+    Auto,
+    /// Always the dome's +Y (no up-axis correction; what a pipeline that ignores
+    /// poleAxis produces on a Z-up stage)
+    Y,
+    /// Always the dome's +Z
+    Z,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UsdOptions {
     /// Time code to evaluate at. `None` = stage start time (or default values).
@@ -159,4 +175,8 @@ pub struct UsdOptions {
     pub load_textures: bool,
     /// Stop importing geometry after this many triangles (memory guard). 0 = unlimited.
     pub max_triangles: usize,
+    /// Catmull-Clark refinement level for subdivision meshes (0 = render the cage)
+    pub subdiv_level: u32,
+    /// DomeLight pole handling (default: follow the USD spec)
+    pub dome_pole: DomePole,
 }

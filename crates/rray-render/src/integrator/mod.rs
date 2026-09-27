@@ -9,6 +9,7 @@ use std::f32::consts::PI;
 use std::sync::{Arc, OnceLock};
 
 use bvh::ray::Ray;
+use nalgebra::Matrix3;
 
 use crate::accel::{Counters, RtRay};
 use crate::geom::{Instance, Scene, HIDDEN, P3, V3};
@@ -76,6 +77,15 @@ pub(crate) fn procedural_sky() -> &'static Environment {
     })
 }
 
+/// World → environment rotation: (yaw about +Y · dome orientation)⁻¹.
+fn env_matrix(s: &RenderSettings) -> Matrix3<f32> {
+    let o = &s.env_orient;
+    let dome = Matrix3::new(o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7], o[8]);
+    let (sn, cs) = s.env_rotation.to_radians().sin_cos();
+    let yaw = Matrix3::new(cs, 0.0, sn, 0.0, 1.0, 0.0, -sn, 0.0, cs);
+    (yaw * dome).transpose()
+}
+
 fn sky_color(d: &V3) -> V3 {
     let t = 0.5 * (d.y + 1.0);
     V3::new(1.0, 1.0, 1.0) * (1.0 - t) + V3::new(0.45, 0.65, 1.0) * t
@@ -96,7 +106,8 @@ pub(crate) struct Tracer<'a> {
     /// Angular width of one pixel's ray cone (radians)
     pixel_spread: f32,
     /// (sin, cos) of environment rotation around +Y
-    env_rot: (f32, f32),
+    /// World → environment rotation (inverse of dome orientation × user yaw)
+    env_m: Matrix3<f32>,
     light_dir: V3,
     eps: f32,
     ground_y: f32,
@@ -135,7 +146,7 @@ impl<'a> Tracer<'a> {
             lights,
             fast,
             pixel_spread,
-            env_rot: if env_is_hdri { s.env_rotation.to_radians().sin_cos() } else { (0.0, 1.0) },
+            env_m: if env_is_hdri { env_matrix(s) } else { Matrix3::identity() },
             light_dir,
             eps: radius * 1e-4,
             ground_y,
@@ -143,18 +154,16 @@ impl<'a> Tracer<'a> {
         }
     }
 
-    /// World -> environment space (rotate by -rotation around Y)
+    /// World → environment space
     #[inline]
     fn to_env(&self, d: &V3) -> V3 {
-        let (s, c) = self.env_rot;
-        V3::new(c * d.x - s * d.z, d.y, s * d.x + c * d.z)
+        self.env_m * d
     }
 
-    /// Environment -> world space
+    /// Environment → world space (inverse of a rotation = transpose)
     #[inline]
     fn from_env(&self, d: &V3) -> V3 {
-        let (s, c) = self.env_rot;
-        V3::new(c * d.x + s * d.z, d.y, -s * d.x + c * d.z)
+        self.env_m.tr_mul(d)
     }
 
     /// Linear radiance along a camera ray, plus coverage (1 if it hit geometry).

@@ -43,6 +43,19 @@ impl App {
             ui.add(egui::DragValue::new(&mut self.usd_max_tris_m).range(0..=10_000).suffix(" M"))
                 .on_hover_text("Memory guard for huge stages: import stops after this many triangles (0 = unlimited).\nRoughly 250–400 bytes per triangle today, because instances are expanded.");
         });
+        ui.horizontal(|ui| {
+            ui.label("USD: subdivision level");
+            ui.add(egui::DragValue::new(&mut self.usd_subd_level).range(0..=5))
+                .on_hover_text("Catmull-Clark refinement for subdivisionScheme meshes (0 = render the control cage).\nEach level multiplies faces by 4. Applies on next load / reload.");
+        });
+        ui.horizontal(|ui| {
+            ui.label("USD: dome pole");
+            for (pole, label) in [(usd::DomePole::Auto, "Auto"), (usd::DomePole::Y, "+Y"), (usd::DomePole::Z, "+Z")] {
+                ui.selectable_value(&mut self.usd_dome_pole, pole, label);
+            }
+        })
+        .response
+        .on_hover_text("Where the DomeLight latlong map's pole points in dome space.\nAuto follows USD (DomeLight_1 poleAxis / stage up axis). Applies on next load / reload.");
         if self.loading > 0 {
             ui.horizontal(|ui| {
                 ui.spinner();

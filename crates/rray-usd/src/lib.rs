@@ -165,6 +165,8 @@ struct Ctx<'s> {
     skel_warned: bool,
     emitted: usize,
     max_triangles: usize,
+    subdiv_level: u32,
+    dome_pole: DomePole,
     aborted: bool,
     warnings: Vec<String>,
 }

@@ -18,6 +18,8 @@ impl App {
             usd_frame: 0.0,
             usd_apply_dome: true,
             usd_max_tris_m: 200,
+            usd_subd_level: 2,
+            usd_dome_pole: usd::DomePole::Auto,
             demo_ids: Vec::new(),
             env: None,
             env_texture: None,
@@ -194,10 +196,12 @@ impl App {
         let ctx = ctx.clone();
         let apply_dome = self.usd_apply_dome;
         let max_triangles = self.usd_max_tris_m as usize * 1_000_000;
+        let subdiv_level = self.usd_subd_level;
+        let dome_pole = self.usd_dome_pole;
         self.pool.spawn(move || {
             // The openusd Stage is !Send: open, traverse and drop it all on this worker
             // Textures are deferred: the viewport doesn't need them, Render loads them on demand
-            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles });
+            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles, subdiv_level, dome_pole });
             let dome = result.as_ref().ok().and_then(|r| r.dome.clone());
             let _ = tx.send(WorkerMsg::UsdLoaded { path, result });
             ctx.request_repaint();
@@ -205,7 +209,7 @@ impl App {
             // DomeLight -> environment map (texture if present, else its constant color)
             if let (true, Some(d)) = (apply_dome, dome) {
                 let result = match &d.texture {
-                    Some(tex) => envmap::load(tex),
+                    Some(tex) => envmap::load_tinted(tex, d.color),
                     None => Environment::from_pixels("USD DomeLight (constant)".into(), 16, 8, vec![d.color; 16 * 8]),
                 };
                 let path = d.texture.clone().unwrap_or_else(|| PathBuf::from("DomeLight"));
@@ -278,8 +282,9 @@ impl App {
             }
             self.settings.ground = false; // USD scenes usually model their own floor
             if let Some(d) = &imp.dome {
-                self.settings.env_intensity = d.intensity.clamp(0.01, 20.0);
-                self.settings.env_rotation = d.yaw_deg.clamp(-180.0, 180.0);
+                self.settings.env_intensity = d.intensity.max(0.0);
+                self.settings.env_orient = d.orientation;
+                self.settings.env_rotation = 0.0;
             }
             self.frame_on_build = true;
         }
@@ -492,6 +497,8 @@ impl App {
 
     pub(crate) fn load_env(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.env_loading = true;
+        // A manually loaded map uses the standard latlong orientation (no dome transform)
+        self.settings.env_orient = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         self.pool.spawn(move || {

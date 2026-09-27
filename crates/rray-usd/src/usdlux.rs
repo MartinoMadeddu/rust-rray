@@ -149,9 +149,30 @@ impl<'s> Ctx<'s> {
                 authored.as_deref().unwrap_or("")
             ));
         }
-        // Yaw of the dome around +Y
-        let x = world.fixed_view::<3, 3>(0, 0) * Vector3::new(1.0, 0.0, 0.0);
-        let yaw_deg = (-x.z).atan2(x.x).to_degrees() as f32;
-        self.dome = Some(DomeInfo { texture, texture_authored: authored, color, intensity: scale, yaw_deg });
+        // Orientation: the dome's full world rotation (scale/shear removed), as
+        // MoonRay's EnvLight does (orthonormalized node_xform). The latlong pole is
+        // +Y in dome space; DomeLight_1 with poleAxis "Z" (or "scene" on a Z-up
+        // stage) gets USD's OrientToStageUpAxis correction, rotate X +90°.
+        let m3: Matrix3<f64> = world.fixed_view::<3, 3>(0, 0).into_owned();
+        let x = m3.column(0).normalize();
+        let y = (m3.column(1) - x * x.dot(&m3.column(1))).normalize();
+        let z = x.cross(&y);
+        let mut rot = Matrix3::from_columns(&[x, y, z]);
+        let z_pole = match self.dome_pole {
+            DomePole::Y => false,
+            DomePole::Z => true,
+            DomePole::Auto => {
+                type_of(prim) == "DomeLight_1" && {
+                    let pole = self.attr_tok(prim, "poleAxis").unwrap_or_else(|| "scene".into());
+                    let z_up = self.root != M4::identity();
+                    pole == "Z" || (pole == "scene" && z_up)
+                }
+            }
+        };
+        if z_pole {
+            rot *= Matrix3::new(1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0);
+        }
+        let orientation: [f32; 9] = std::array::from_fn(|i| rot[(i / 3, i % 3)] as f32);
+        self.dome = Some(DomeInfo { texture, texture_authored: authored, color, intensity: scale, orientation });
     }
 }

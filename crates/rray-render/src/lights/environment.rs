@@ -26,7 +26,11 @@ pub fn is_env_file(path: &Path) -> bool {
 /// +Y is up. u wraps around the horizon, v goes 0 (top) .. 1 (bottom).
 #[inline]
 pub fn dir_to_uv(d: &V3) -> (f32, f32) {
-    let u = 0.5 + d.x.atan2(-d.z) / (2.0 * PI);
+    // UsdLux / OpenEXR latlong, identical to MoonRay's EnvLight (uv2local +
+    // sLocalOrientation): +Y is the top row, the image centre (u = 0.5) faces +Z,
+    // u = 0.25 faces +X, the left/right edge faces −Z.
+    let longitude = d.x.atan2(d.z);
+    let u = 0.5 - longitude / (2.0 * PI);
     let v = d.y.clamp(-1.0, 1.0).acos() / PI;
     (u, v)
 }
@@ -34,8 +38,8 @@ pub fn dir_to_uv(d: &V3) -> (f32, f32) {
 #[inline]
 pub fn uv_to_dir(u: f32, v: f32) -> V3 {
     let (st, ct) = (v * PI).sin_cos();
-    let (sp, cp) = ((u - 0.5) * 2.0 * PI).sin_cos();
-    V3::new(st * sp, ct, -st * cp)
+    let (sl, cl) = ((0.5 - u) * 2.0 * PI).sin_cos();
+    V3::new(st * sl, ct, st * cl)
 }
 
 #[inline]
@@ -138,7 +142,13 @@ pub struct Environment {
     pub thumb: (usize, usize, Vec<u8>),
 }
 
+/// Load an HDR latlong map (linear; float EXR/HDR data is never color-converted).
 pub fn load(path: &Path) -> Result<Environment, String> {
+    load_tinted(path, [1.0; 3])
+}
+
+/// Load an HDR latlong map multiplied by `tint` (a DomeLight's `inputs:color`).
+pub fn load_tinted(path: &Path, tint: [f32; 3]) -> Result<Environment, String> {
     let name = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -165,7 +175,7 @@ pub fn load(path: &Path) -> Result<Environment, String> {
     let pixels: Vec<[f32; 3]> = img
         .into_raw()
         .par_chunks_exact(3)
-        .map(|c| [clean(c[0]), clean(c[1]), clean(c[2])])
+        .map(|c| [clean(c[0]) * tint[0], clean(c[1]) * tint[1], clean(c[2]) * tint[2]])
         .collect();
 
     Environment::from_pixels(name, w, h, pixels)

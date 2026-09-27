@@ -11,6 +11,7 @@ mod instance;
 mod loaders;
 mod mesh;
 mod scene;
+pub mod subdiv;
 
 pub use blas::{Blas, Prim, Surface};
 pub use demo::demo_objects;

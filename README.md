@@ -89,6 +89,13 @@ Supported:
 - **Lights (UsdLux):** Rect, Disk, Sphere, Cylinder, Distant and point (`treatAsPoint` or zero
   radius); see *Lights and light sampling* below.
 - **DomeLight:** becomes the environment map (its texture, or its constant color if it has none).
+  - **Orientation:** the latlong map follows the UsdLux/OpenEXR convention, identical to
+    MoonRay's EnvLight (`uv2local` + `sLocalOrientation`): +Y at the top, image centre → +Z,
+    u = 0.25 → +X.
+  - **Transform:** the dome's full rotation is applied. A `DomeLight_1` with `poleAxis` "Z" (or
+    "scene" on a Z-up stage) gets USD's `OrientToStageUpAxis` correction (rotate X +90°).
+  - **Color:** `inputs:color` tints the texture.
+  - **Linear data:** EXR/HDR maps are always treated as linear.
 - **Cameras:** listed in the panel; click **View** to look through one.
 - **Stage hierarchy:** instead of a flat object list, the side panel shows the composed prim tree,
   like usdview. It includes Xforms, meshes, lights, cameras, material networks, and instance
@@ -126,6 +133,15 @@ Supported:
     they read as round fibres. Curves with normals are oriented ribbons.
   - **Placement:** curves live in BLASes like any geometry (instancing, visibility, local-space
     placement), and hits carry the fibre tangent.
+- **Subdivision surfaces:** meshes with `subdivisionScheme` catmullClark (and loop, treated the
+  same) are refined with Catmull-Clark (`rray-render/src/geom/subdiv.rs`) and projected onto the
+  limit surface.
+  - **Rules:** `interpolateBoundary` (edgeAndCorner / edgeOnly), semi-sharp creases and corners
+    (`crease*`, `corner*`), linear face-varying UVs.
+  - **Faces:** holes and GeomSubsets follow the original faces.
+  - **Normals:** come from the limit surface; authored normals are ignored, as USD specifies.
+  - **Level:** **USD: subdivision level** in the GUI, `-subd-level` in `rray`. Default 2; 0
+    renders the control cage.
 - **Time samples:** evaluated at the stage start frame. Pick another frame and hit
   **Reload at frame**.
 

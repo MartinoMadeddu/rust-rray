@@ -34,7 +34,10 @@ Options:
     -bucket n               Bucket size in pixels (default 32).
     -threads n              Number of threads (all by default).
     -max-triangles m        Import guard in millions of triangles (0 = unlimited, default).
+    -subd-level n           Catmull-Clark level for subdivision meshes (default 2, 0 = cage).
     -no-dome                Don't use the stage's DomeLight as environment.
+    -dome-rotate deg        Extra rotation of the DomeLight around the up axis (degrees).
+    -dome-pole auto|y|z     DomeLight pole axis: auto (USD spec, default), or force the dome's +Y / +Z.
     -info                   Verbose progress and statistics.
     -help, -h               Print this message.
 ";
@@ -52,7 +55,10 @@ struct Args {
     bucket: u32,
     threads: Option<usize>,
     max_triangles_m: usize,
+    subd_level: u32,
+    dome_pole: rray_usd::DomePole,
     use_dome: bool,
+    dome_rotate: f32,
     info: bool,
 }
 
@@ -70,7 +76,10 @@ fn parse_args() -> Result<Option<Args>, String> {
         bucket: 32,
         threads: None,
         max_triangles_m: 0,
+        subd_level: 2,
+        dome_pole: rray_usd::DomePole::Auto,
         use_dome: true,
+        dome_rotate: 0.0,
         info: false,
     };
     let mut it = std::env::args().skip(1);
@@ -106,7 +115,17 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-bucket" => a.bucket = num(value(&mut it, "-bucket")?, "-bucket")?,
             "-threads" => a.threads = Some(num(value(&mut it, "-threads")?, "-threads")?),
             "-max-triangles" => a.max_triangles_m = num(value(&mut it, "-max-triangles")?, "-max-triangles")?,
+            "-dome-pole" => {
+                a.dome_pole = match value(&mut it, "-dome-pole")?.to_ascii_lowercase().as_str() {
+                    "auto" => rray_usd::DomePole::Auto,
+                    "y" => rray_usd::DomePole::Y,
+                    "z" => rray_usd::DomePole::Z,
+                    other => return Err(format!("-dome-pole: expected auto, y or z, got `{other}`")),
+                }
+            }
+            "-subd-level" => a.subd_level = num(value(&mut it, "-subd-level")?, "-subd-level")?,
             "-no-dome" => a.use_dome = false,
+            "-dome-rotate" => a.dome_rotate = num(value(&mut it, "-dome-rotate")?, "-dome-rotate")?,
             "-info" => a.info = true,
             f if f.starts_with('-') => return Err(format!("unknown option `{arg}` (see -help)")),
             _ => {
@@ -157,7 +176,13 @@ fn main() -> ExitCode {
     let t0 = Instant::now();
     let frame = args.frame.or_else(|| frame_from_output(&output_path));
     log(&format!("Loading {}{}", input.display(), frame.map(|f| format!(" at frame {f}")).unwrap_or_default()));
-    let opts = SessionOptions { time: frame, max_triangles: args.max_triangles_m * 1_000_000, use_dome: args.use_dome };
+    let opts = SessionOptions {
+        time: frame,
+        max_triangles: args.max_triangles_m * 1_000_000,
+        subdiv_level: args.subd_level,
+        dome_pole: args.dome_pole,
+        use_dome: args.use_dome,
+    };
     let session = match Session::load_usd(&input, &opts, &mut log) {
         Ok(s) => s,
         Err(e) => {
@@ -210,7 +235,8 @@ fn main() -> ExitCode {
         bucket_size: args.bucket.max(8),
         ..RenderSettings::default()
     };
-    let settings = session.settings_for(base);
+    let mut settings = session.settings_for(base);
+    settings.env_rotation += args.dome_rotate;
     log(&format!(
         "Rendering {w}×{h}, {} spp, depth {}, {} sampler",
         settings.spp,

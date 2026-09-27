@@ -68,6 +68,8 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         skel_warned: false,
         emitted: 0,
         max_triangles: opts.max_triangles,
+        subdiv_level: opts.subdiv_level.min(6),
+        dome_pole: opts.dome_pole,
         aborted: false,
         warnings: Vec::new(),
     };

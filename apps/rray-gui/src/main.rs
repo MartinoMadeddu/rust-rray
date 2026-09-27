@@ -140,6 +140,10 @@ struct App {
     usd_apply_dome: bool,
     /// Import memory guard, in millions of triangles (0 = unlimited)
     usd_max_tris_m: u32,
+    /// Catmull-Clark level for subdivision meshes (0 = cage)
+    usd_subd_level: u32,
+    /// DomeLight pole handling for USD imports
+    usd_dome_pole: usd::DomePole,
     demo_ids: Vec<u32>,
 
     // Environment (HDRI)

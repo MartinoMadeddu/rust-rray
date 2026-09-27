@@ -34,7 +34,11 @@ pub struct RenderSettings {
 
     // Environment / IBL
     pub env_intensity: f32,
+    /// Extra rotation of the environment around +Y (degrees), on top of `env_orient`
     pub env_rotation: f32,
+    /// Environment orientation: row-major 3×3 rotation, environment → world
+    /// (a DomeLight's transform; identity for manually loaded maps)
+    pub env_orient: [f32; 9],
     pub env_background: bool,
     /// Environment light samples per shading point (next-event estimation)
     pub ibl_samples: u32,
@@ -83,6 +87,7 @@ impl Default for RenderSettings {
             ambient: 0.35,
             env_intensity: 1.0,
             env_rotation: 0.0,
+            env_orient: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
             env_background: true,
             ibl_samples: 1,
             textures: false,

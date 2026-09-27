@@ -24,13 +24,16 @@ pub struct SessionOptions {
     pub time: Option<f64>,
     /// Import memory guard (0 = unlimited)
     pub max_triangles: usize,
+    /// Catmull-Clark refinement level for subdivision meshes
+    pub subdiv_level: u32,
+    pub dome_pole: crate::DomePole,
     /// Use a DomeLight as the environment
     pub use_dome: bool,
 }
 
 impl Default for SessionOptions {
     fn default() -> Self {
-        Self { time: None, max_triangles: 0, use_dome: true }
+        Self { time: None, max_triangles: 0, subdiv_level: 2, dome_pole: crate::DomePole::Auto, use_dome: true }
     }
 }
 
@@ -55,7 +58,7 @@ impl Session {
     pub fn load_usd(path: &Path, opts: &SessionOptions, log: &mut dyn FnMut(&str)) -> Result<Session, String> {
         let t0 = Instant::now();
         render::warm_up();
-        let imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles })?;
+        let imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_level: opts.subdiv_level, dome_pole: opts.dome_pole })?;
         log(&format!(
             "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
             imp.nodes.len().saturating_sub(1),
@@ -93,7 +96,7 @@ impl Session {
         // DomeLight → environment (texture, or its constant color)
         let env = match (&imp.dome, opts.use_dome) {
             (Some(d), true) => match &d.texture {
-                Some(tex) => match envmap::load(tex) {
+                Some(tex) => match envmap::load_tinted(tex, d.color) {
                     Ok(e) => Some(Arc::new(e)),
                     Err(e) => {
                         warnings.push(format!("DomeLight texture: {e}"));
@@ -139,7 +142,8 @@ impl Session {
         }
         if let Some(d) = &self.dome {
             s.env_intensity = d.intensity.max(0.0);
-            s.env_rotation = d.yaw_deg;
+            s.env_orient = d.orientation;
+            s.env_rotation = 0.0;
         }
         s.ground = false;
         s.textures = true;

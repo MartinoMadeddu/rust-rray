@@ -2,6 +2,8 @@
 
 use crate::*;
 
+use rray_render::geom::subdiv::{catmull_clark, Boundary, SubdMesh, Tags};
+
 #[derive(Clone, Copy)]
 pub(crate) enum Interp {
     Vertex,
@@ -30,10 +32,63 @@ impl<'s> Ctx<'s> {
             .collect();
         let left_handed = self.attr_tok(prim, "orientation").as_deref() == Some("leftHanded");
 
-        // Normals: authored (any interpolation) or computed smooth for subdiv meshes
-        let authored = self.normals(prim, points.len(), indices.len(), counts.len());
-        let uvs = self.texcoords(prim, points.len(), indices.len(), counts.len());
+        // Normals and UVs as authored (any interpolation)
+        let mut authored = self.normals(prim, points.len(), indices.len(), counts.len());
+        let mut uvs = self.texcoords(prim, points.len(), indices.len(), counts.len());
         let scheme = self.attr_tok(prim, "subdivisionScheme").unwrap_or_else(|| "catmullClark".into());
+
+        // Subdivision surfaces: uniform Catmull-Clark + limit projection. USD says authored
+        // normals are ignored for subdivided meshes; normals come from the limit surface.
+        // `base_face` maps each refined face back to its base face (holes, GeomSubsets).
+        let mut base_face: Option<Vec<u32>> = None;
+        let subdivide = self.subdiv_level > 0
+            && matches!(scheme.as_str(), "catmullClark" | "loop")
+            && counts.iter().all(|&c| c >= 3)
+            && indices.iter().all(|&i| i >= 0 && (i as usize) < points.len());
+        let (points, counts, indices) = if subdivide {
+            let fv_uvs = uvs.as_ref().map(|(vals, interp)| {
+                let mut out = Vec::with_capacity(indices.len());
+                let mut cursor = 0usize;
+                for (f, &c) in counts.iter().enumerate() {
+                    for k in 0..c as usize {
+                        let fv = cursor + k;
+                        let v = match interp {
+                            Interp::Vertex => vals.get(indices[fv] as usize),
+                            Interp::FaceVarying => vals.get(fv),
+                            Interp::Uniform => vals.get(f),
+                            Interp::Constant => vals.first(),
+                        };
+                        out.push(v.copied().unwrap_or([0.0; 2]));
+                    }
+                    cursor += c as usize;
+                }
+                out
+            });
+            let boundary = match self.attr_tok(prim, "interpolateBoundary").as_deref() {
+                Some("none") => Boundary::None,
+                Some("edgeOnly") => Boundary::EdgeOnly,
+                _ => Boundary::EdgeAndCorner,
+            };
+            let base = SubdMesh {
+                points: points.clone(),
+                counts: counts.iter().map(|&c| c as u32).collect(),
+                indices: indices.iter().map(|&i| i as u32).collect(),
+                uvs: fv_uvs,
+                base_face: Vec::new(),
+            };
+            let refined = catmull_clark(&base, &self.subd_tags(prim), boundary, self.subdiv_level);
+            self.stats.subdivided += 1;
+            authored = None;
+            uvs = refined.uvs.map(|u| (u, Interp::FaceVarying));
+            base_face = Some(refined.base_face);
+            (
+                refined.points,
+                refined.counts.iter().map(|&c| c as i64).collect::<Vec<i64>>(),
+                refined.indices.iter().map(|&i| i as i64).collect::<Vec<i64>>(),
+            )
+        } else {
+            (points, counts, indices)
+        };
         let computed = (authored.is_none() && scheme != "none")
             .then(|| vertex_normals(&points, &counts, &indices));
 
@@ -62,8 +117,10 @@ impl<'s> Ctx<'s> {
             if cursor + c > indices.len() {
                 break;
             }
-            if c >= 3 && !holes.contains(&f) {
-                let bucket = face_bucket.get(&f).copied().unwrap_or(base_bucket);
+            // Holes and GeomSubsets refer to base faces
+            let bf = base_face.as_ref().map_or(f, |b| b[f] as usize);
+            if c >= 3 && !holes.contains(&bf) {
+                let bucket = face_bucket.get(&bf).copied().unwrap_or(base_bucket);
                 for k in 1..c - 1 {
                     let (f0, f1, f2) = if left_handed {
                         (cursor, cursor + k + 1, cursor + k)
@@ -117,6 +174,34 @@ impl<'s> Ctx<'s> {
             let key = if i == base_bucket { base_key.clone() } else { Some(subsets[i].1.clone()) };
             out.batches.push(Batch { key, part, node: self.cur_node, xform: place });
         }
+    }
+
+    /// Subdivision creases and corners (USD sharpness 10 ≈ infinitely sharp).
+    pub(crate) fn subd_tags(&self, prim: &Prim) -> Tags {
+        let ints = |n: &str| self.attr(prim, n).and_then(int_array).unwrap_or_default();
+        let floats = |n: &str| self.attr(prim, n).and_then(float_array).unwrap_or_default();
+        let (crease_idx, crease_len, crease_sharp) = (ints("creaseIndices"), ints("creaseLengths"), floats("creaseSharpnesses"));
+        let mut tags = Tags::default();
+        // Sharpness is either one per crease or one per crease edge
+        let per_edge = crease_sharp.len() != crease_len.len();
+        let (mut cursor, mut edge_k) = (0usize, 0usize);
+        for (k, &len) in crease_len.iter().enumerate() {
+            let len = len.max(0) as usize;
+            for j in 0..len.saturating_sub(1) {
+                if cursor + j + 1 >= crease_idx.len() {
+                    break;
+                }
+                let s = if per_edge { crease_sharp.get(edge_k) } else { crease_sharp.get(k) }.copied().unwrap_or(0.0);
+                tags.creases.push((crease_idx[cursor + j] as u32, crease_idx[cursor + j + 1] as u32, s));
+                edge_k += 1;
+            }
+            cursor += len;
+        }
+        let corner_sharp = floats("cornerSharpnesses");
+        for (k, &v) in ints("cornerIndices").iter().enumerate() {
+            tags.corners.push((v as u32, corner_sharp.get(k).copied().unwrap_or(0.0)));
+        }
+        tags
     }
 
     pub(crate) fn normals(&self, prim: &Prim, n_points: usize, n_fv: usize, n_faces: usize) -> Option<(Vec<[f32; 3]>, Interp)> {

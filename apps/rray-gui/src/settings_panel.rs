@@ -192,6 +192,7 @@ impl App {
                 self.env = None;
                 self.env_texture = None;
                 self.settings.sun_enabled = true;
+                self.settings.env_orient = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
                 self.dirty = true;
             }
         });
