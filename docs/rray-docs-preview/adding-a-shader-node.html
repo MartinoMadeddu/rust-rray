@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Adding a shader node - rray</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { --sidebar-width: 300px; --bg:#fff; --fg:#000; --sidebar-bg:#fafafa; --sidebar-fg:#000;
+  --sidebar-active:#1f1fff; --links:#20609f; --inline-code:#301900; --quote-bg:#f1f6fc; --quote-border:#e6f0fb;
+  --table-border:#e8e8e8; --table-header:#ececec; --table-alt:#f7f7f7; --icons:#747474; --code-bg:#f6f7f6; }
+body.navy { --bg:#161923; --fg:#bcbdd0; --sidebar-bg:#282d3f; --sidebar-fg:#c8c9db; --sidebar-active:#2b79a2;
+  --links:#2b79a2; --inline-code:#c5c8c6; --quote-bg:#262625; --quote-border:#434343; --table-border:#2f3549;
+  --table-header:#282d3f; --table-alt:#1e2130; --icons:#737480; --code-bg:#1d1f21; }
+* { box-sizing:border-box; }
+html,body { margin:0; font-family:"Open Sans",-apple-system,"Segoe UI",Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); font-size:1.6rem; }
+html { font-size:62.5%; }
+.sidebar { position:fixed; left:0; top:0; bottom:0; width:var(--sidebar-width); background:var(--sidebar-bg); color:var(--sidebar-fg);
+  overflow-y:auto; padding:10px 10px 10px 10px; font-size:1.4rem; }
+.sidebar ol { list-style:none; margin:0; padding:0; }
+.chapter-item { margin:0; padding:0.6rem 0 0.6rem 1rem; line-height:1.9rem; }
+.chapter-item a { color:var(--sidebar-fg); text-decoration:none; }
+.chapter-item a.active { color:var(--sidebar-active); }
+.draft-item { opacity:0.5; }
+.part-title { margin:1.6rem 0 0.4rem 1rem; font-weight:bold; font-size:1.4rem; opacity:0.8; }
+.page { margin-left:var(--sidebar-width); }
+.menu-bar { position:sticky; top:0; height:50px; display:flex; align-items:center; justify-content:space-between;
+  background:var(--bg); border-bottom:1px solid var(--table-border); padding:0 10px; z-index:10; }
+.menu-title { font-size:2rem; font-weight:200; }
+.icon { color:var(--icons); background:none; border:none; font-size:1.8rem; cursor:pointer; padding:0 8px; }
+main { max-width:750px; margin:0 auto; padding:0 15px 60px; line-height:1.45; }
+h1,h2,h3 { font-weight:normal; }
+h1 { margin-top:2.5rem; } h2 { margin-top:2.5rem; } h3 { margin-top:2.5rem; }
+a.header { color:inherit; text-decoration:none; }
+a { color:var(--links); text-decoration:none; } a:hover { text-decoration:underline; }
+a.draft { color:var(--links); opacity:0.6; cursor:default; }
+code { font-family:"Source Code Pro",Consolas,Menlo,monospace; font-size:0.875em; color:var(--inline-code); }
+pre { background:var(--code-bg); padding:0.8em 1em; border-radius:3px; overflow-x:auto; }
+pre code { color:var(--fg); font-size:0.875em; }
+table { border-collapse:collapse; margin:0 auto 1.5em; width:100%; }
+table td, table th { padding:3px 20px; border:1px solid var(--table-border); text-align:left; vertical-align:top; }
+table thead th { background:var(--table-header); font-weight:700; }
+table tbody tr:nth-child(2n) { background:var(--table-alt); }
+blockquote { margin:20px 0; padding:0 20px; background:var(--quote-bg); border-top:0.1em solid var(--quote-border);
+  border-bottom:0.1em solid var(--quote-border); }
+.nav-chapters { position:fixed; top:50px; bottom:0; width:90px; display:flex; align-items:center; justify-content:center;
+  font-size:2.5em; color:var(--icons); text-decoration:none; }
+.nav-prev { left:var(--sidebar-width); } .nav-next { right:0; }
+.banner { background:#fff8d6; color:#5b4a00; font-size:1.3rem; padding:6px 12px; text-align:center; }
+body.navy .banner { background:#3a3520; color:#f0e3a0; }
+</style>
+</head>
+<body>
+<nav class="sidebar"><ol><li class="chapter-item"><a href="index.html">Introduction</a></li>
+<li class="part-title">User guide</li>
+<li class="chapter-item"><a href="getting-started.html"><strong>1.</strong> Getting started</a></li>
+<li class="chapter-item"><a href="cli.html"><strong>2.</strong> The <code>rray</code> command line</a></li>
+<li class="chapter-item"><a href="gui.html"><strong>3.</strong> The GUI</a></li>
+<li class="chapter-item"><a href="usd.html"><strong>4.</strong> USD support</a></li>
+<li class="chapter-item"><a href="materials.html"><strong>5.</strong> Materials (OpenPBR)</a></li>
+<li class="chapter-item" style="padding-left:2.4rem"><a href="textures.html"><strong>5.1.</strong> Textures and shader networks</a></li>
+<li class="chapter-item"><a href="lights.html"><strong>6.</strong> Lights</a></li>
+<li class="chapter-item"><a href="rendering.html"><strong>7.</strong> Rendering and output</a></li>
+<li class="part-title">Developer guide</li>
+<li class="chapter-item"><a href="architecture.html"><strong>8.</strong> Architecture</a></li>
+<li class="chapter-item"><a class="active" href="adding-a-shader-node.html"><strong>9.</strong> Adding a shader node</a></li>
+<li class="chapter-item"><a href="limitations.html"><strong>10.</strong> Known limitations and roadmap</a></li></ol></nav>
+<div class="page">
+  <div class="menu-bar">
+    <div><button class="icon" title="Theme" onclick="toggleTheme()">&#9728;</button></div>
+    <div class="menu-title">rray</div>
+    <div></div>
+  </div>
+  <div class="banner">Static preview of the rray guide. The real site (with search) is built from <code>docs/</code> with <code>mdbook build docs</code>.</div>
+  <a class="nav-chapters nav-prev" href="architecture.html" title="Previous chapter">&#10094;</a><a class="nav-chapters nav-next" href="limitations.html" title="Next chapter">&#10095;</a>
+  <main>
+<h1 id="adding-a-shader-node"><a class="header" href="#adding-a-shader-node">Adding a shader node</a></h1>
+<p>This walks through adding a MaterialX node to the shading networks, using <code>ND_invert_*</code>
+(<code>out = amount − in</code>) as the example. The same pattern applies to any math or utility node.</p>
+<h2 id="1-add-the-node-to-the-renderer"><a class="header" href="#1-add-the-node-to-the-renderer">1. Add the node to the renderer</a></h2>
+<p>Shading networks live in <code>crates/rray-render/src/shading/network.rs</code>. Add a variant to <code>Node</code>:</p>
+<pre><code class="language-rust">/// ND_invert_*: amount − in
+Invert { input: Input, amount: Input },
+</code></pre>
+<p>Evaluate it in <code>ShadingNetwork::eval_node</code>. Values are <code>[f32; 4]</code>: floats are broadcast, colours
+use <code>xyz</code>.</p>
+<pre><code class="language-rust">Node::Invert { input, amount } =&gt; map2(ev(amount), ev(input), |a, x| a - x),
+</code></pre>
+<p>Add it to <code>collect_textures</code> so the GUI can show which textures feed a binding:</p>
+<pre><code class="language-rust">Node::Invert { input, amount } =&gt; {
+    self.collect_textures(input, out, d);
+    self.collect_textures(amount, out, d);
+}
+</code></pre>
+<h2 id="2-translate-it-from-usd"><a class="header" href="#2-translate-it-from-usd">2. Translate it from USD</a></h2>
+<p>Shader graphs are translated in <code>crates/rray-usd/src/materialx.rs</code>. In <code>build_node</code>, match the
+MaterialX node id and read its inputs with <code>input_or</code>, giving the MaterialX default for
+unconnected inputs:</p>
+<pre><code class="language-rust">} else if id.starts_with(&quot;ND_invert_&quot;) {
+    Node::Invert {
+        input: self.input_or(b, src, &quot;inputs:in&quot;, d, [0.0; 4]),
+        amount: self.input_or(b, src, &quot;inputs:amount&quot;, d, [1.0; 4]),
+    }
+</code></pre>
+<p><code>input_or</code> follows connections recursively, so upstream nodes are built automatically.
+Unknown ids fall through to the "unsupported node" import note, which is how you'll know if an id
+doesn't match.</p>
+<h2 id="3-document-and-test"><a class="header" href="#3-document-and-test">3. Document and test</a></h2>
+<ul>
+<li>Add the node to the table in <a href="textures.html#shader-networks">Textures and shader networks</a>.</li>
+<li>Test with a small <code>.usda</code> that feeds an image through the node into <code>base_color</code>. Render it
+  with <code>rray -info</code> and check the import notes for unsupported nodes.</li>
+</ul>
+<h2 id="where-other-extensions-go"><a class="header" href="#where-other-extensions-go">Where other extensions go</a></h2>
+<table>
+<thead>
+<tr>
+<th>To add…</th>
+<th>Start in</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A material lobe or OpenPBR feature</td>
+<td><code>rray-render/src/shading/openpbr.rs</code> (lobe stack), plus a lobe module next to <code>microfacet.rs</code></td>
+</tr>
+<tr>
+<td>A light type</td>
+<td><code>rray-render/src/lights/shapes.rs</code> (sampling, pdf, intersection), <code>lights/mod.rs</code> (bounds, emission), <code>rray-usd/src/usdlux.rs</code> (import)</td>
+</tr>
+<tr>
+<td>A geometry type</td>
+<td><code>rray-render/src/geom/</code> (primitive storage + <code>Blas::intersect</code> / <code>surface</code>), then its USD translator in <code>rray-usd</code></td>
+</tr>
+<tr>
+<td>A USD attribute</td>
+<td>The matching <code>rray-usd</code> module; shared helpers are in <code>values.rs</code> and <code>xform.rs</code></td>
+</tr>
+<tr>
+<td>A render setting</td>
+<td><code>rray-render/src/render/settings.rs</code>, then the GUI (<code>settings_panel.rs</code>) and CLI (<code>apps/rray/src/main.rs</code>)</td>
+</tr>
+</tbody>
+</table>
+  </main>
+</div>
+<script>
+function toggleTheme(){document.body.classList.toggle('navy');localStorage.setItem('rray-theme',document.body.classList.contains('navy')?'navy':'light');}
+if(localStorage.getItem('rray-theme')==='navy')document.body.classList.add('navy');
+</script>
+</body></html>

@@ -90,12 +90,58 @@ Everything is an **instance of a BLAS** (bottom-level acceleration structure):
 Visibility changes and edits only rebuild the top-level BVH; BLASes are built once, in the
 loading worker.
 
-## Ray traversal
+## Curve primitives
 
-`accel::FlatBvh` has its own builder: parallel **binned SAH** (16 bins, all three axes), with
-subtrees built concurrently via `rayon::join` and bounds and binning computed in parallel chunks
-for large nodes. It needs about 60 bytes of transient memory per primitive, and flattens into
-32-byte nodes with small leaves and primitives reordered into leaf order.
+Curves follow the layout MoonRay and Embree use for production grooms:
+
+| Data | Size | Notes |
+|---|---|---|
+| Control vertices `[x, y, z, radius]` | 16 B per vertex | Native basis (linear, Bézier, B-spline, Catmull-Rom). Pinned phantom points and periodic wrap-around vertices are written out once. |
+| Ribbon normals | 12 B per vertex | Only for curves with authored `normals`. |
+| Curve table (first vertex, segment count) | 8 B per curve | Gives each hit its position along the whole curve. |
+| Segment record | 16 B per piece | Points at the segment's first vertex; up to 3 pieces per segment. |
+| BVH | ~16 B per piece | |
+
+A curve primitive record is encoded as:
+
+```text
+v[0] = 0xFFF0_0000 | piece << 4 | pieces    (marks a curve piece)
+v[1] = first vertex of the segment's window
+v[2] = curve index
+part = BLAS part (basis, oriented flag, material)
+```
+
+Every segment is a window of consecutive vertices: 2 for linear curves, 4 for cubic ones, advancing
+by 1 vertex (by 3 for Bézier). While a ray tests a piece, the window is converted to a cubic Bézier
+(positions and radius with the same basis matrix), restricted to the piece's sub-range, and
+intersected in a ray-aligned frame with recursive subdivision (after PBRT-v4). Hits report the
+parameter over the whole segment, so shading doesn't depend on how it was split.
+
+Pieces trade memory for traversal speed. Long, thin segments (typical for hair) get tighter boxes
+when split, but each piece costs a record and BVH space. The limit is `MAX_PIECES = 3` in
+`geom/curves.rs`. Oriented bounding boxes for curve leaves, which Embree uses for hair, would
+tighten bounds without splitting.
+
+## BVH construction
+
+All BVHs (mesh and curve BLASes, the top-level instance BVH, the light intersection BVH) are
+built by `accel::FlatBvh::build_boxes`, a **parallel binned-SAH** builder:
+
+1. Compute primitive centroids (in parallel).
+2. At each node, compute the bounds of the primitives and of their centroids. Nodes with more
+   than 128 K primitives do this in parallel chunks.
+3. Bin the centroids into 16 bins on **each** axis (again in parallel chunks for large nodes),
+   and pick the split with the lowest surface-area-heuristic cost.
+4. Stop at ≤ 4 primitives, or at ≤ 8 when the best split isn't cheaper than a leaf. Nodes whose
+   centroids all coincide are split in the middle.
+5. Partition the index array in place and recurse. Halves with more than 4096 primitives build
+   concurrently with `rayon::join`.
+6. Flatten into 32-byte nodes with children adjacent, and reorder primitives into leaf order.
+
+Transient memory is about 60 bytes per primitive: a box, a centroid, an index and the temporary
+build tree. That's roughly a third of what the `bvh` crate's builder needed.
+
+## Ray traversal
 
 - **Closest hit**: fixed stack, both children tested, near child first. Each stacked node keeps
   its entry distance and is skipped once a closer hit exists.
@@ -107,6 +153,8 @@ The same code serves the top level and every BLAS; callers supply the leaf test 
 
 - The GUI thread only runs the UI. Loading, BVH builds, texture loading and rendering run on a
   rayon thread pool, and results come back over a channel.
+- BVH builds are parallel inside each build (subtrees via `rayon::join`), and BLASes for different
+  prototypes and chunks build concurrently at import.
 - A USD `Stage` is not thread-safe, so a load runs on one worker. Only the translated
   result crosses threads, and BLAS builds then fan out in parallel.
 - Renders take buckets from a shared counter in spiral order; interaction previews use rayon's

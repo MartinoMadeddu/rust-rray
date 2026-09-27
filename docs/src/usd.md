@@ -65,7 +65,8 @@ vertices, converted to Bézier only while a ray tests it. Long, thin segments ge
 for tighter bounds, all referencing the same vertices.
 
 Memory is roughly **16 bytes per control vertex + 30–100 bytes per segment** (record plus BVH),
-so a production groom costs a few GB rather than tens.
+so a production groom costs a few GB rather than tens. See [Architecture › Curve primitives](architecture.md#curve-primitives)
+for the layout.
 
 | Attribute | Support |
 |---|---|

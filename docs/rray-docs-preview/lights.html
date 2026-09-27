@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Lights - rray</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { --sidebar-width: 300px; --bg:#fff; --fg:#000; --sidebar-bg:#fafafa; --sidebar-fg:#000;
+  --sidebar-active:#1f1fff; --links:#20609f; --inline-code:#301900; --quote-bg:#f1f6fc; --quote-border:#e6f0fb;
+  --table-border:#e8e8e8; --table-header:#ececec; --table-alt:#f7f7f7; --icons:#747474; --code-bg:#f6f7f6; }
+body.navy { --bg:#161923; --fg:#bcbdd0; --sidebar-bg:#282d3f; --sidebar-fg:#c8c9db; --sidebar-active:#2b79a2;
+  --links:#2b79a2; --inline-code:#c5c8c6; --quote-bg:#262625; --quote-border:#434343; --table-border:#2f3549;
+  --table-header:#282d3f; --table-alt:#1e2130; --icons:#737480; --code-bg:#1d1f21; }
+* { box-sizing:border-box; }
+html,body { margin:0; font-family:"Open Sans",-apple-system,"Segoe UI",Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); font-size:1.6rem; }
+html { font-size:62.5%; }
+.sidebar { position:fixed; left:0; top:0; bottom:0; width:var(--sidebar-width); background:var(--sidebar-bg); color:var(--sidebar-fg);
+  overflow-y:auto; padding:10px 10px 10px 10px; font-size:1.4rem; }
+.sidebar ol { list-style:none; margin:0; padding:0; }
+.chapter-item { margin:0; padding:0.6rem 0 0.6rem 1rem; line-height:1.9rem; }
+.chapter-item a { color:var(--sidebar-fg); text-decoration:none; }
+.chapter-item a.active { color:var(--sidebar-active); }
+.draft-item { opacity:0.5; }
+.part-title { margin:1.6rem 0 0.4rem 1rem; font-weight:bold; font-size:1.4rem; opacity:0.8; }
+.page { margin-left:var(--sidebar-width); }
+.menu-bar { position:sticky; top:0; height:50px; display:flex; align-items:center; justify-content:space-between;
+  background:var(--bg); border-bottom:1px solid var(--table-border); padding:0 10px; z-index:10; }
+.menu-title { font-size:2rem; font-weight:200; }
+.icon { color:var(--icons); background:none; border:none; font-size:1.8rem; cursor:pointer; padding:0 8px; }
+main { max-width:750px; margin:0 auto; padding:0 15px 60px; line-height:1.45; }
+h1,h2,h3 { font-weight:normal; }
+h1 { margin-top:2.5rem; } h2 { margin-top:2.5rem; } h3 { margin-top:2.5rem; }
+a.header { color:inherit; text-decoration:none; }
+a { color:var(--links); text-decoration:none; } a:hover { text-decoration:underline; }
+a.draft { color:var(--links); opacity:0.6; cursor:default; }
+code { font-family:"Source Code Pro",Consolas,Menlo,monospace; font-size:0.875em; color:var(--inline-code); }
+pre { background:var(--code-bg); padding:0.8em 1em; border-radius:3px; overflow-x:auto; }
+pre code { color:var(--fg); font-size:0.875em; }
+table { border-collapse:collapse; margin:0 auto 1.5em; width:100%; }
+table td, table th { padding:3px 20px; border:1px solid var(--table-border); text-align:left; vertical-align:top; }
+table thead th { background:var(--table-header); font-weight:700; }
+table tbody tr:nth-child(2n) { background:var(--table-alt); }
+blockquote { margin:20px 0; padding:0 20px; background:var(--quote-bg); border-top:0.1em solid var(--quote-border);
+  border-bottom:0.1em solid var(--quote-border); }
+.nav-chapters { position:fixed; top:50px; bottom:0; width:90px; display:flex; align-items:center; justify-content:center;
+  font-size:2.5em; color:var(--icons); text-decoration:none; }
+.nav-prev { left:var(--sidebar-width); } .nav-next { right:0; }
+.banner { background:#fff8d6; color:#5b4a00; font-size:1.3rem; padding:6px 12px; text-align:center; }
+body.navy .banner { background:#3a3520; color:#f0e3a0; }
+</style>
+</head>
+<body>
+<nav class="sidebar"><ol><li class="chapter-item"><a href="index.html">Introduction</a></li>
+<li class="part-title">User guide</li>
+<li class="chapter-item"><a href="getting-started.html"><strong>1.</strong> Getting started</a></li>
+<li class="chapter-item"><a href="cli.html"><strong>2.</strong> The <code>rray</code> command line</a></li>
+<li class="chapter-item"><a href="gui.html"><strong>3.</strong> The GUI</a></li>
+<li class="chapter-item"><a href="usd.html"><strong>4.</strong> USD support</a></li>
+<li class="chapter-item"><a href="materials.html"><strong>5.</strong> Materials (OpenPBR)</a></li>
+<li class="chapter-item" style="padding-left:2.4rem"><a href="textures.html"><strong>5.1.</strong> Textures and shader networks</a></li>
+<li class="chapter-item"><a class="active" href="lights.html"><strong>6.</strong> Lights</a></li>
+<li class="chapter-item"><a href="rendering.html"><strong>7.</strong> Rendering and output</a></li>
+<li class="part-title">Developer guide</li>
+<li class="chapter-item"><a href="architecture.html"><strong>8.</strong> Architecture</a></li>
+<li class="chapter-item"><a href="adding-a-shader-node.html"><strong>9.</strong> Adding a shader node</a></li>
+<li class="chapter-item"><a href="limitations.html"><strong>10.</strong> Known limitations and roadmap</a></li></ol></nav>
+<div class="page">
+  <div class="menu-bar">
+    <div><button class="icon" title="Theme" onclick="toggleTheme()">&#9728;</button></div>
+    <div class="menu-title">rray</div>
+    <div></div>
+  </div>
+  <div class="banner">Static preview of the rray guide. The real site (with search) is built from <code>docs/</code> with <code>mdbook build docs</code>.</div>
+  <a class="nav-chapters nav-prev" href="textures.html" title="Previous chapter">&#10094;</a><a class="nav-chapters nav-next" href="rendering.html" title="Next chapter">&#10095;</a>
+  <main>
+<h1 id="lights"><a class="header" href="#lights">Lights</a></h1>
+<p>rray implements the UsdLux light types as physically based emitters. Lights are importance
+sampled, intersectable (so they appear in reflections), and combined with BSDF sampling by
+multiple importance sampling.</p>
+<h2 id="units"><a class="header" href="#units">Units</a></h2>
+<p>Following UsdLux:</p>
+<ul>
+<li><strong>Radiance</strong> = <code>intensity</code> × 2^<code>exposure</code> × <code>color</code>.</li>
+<li><code>enableColorTemperature</code> / <code>colorTemperature</code> multiply the colour by a blackbody colour
+  relative to D65, so 6500 K is white, lower is warmer and higher is cooler.</li>
+<li><code>normalize</code> divides by the light's world-space surface area, so resizing the light doesn't
+  change its power.</li>
+<li><strong>ShapingAPI</strong>: <code>shaping:cone:angle</code>, <code>shaping:cone:softness</code> and <code>shaping:focus</code> shape the
+  emission around the light's −Z axis (spotlights).</li>
+</ul>
+<p><strong>DistantLight</strong> intensity is treated as irradiance. <strong>USD light scale</strong> in the GUI scales all
+stage lights, useful when a DCC's units differ.</p>
+<h2 id="light-types"><a class="header" href="#light-types">Light types</a></h2>
+<table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Shape</th>
+<th>Sampling</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>RectLight</strong></td>
+<td><code>width</code> × <code>height</code>, one-sided along −Z</td>
+<td>Spherical rectangle sampling (Ureña et al. 2013), uniform in solid angle; area sampling when tiny or skewed.</td>
+</tr>
+<tr>
+<td><strong>DiskLight</strong></td>
+<td><code>radius</code>, one-sided along −Z</td>
+<td>Area sampling converted to solid angle.</td>
+</tr>
+<tr>
+<td><strong>SphereLight</strong></td>
+<td><code>radius</code></td>
+<td>Spherical-cap (cone) sampling from outside; area sampling from inside.</td>
+</tr>
+<tr>
+<td>Point (<code>treatAsPoint</code>, or radius 0)</td>
+<td>—</td>
+<td>Delta light.</td>
+</tr>
+<tr>
+<td><strong>CylinderLight</strong></td>
+<td><code>length</code> along X, <code>radius</code></td>
+<td>Area sampling on the side (no caps).</td>
+</tr>
+<tr>
+<td><strong>DistantLight</strong></td>
+<td><code>angle</code></td>
+<td>Cone sampling within the angle; sampled at every hit.</td>
+</tr>
+<tr>
+<td><strong>DomeLight</strong> / <strong>DomeLight_1</strong></td>
+<td>—</td>
+<td>The environment map; see below.</td>
+</tr>
+</tbody>
+</table>
+<p>Rect and disk lights take their emission direction from their edges, so mirrored transforms
+stay consistent.</p>
+<h2 id="choosing-a-light-the-light-bvh"><a class="header" href="#choosing-a-light-the-light-bvh">Choosing a light: the light BVH</a></h2>
+<p>Scenes can have many lights, and testing every light at every hit would make cost grow linearly
+with their number. Instead, local lights are organised in a <strong>light BVH</strong> (after PBRT-v4's
+<code>BVHLightSampler</code>, based on Estevez &amp; Kulla 2018):</p>
+<ul>
+<li>Each light gets <strong>bounds</strong>: a box, its power, a cone bounding its emission normals, and an
+  emission falloff angle (90° for an area light, narrower with a ShapingAPI cone).</li>
+<li>Nodes hold the union of their children's bounds. The tree is built to minimise PBRT's cost
+  (power × emission solid angle × box area).</li>
+<li>At a shading point the tree is walked from the root. At each node a child is chosen in
+  proportion to its <strong>importance</strong>: power over squared distance, reduced by how far its emission
+  cone faces away and how far the surface faces away. Nearby, facing, bright lights get the
+  samples.</li>
+<li>Each light's path through the tree is stored, so the probability of choosing a given light at
+  a given point can be recomputed exactly for MIS.</li>
+</ul>
+<p><strong>Light samples / hit</strong> (GUI) sets how many lights are chosen per shading point.</p>
+<p>Distant lights and the built-in sun are few and at infinity, so they're sampled directly at every
+hit.</p>
+<h2 id="mis-and-visibility"><a class="header" href="#mis-and-visibility">MIS and visibility</a></h2>
+<p>Area lights are intersectable. When a BSDF-sampled ray hits a light, its emission is added with
+a power-heuristic weight against light sampling, and vice versa. This keeps both glossy
+reflections of lights and soft lighting from large lights clean.</p>
+<ul>
+<li>Lights are <strong>always visible in reflections</strong>.</li>
+<li>Lights are <strong>hidden from camera rays</strong> by default. Enable <strong>Area lights visible to camera</strong>
+  in the GUI, or set <code>karma:light:renderlightgeo</code> on a light.</li>
+<li>Lights don't cast shadows onto each other or block rays.</li>
+</ul>
+<h2 id="domelight-and-environment-maps"><a class="header" href="#domelight-and-environment-maps">DomeLight and environment maps</a></h2>
+<p>A DomeLight becomes the environment light. Its texture (or constant colour) is importance
+sampled in proportion to luminance, and combined with BSDF sampling by MIS.</p>
+<table>
+<thead>
+<tr>
+<th>Aspect</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Texture</td>
+<td>Equirectangular (latlong) EXR/HDR, <strong>always linear</strong>. <code>inputs:color</code> tints it.</td>
+</tr>
+<tr>
+<td>Intensity</td>
+<td><code>intensity</code> × 2^<code>exposure</code>, no normalisation (as MoonRay's EnvLight).</td>
+</tr>
+<tr>
+<td>Orientation</td>
+<td>The UsdLux / OpenEXR latlong convention, identical to MoonRay's EnvLight: +Y at the top row, the image centre facing +Z, a quarter from the left facing +X. The dome's full transform rotation is applied.</td>
+</tr>
+<tr>
+<td>Pole axis</td>
+<td>See below.</td>
+</tr>
+<tr>
+<td>No texture</td>
+<td>The dome's constant colour.</td>
+</tr>
+<tr>
+<td>No DomeLight</td>
+<td>A procedural sky (<strong>Sky intensity</strong> in the GUI).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="dome-pole"><a class="header" href="#dome-pole">Dome pole</a></h3>
+<p>USD's <code>DomeLight_1</code> has a <code>poleAxis</code> attribute: with <code>"scene"</code> (the default) on a Z-up stage,
+the map's pole should point along +Z. Not every pipeline applies that correction. The pole
+option chooses the behaviour:</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Y</strong> (default)</td>
+<td>The pole stays on the dome's +Y axis, whatever the stage's up axis. This matches the MoonRay reference renders this project is validated against.</td>
+</tr>
+<tr>
+<td><strong>Auto</strong></td>
+<td>The USD spec: <code>DomeLight_1</code> with <code>poleAxis</code> "Z", or "scene" on a Z-up stage, is rotated so its pole is +Z (USD's <code>OrientToStageUpAxis</code> correction).</td>
+</tr>
+<tr>
+<td><strong>Z</strong></td>
+<td>Always rotate the pole to +Z.</td>
+</tr>
+</tbody>
+</table>
+<p>Set it with <strong>USD: dome pole</strong> in the GUI (applies on load / reload) or <code>-dome-pole</code> on the
+command line. <strong>Rotation°</strong> / <code>-dome-rotate</code> add an extra spin around the up axis.</p>
+<h3 id="manually-loaded-hdris"><a class="header" href="#manually-loaded-hdris">Manually loaded HDRIs</a></h3>
+<p><strong>Load HDRI…</strong> in the GUI uses the same latlong convention with no dome transform; <strong>Rotation°</strong>
+turns it.</p>
+<h2 id="not-yet-supported"><a class="header" href="#not-yet-supported">Not yet supported</a></h2>
+<p>Mesh / geometry lights, portal lights, RectLight textures, IES profiles and light linking.</p>
+  </main>
+</div>
+<script>
+function toggleTheme(){document.body.classList.toggle('navy');localStorage.setItem('rray-theme',document.body.classList.contains('navy')?'navy':'light');}
+if(localStorage.getItem('rray-theme')==='navy')document.body.classList.add('navy');
+</script>
+</body></html>

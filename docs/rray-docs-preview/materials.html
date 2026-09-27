@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Materials (OpenPBR) - rray</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { --sidebar-width: 300px; --bg:#fff; --fg:#000; --sidebar-bg:#fafafa; --sidebar-fg:#000;
+  --sidebar-active:#1f1fff; --links:#20609f; --inline-code:#301900; --quote-bg:#f1f6fc; --quote-border:#e6f0fb;
+  --table-border:#e8e8e8; --table-header:#ececec; --table-alt:#f7f7f7; --icons:#747474; --code-bg:#f6f7f6; }
+body.navy { --bg:#161923; --fg:#bcbdd0; --sidebar-bg:#282d3f; --sidebar-fg:#c8c9db; --sidebar-active:#2b79a2;
+  --links:#2b79a2; --inline-code:#c5c8c6; --quote-bg:#262625; --quote-border:#434343; --table-border:#2f3549;
+  --table-header:#282d3f; --table-alt:#1e2130; --icons:#737480; --code-bg:#1d1f21; }
+* { box-sizing:border-box; }
+html,body { margin:0; font-family:"Open Sans",-apple-system,"Segoe UI",Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); font-size:1.6rem; }
+html { font-size:62.5%; }
+.sidebar { position:fixed; left:0; top:0; bottom:0; width:var(--sidebar-width); background:var(--sidebar-bg); color:var(--sidebar-fg);
+  overflow-y:auto; padding:10px 10px 10px 10px; font-size:1.4rem; }
+.sidebar ol { list-style:none; margin:0; padding:0; }
+.chapter-item { margin:0; padding:0.6rem 0 0.6rem 1rem; line-height:1.9rem; }
+.chapter-item a { color:var(--sidebar-fg); text-decoration:none; }
+.chapter-item a.active { color:var(--sidebar-active); }
+.draft-item { opacity:0.5; }
+.part-title { margin:1.6rem 0 0.4rem 1rem; font-weight:bold; font-size:1.4rem; opacity:0.8; }
+.page { margin-left:var(--sidebar-width); }
+.menu-bar { position:sticky; top:0; height:50px; display:flex; align-items:center; justify-content:space-between;
+  background:var(--bg); border-bottom:1px solid var(--table-border); padding:0 10px; z-index:10; }
+.menu-title { font-size:2rem; font-weight:200; }
+.icon { color:var(--icons); background:none; border:none; font-size:1.8rem; cursor:pointer; padding:0 8px; }
+main { max-width:750px; margin:0 auto; padding:0 15px 60px; line-height:1.45; }
+h1,h2,h3 { font-weight:normal; }
+h1 { margin-top:2.5rem; } h2 { margin-top:2.5rem; } h3 { margin-top:2.5rem; }
+a.header { color:inherit; text-decoration:none; }
+a { color:var(--links); text-decoration:none; } a:hover { text-decoration:underline; }
+a.draft { color:var(--links); opacity:0.6; cursor:default; }
+code { font-family:"Source Code Pro",Consolas,Menlo,monospace; font-size:0.875em; color:var(--inline-code); }
+pre { background:var(--code-bg); padding:0.8em 1em; border-radius:3px; overflow-x:auto; }
+pre code { color:var(--fg); font-size:0.875em; }
+table { border-collapse:collapse; margin:0 auto 1.5em; width:100%; }
+table td, table th { padding:3px 20px; border:1px solid var(--table-border); text-align:left; vertical-align:top; }
+table thead th { background:var(--table-header); font-weight:700; }
+table tbody tr:nth-child(2n) { background:var(--table-alt); }
+blockquote { margin:20px 0; padding:0 20px; background:var(--quote-bg); border-top:0.1em solid var(--quote-border);
+  border-bottom:0.1em solid var(--quote-border); }
+.nav-chapters { position:fixed; top:50px; bottom:0; width:90px; display:flex; align-items:center; justify-content:center;
+  font-size:2.5em; color:var(--icons); text-decoration:none; }
+.nav-prev { left:var(--sidebar-width); } .nav-next { right:0; }
+.banner { background:#fff8d6; color:#5b4a00; font-size:1.3rem; padding:6px 12px; text-align:center; }
+body.navy .banner { background:#3a3520; color:#f0e3a0; }
+</style>
+</head>
+<body>
+<nav class="sidebar"><ol><li class="chapter-item"><a href="index.html">Introduction</a></li>
+<li class="part-title">User guide</li>
+<li class="chapter-item"><a href="getting-started.html"><strong>1.</strong> Getting started</a></li>
+<li class="chapter-item"><a href="cli.html"><strong>2.</strong> The <code>rray</code> command line</a></li>
+<li class="chapter-item"><a href="gui.html"><strong>3.</strong> The GUI</a></li>
+<li class="chapter-item"><a href="usd.html"><strong>4.</strong> USD support</a></li>
+<li class="chapter-item"><a class="active" href="materials.html"><strong>5.</strong> Materials (OpenPBR)</a></li>
+<li class="chapter-item" style="padding-left:2.4rem"><a href="textures.html"><strong>5.1.</strong> Textures and shader networks</a></li>
+<li class="chapter-item"><a href="lights.html"><strong>6.</strong> Lights</a></li>
+<li class="chapter-item"><a href="rendering.html"><strong>7.</strong> Rendering and output</a></li>
+<li class="part-title">Developer guide</li>
+<li class="chapter-item"><a href="architecture.html"><strong>8.</strong> Architecture</a></li>
+<li class="chapter-item"><a href="adding-a-shader-node.html"><strong>9.</strong> Adding a shader node</a></li>
+<li class="chapter-item"><a href="limitations.html"><strong>10.</strong> Known limitations and roadmap</a></li></ol></nav>
+<div class="page">
+  <div class="menu-bar">
+    <div><button class="icon" title="Theme" onclick="toggleTheme()">&#9728;</button></div>
+    <div class="menu-title">rray</div>
+    <div></div>
+  </div>
+  <div class="banner">Static preview of the rray guide. The real site (with search) is built from <code>docs/</code> with <code>mdbook build docs</code>.</div>
+  <a class="nav-chapters nav-prev" href="usd.html" title="Previous chapter">&#10094;</a><a class="nav-chapters nav-next" href="textures.html" title="Next chapter">&#10095;</a>
+  <main>
+<h1 id="materials-openpbr"><a class="header" href="#materials-openpbr">Materials (OpenPBR)</a></h1>
+<p>Every surface in rray uses one material model: the
+<a href="https://academysoftwarefoundation.github.io/OpenPBR/">OpenPBR Surface</a> uber-shader (version
+1.1). Other shading models found in USD files are converted to it on import.</p>
+<h2 id="how-the-model-is-built"><a class="header" href="#how-the-model-is-built">How the model is built</a></h2>
+<p>OpenPBR describes a surface as physical layers combined by <em>layering</em> and <em>mixing</em>:</p>
+<pre><code class="language-text">surface      = fuzz layered over coated_base
+coated_base  = coat layered over base
+base         = mix of dielectric_base and metal         (by base_metalness)
+dielectric   = mix of opaque_base and translucent_base  (by transmission_weight)
+opaque_base  = mix of glossy_diffuse and subsurface      (by subsurface_weight)
+glossy_diff. = gloss layered over diffuse
+</code></pre>
+<p>rray evaluates this as a fixed stack of lobes weighted by <em>albedo scaling</em>, as the spec and
+Adobe's reference implementation do. Each layer takes its share of the energy, and what it
+doesn't reflect flows to the layers below. The lobes:</p>
+<table>
+<thead>
+<tr>
+<th>Lobe</th>
+<th>Model</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Metal</td>
+<td>GGX microfacet with <strong>F82-tint</strong> Fresnel and multiple-scattering compensation.</td>
+</tr>
+<tr>
+<td>Gloss / glass</td>
+<td>Rough GGX dielectric (reflection + refraction), anisotropic, with the <code>specular_weight</code> IOR modulation and the coat-aware IOR (including the total-internal-reflection fix).</td>
+</tr>
+<tr>
+<td>Diffuse</td>
+<td><strong>EON</strong>: energy-preserving Oren-Nayar.</td>
+</tr>
+<tr>
+<td>Coat</td>
+<td>GGX dielectric with view-dependent absorption, darkening and base roughening.</td>
+</tr>
+<tr>
+<td>Fuzz</td>
+<td>Sheen lobe.</td>
+</tr>
+<tr>
+<td>Thin film</td>
+<td>Interference on the specular Fresnel.</td>
+</tr>
+</tbody>
+</table>
+<p>Energy-compensation terms come from directional-albedo tables integrated numerically when
+the renderer starts, so they always match the exact lobe models used.</p>
+<h2 id="parameters"><a class="header" href="#parameters">Parameters</a></h2>
+<p>Names, ranges and defaults follow the OpenPBR 1.1 parameter reference.</p>
+<h3 id="base"><a class="header" href="#base">Base</a></h3>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>base_weight</code></td>
+<td>1</td>
+<td>Scales the base color.</td>
+</tr>
+<tr>
+<td><code>base_color</code></td>
+<td>(0.8, 0.8, 0.8)</td>
+<td>Diffuse albedo, or metal reflectance at normal incidence.</td>
+</tr>
+<tr>
+<td><code>base_metalness</code></td>
+<td>0</td>
+<td>Dielectric (0) to metal (1).</td>
+</tr>
+<tr>
+<td><code>base_diffuse_roughness</code></td>
+<td>0</td>
+<td>Oren-Nayar roughness (0 = Lambertian).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="specular"><a class="header" href="#specular">Specular</a></h3>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>specular_weight</code></td>
+<td>1</td>
+<td>Scales specular reflectance (modulates the IOR for dielectrics).</td>
+</tr>
+<tr>
+<td><code>specular_color</code></td>
+<td>(1, 1, 1)</td>
+<td>Tint of dielectric reflection; edge tint for metals (F82).</td>
+</tr>
+<tr>
+<td><code>specular_roughness</code></td>
+<td>0.3</td>
+<td>Microfacet roughness.</td>
+</tr>
+<tr>
+<td><code>specular_roughness_anisotropy</code></td>
+<td>0</td>
+<td>Stretches highlights along the tangent.</td>
+</tr>
+<tr>
+<td><code>specular_ior</code></td>
+<td>1.5</td>
+<td>Index of refraction.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="transmission"><a class="header" href="#transmission">Transmission</a></h3>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>transmission_weight</code></td>
+<td>0</td>
+<td>Opaque (0) to transparent (1).</td>
+</tr>
+<tr>
+<td><code>transmission_color</code></td>
+<td>(1, 1, 1)</td>
+<td>Tint; with <code>transmission_depth</code> &gt; 0 it becomes the colour reached at that depth (Beer's law).</td>
+</tr>
+<tr>
+<td><code>transmission_depth</code></td>
+<td>0</td>
+<td>Absorption distance.</td>
+</tr>
+<tr>
+<td><code>transmission_dispersion_scale</code></td>
+<td>0</td>
+<td>Dispersion strength.</td>
+</tr>
+<tr>
+<td><code>transmission_dispersion_abbe_number</code></td>
+<td>20</td>
+<td>Abbe number (lower = more dispersion).</td>
+</tr>
+<tr>
+<td><code>transmission_scatter</code>, <code>transmission_scatter_anisotropy</code></td>
+<td>—</td>
+<td>Read, not used yet (absorption only).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="subsurface"><a class="header" href="#subsurface">Subsurface</a></h3>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>subsurface_weight</code></td>
+<td>0</td>
+<td>Mix toward subsurface.</td>
+</tr>
+<tr>
+<td><code>subsurface_color</code></td>
+<td>(0.8, 0.8, 0.8)</td>
+<td>Subsurface albedo.</td>
+</tr>
+<tr>
+<td><code>subsurface_radius</code>, <code>subsurface_radius_scale</code>, <code>subsurface_scatter_anisotropy</code></td>
+<td>—</td>
+<td>Read, not used yet.</td>
+</tr>
+</tbody>
+</table>
+<p>Subsurface is currently rendered as a diffuse lobe with <code>subsurface_color</code>.</p>
+<h3 id="coat"><a class="header" href="#coat">Coat</a></h3>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>coat_weight</code></td>
+<td>0</td>
+<td>Coverage of the clear coat.</td>
+</tr>
+<tr>
+<td><code>coat_color</code></td>
+<td>(1, 1, 1)</td>
+<td>Absorption tint (view-dependent).</td>
+</tr>
+<tr>
+<td><code>coat_roughness</code></td>
+<td>0</td>
+<td>Coat roughness.</td>
+</tr>
+<tr>
+<td><code>coat_roughness_anisotropy</code></td>
+<td>0</td>
+<td>Coat anisotropy.</td>
+</tr>
+<tr>
+<td><code>coat_ior</code></td>
+<td>1.6</td>
+<td>Coat index of refraction.</td>
+</tr>
+<tr>
+<td><code>coat_darkening</code></td>
+<td>1</td>
+<td>Physically motivated darkening of the base under the coat.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="fuzz"><a class="header" href="#fuzz">Fuzz</a></h3>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fuzz_weight</code></td>
+<td>0</td>
+<td>Sheen coverage.</td>
+</tr>
+<tr>
+<td><code>fuzz_color</code></td>
+<td>(1, 1, 1)</td>
+<td>Sheen colour.</td>
+</tr>
+<tr>
+<td><code>fuzz_roughness</code></td>
+<td>0.5</td>
+<td>Sheen spread.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="thin-film"><a class="header" href="#thin-film">Thin film</a></h3>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>thin_film_weight</code></td>
+<td>0</td>
+<td>Coverage of the film.</td>
+</tr>
+<tr>
+<td><code>thin_film_thickness</code></td>
+<td>0.5</td>
+<td>Thickness in micrometres.</td>
+</tr>
+<tr>
+<td><code>thin_film_ior</code></td>
+<td>1.4</td>
+<td>Film index of refraction.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="emission-and-geometry"><a class="header" href="#emission-and-geometry">Emission and geometry</a></h3>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>emission_luminance</code></td>
+<td>0</td>
+<td>Emitted luminance in scene units (1 ≈ display white).</td>
+</tr>
+<tr>
+<td><code>emission_color</code></td>
+<td>(1, 1, 1)</td>
+<td>Emission colour.</td>
+</tr>
+<tr>
+<td><code>geometry_opacity</code></td>
+<td>1</td>
+<td>Cutout opacity (stochastic).</td>
+</tr>
+<tr>
+<td><code>geometry_thin_walled</code></td>
+<td>false</td>
+<td>Thin shell: transmission passes straight through without refraction.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="approximations"><a class="header" href="#approximations">Approximations</a></h2>
+<p>These are documented departures from the full physical model:</p>
+<ul>
+<li>Subsurface is rendered as diffuse (no volumetric random walk).</li>
+<li>Translucent interiors absorb but don't scatter.</li>
+<li>Fuzz uses a Charlie sheen lobe rather than the Zeltner LTC fit.</li>
+<li>Thin-film interference is evaluated at three RGB wavelengths rather than spectrally.</li>
+<li>Without authored tangents the anisotropy direction is arbitrary but consistent.</li>
+<li>Shadow rays treat glass and cutouts as opaque.</li>
+</ul>
+<h2 id="presets"><a class="header" href="#presets">Presets</a></h2>
+<p>The GUI's material editor has presets as starting points: Default (OpenPBR), Matte white,
+Plastic red, Rubber black, Clay, Gold, Silver, Copper, Aluminium brushed, Chrome, Glass clear,
+Glass green, Glass frosted, Diamond (dispersive), Water, Car paint, Lacquered wood, Velvet,
+Skin (approx.), Soap bubble and Emitter.</p>
+<h2 id="editing-materials-in-the-gui"><a class="header" href="#editing-materials-in-the-gui">Editing materials in the GUI</a></h2>
+<p>Materials appear in two places:</p>
+<ul>
+<li><strong>USD stages</strong>: select a prim in the hierarchy; the materials used under it are listed with the
+  editor. Edits apply everywhere the material is used.</li>
+<li><strong>OBJ / STL objects</strong>: each object has its own editor in the object list.</li>
+</ul>
+<p>The editor is grouped like the OpenPBR reference: Base, Specular, Transmission, Subsurface,
+Coat, Fuzz, Thin film, Emission and Geometry. When a texture or node graph drives a parameter,
+the editor lists the binding (for example <code>base_color ← wood_diff.png (2048×2048)</code>). The bound
+value overrides the slider.</p>
+<h2 id="converting-other-shading-models"><a class="header" href="#converting-other-shading-models">Converting other shading models</a></h2>
+<table>
+<thead>
+<tr>
+<th>Source</th>
+<th>Mapping</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>MaterialX OpenPBR Surface</strong></td>
+<td>1:1.</td>
+</tr>
+<tr>
+<td><strong>Autodesk Standard Surface</strong></td>
+<td><code>base</code> → <code>base_weight</code>, <code>metalness</code> → <code>base_metalness</code>, <code>specular</code> → <code>specular_weight</code>, <code>specular_IOR</code> → <code>specular_ior</code>, <code>specular_anisotropy</code> → <code>specular_roughness_anisotropy</code>, <code>transmission*</code>, <code>subsurface*</code>, <code>coat*</code>, <code>sheen*</code> → <code>fuzz*</code>, <code>thin_film_thickness</code> (nm → µm), <code>emission</code> × <code>emission_color</code>, <code>opacity</code>, <code>thin_walled</code>.</td>
+</tr>
+<tr>
+<td><strong>UsdPreviewSurface</strong></td>
+<td><code>diffuseColor</code> → <code>base_color</code>, <code>metallic</code> → <code>base_metalness</code>, <code>roughness</code> → <code>specular_roughness</code>, <code>ior</code>, <code>clearcoat</code> / <code>clearcoatRoughness</code> → coat, <code>emissiveColor</code> → emission. A constant <code>opacity</code> below 1 becomes transmission (glass); a <em>textured</em> opacity becomes a cutout (<code>geometry_opacity</code>).</td>
+</tr>
+<tr>
+<td><strong>OmniPBR</strong></td>
+<td>Diffuse, metallic and roughness constants; emission gated by <code>enable_emission</code> and scaled by <code>emissive_intensity</code>.</td>
+</tr>
+<tr>
+<td><code>displayColor</code> (no material)</td>
+<td><code>base_color</code>, roughness 0.5.</td>
+</tr>
+</tbody>
+</table>
+  </main>
+</div>
+<script>
+function toggleTheme(){document.body.classList.toggle('navy');localStorage.setItem('rray-theme',document.body.classList.contains('navy')?'navy':'light');}
+if(localStorage.getItem('rray-theme')==='navy')document.body.classList.add('navy');
+</script>
+</body></html>

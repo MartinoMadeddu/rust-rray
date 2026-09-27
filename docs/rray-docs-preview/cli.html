@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>The rray command line - rray</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { --sidebar-width: 300px; --bg:#fff; --fg:#000; --sidebar-bg:#fafafa; --sidebar-fg:#000;
+  --sidebar-active:#1f1fff; --links:#20609f; --inline-code:#301900; --quote-bg:#f1f6fc; --quote-border:#e6f0fb;
+  --table-border:#e8e8e8; --table-header:#ececec; --table-alt:#f7f7f7; --icons:#747474; --code-bg:#f6f7f6; }
+body.navy { --bg:#161923; --fg:#bcbdd0; --sidebar-bg:#282d3f; --sidebar-fg:#c8c9db; --sidebar-active:#2b79a2;
+  --links:#2b79a2; --inline-code:#c5c8c6; --quote-bg:#262625; --quote-border:#434343; --table-border:#2f3549;
+  --table-header:#282d3f; --table-alt:#1e2130; --icons:#737480; --code-bg:#1d1f21; }
+* { box-sizing:border-box; }
+html,body { margin:0; font-family:"Open Sans",-apple-system,"Segoe UI",Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); font-size:1.6rem; }
+html { font-size:62.5%; }
+.sidebar { position:fixed; left:0; top:0; bottom:0; width:var(--sidebar-width); background:var(--sidebar-bg); color:var(--sidebar-fg);
+  overflow-y:auto; padding:10px 10px 10px 10px; font-size:1.4rem; }
+.sidebar ol { list-style:none; margin:0; padding:0; }
+.chapter-item { margin:0; padding:0.6rem 0 0.6rem 1rem; line-height:1.9rem; }
+.chapter-item a { color:var(--sidebar-fg); text-decoration:none; }
+.chapter-item a.active { color:var(--sidebar-active); }
+.draft-item { opacity:0.5; }
+.part-title { margin:1.6rem 0 0.4rem 1rem; font-weight:bold; font-size:1.4rem; opacity:0.8; }
+.page { margin-left:var(--sidebar-width); }
+.menu-bar { position:sticky; top:0; height:50px; display:flex; align-items:center; justify-content:space-between;
+  background:var(--bg); border-bottom:1px solid var(--table-border); padding:0 10px; z-index:10; }
+.menu-title { font-size:2rem; font-weight:200; }
+.icon { color:var(--icons); background:none; border:none; font-size:1.8rem; cursor:pointer; padding:0 8px; }
+main { max-width:750px; margin:0 auto; padding:0 15px 60px; line-height:1.45; }
+h1,h2,h3 { font-weight:normal; }
+h1 { margin-top:2.5rem; } h2 { margin-top:2.5rem; } h3 { margin-top:2.5rem; }
+a.header { color:inherit; text-decoration:none; }
+a { color:var(--links); text-decoration:none; } a:hover { text-decoration:underline; }
+a.draft { color:var(--links); opacity:0.6; cursor:default; }
+code { font-family:"Source Code Pro",Consolas,Menlo,monospace; font-size:0.875em; color:var(--inline-code); }
+pre { background:var(--code-bg); padding:0.8em 1em; border-radius:3px; overflow-x:auto; }
+pre code { color:var(--fg); font-size:0.875em; }
+table { border-collapse:collapse; margin:0 auto 1.5em; width:100%; }
+table td, table th { padding:3px 20px; border:1px solid var(--table-border); text-align:left; vertical-align:top; }
+table thead th { background:var(--table-header); font-weight:700; }
+table tbody tr:nth-child(2n) { background:var(--table-alt); }
+blockquote { margin:20px 0; padding:0 20px; background:var(--quote-bg); border-top:0.1em solid var(--quote-border);
+  border-bottom:0.1em solid var(--quote-border); }
+.nav-chapters { position:fixed; top:50px; bottom:0; width:90px; display:flex; align-items:center; justify-content:center;
+  font-size:2.5em; color:var(--icons); text-decoration:none; }
+.nav-prev { left:var(--sidebar-width); } .nav-next { right:0; }
+.banner { background:#fff8d6; color:#5b4a00; font-size:1.3rem; padding:6px 12px; text-align:center; }
+body.navy .banner { background:#3a3520; color:#f0e3a0; }
+</style>
+</head>
+<body>
+<nav class="sidebar"><ol><li class="chapter-item"><a href="index.html">Introduction</a></li>
+<li class="part-title">User guide</li>
+<li class="chapter-item"><a href="getting-started.html"><strong>1.</strong> Getting started</a></li>
+<li class="chapter-item"><a class="active" href="cli.html"><strong>2.</strong> The <code>rray</code> command line</a></li>
+<li class="chapter-item"><a href="gui.html"><strong>3.</strong> The GUI</a></li>
+<li class="chapter-item"><a href="usd.html"><strong>4.</strong> USD support</a></li>
+<li class="chapter-item"><a href="materials.html"><strong>5.</strong> Materials (OpenPBR)</a></li>
+<li class="chapter-item" style="padding-left:2.4rem"><a href="textures.html"><strong>5.1.</strong> Textures and shader networks</a></li>
+<li class="chapter-item"><a href="lights.html"><strong>6.</strong> Lights</a></li>
+<li class="chapter-item"><a href="rendering.html"><strong>7.</strong> Rendering and output</a></li>
+<li class="part-title">Developer guide</li>
+<li class="chapter-item"><a href="architecture.html"><strong>8.</strong> Architecture</a></li>
+<li class="chapter-item"><a href="adding-a-shader-node.html"><strong>9.</strong> Adding a shader node</a></li>
+<li class="chapter-item"><a href="limitations.html"><strong>10.</strong> Known limitations and roadmap</a></li></ol></nav>
+<div class="page">
+  <div class="menu-bar">
+    <div><button class="icon" title="Theme" onclick="toggleTheme()">&#9728;</button></div>
+    <div class="menu-title">rray</div>
+    <div></div>
+  </div>
+  <div class="banner">Static preview of the rray guide. The real site (with search) is built from <code>docs/</code> with <code>mdbook build docs</code>.</div>
+  <a class="nav-chapters nav-prev" href="getting-started.html" title="Previous chapter">&#10094;</a><a class="nav-chapters nav-next" href="gui.html" title="Next chapter">&#10095;</a>
+  <main>
+<h1 id="the-rray-command-line"><a class="header" href="#the-rray-command-line">The <code>rray</code> command line</a></h1>
+<p><code>rray</code> renders a USD stage to an image on disk, with no UI. It uses the same renderer as the GUI,
+so a frame rendered with <code>rray</code> matches what the GUI's <strong>Render</strong> mode produces.</p>
+<pre><code class="language-sh">rray my_scene.usd -o renders/my_render.1001.exr
+</code></pre>
+<p>Options follow <a href="https://docs.openmoonray.org/user-reference/tools/moonray/">MoonRay's</a>
+single-dash style. The GNU-style <code>--long</code> form works too, and <code>_</code> and <code>-</code> are interchangeable
+(<code>-max_depth</code> is the same as <code>-max-depth</code>).</p>
+<h2 id="installing"><a class="header" href="#installing">Installing</a></h2>
+<p><code>cargo build --release</code> builds <code>rray</code> alongside the GUI in <code>target/release/</code>. To use it from any
+folder:</p>
+<pre><code class="language-sh">cargo install --path apps/rray
+</code></pre>
+<h2 id="options"><a class="header" href="#options">Options</a></h2>
+<h3 id="input-and-output"><a class="header" href="#input-and-output">Input and output</a></h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Description</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-in scene.usd</code></td>
+<td>Input stage (<code>.usd</code>, <code>.usda</code>, <code>.usdc</code>, <code>.usdz</code>). May also be given positionally.</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>-out</code>, <code>-o image.exr</code></td>
+<td>Output image; the format follows the extension (see <a href="#output-formats">Output formats</a>).</td>
+<td><code>&lt;scene&gt;.exr</code></td>
+</tr>
+<tr>
+<td><code>-frame n</code></td>
+<td>USD time code to render.</td>
+<td>frame number in the output name, else the stage start</td>
+</tr>
+</tbody>
+</table>
+<h3 id="camera-and-resolution"><a class="header" href="#camera-and-resolution">Camera and resolution</a></h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Description</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-camera path</code></td>
+<td>Camera prim path, or any suffix of it (<code>-camera cam</code> matches <code>/World/cam</code>).</td>
+<td>RenderSettings camera, else the first camera</td>
+</tr>
+<tr>
+<td><code>-size W H</code></td>
+<td>Image size in pixels.</td>
+<td>RenderSettings <code>resolution</code>, else <code>1280 720</code></td>
+</tr>
+<tr>
+<td><code>-res d</code></td>
+<td>Resolution divisor: <code>-res 2</code> renders at half size.</td>
+<td><code>1</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="quality"><a class="header" href="#quality">Quality</a></h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Description</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-spp n</code></td>
+<td>Samples per pixel.</td>
+<td><code>16</code></td>
+</tr>
+<tr>
+<td><code>-max-depth n</code></td>
+<td>Maximum path depth (bounces).</td>
+<td><code>4</code></td>
+</tr>
+<tr>
+<td><code>-sampler name</code></td>
+<td><code>zsobol</code> (Z-ordered Sobol, lower noise) or <code>random</code>.</td>
+<td><code>zsobol</code></td>
+</tr>
+<tr>
+<td><code>-bucket n</code></td>
+<td>Bucket size in pixels. Buckets render in a spiral from the centre.</td>
+<td><code>32</code></td>
+</tr>
+<tr>
+<td><code>-threads n</code></td>
+<td>Number of render threads.</td>
+<td>all cores</td>
+</tr>
+</tbody>
+</table>
+<h3 id="scene-translation"><a class="header" href="#scene-translation">Scene translation</a></h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Description</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-subd-level n</code></td>
+<td>Catmull-Clark refinement for subdivision meshes; <code>0</code> renders the control cage.</td>
+<td><code>2</code></td>
+</tr>
+<tr>
+<td><code>-max-triangles m</code></td>
+<td>Memory guard in millions of <em>stored</em> triangles; <code>0</code> = unlimited.</td>
+<td><code>0</code></td>
+</tr>
+<tr>
+<td><code>-no-dome</code></td>
+<td>Ignore the stage's DomeLight.</td>
+<td>off</td>
+</tr>
+<tr>
+<td><code>-dome-rotate deg</code></td>
+<td>Extra rotation of the DomeLight around the up axis.</td>
+<td><code>0</code></td>
+</tr>
+<tr>
+<td><code>-dome-pole auto\|y\|z</code></td>
+<td>Where the latlong map's pole points in dome space.</td>
+<td><code>y</code></td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>Note — dome pole.</strong> <code>y</code> (the default) keeps the latlong map's pole on the dome's +Y axis,
+matching pipelines that don't apply USD's up-axis correction to domes, including the MoonRay
+references this project is validated against. <code>auto</code> follows the USD spec: a <code>DomeLight_1</code> on a
+Z-up stage gets its pole on +Z. See <a href="lights.html#domelight-and-environment-maps">Lights › DomeLight</a>.</p>
+</blockquote>
+<h3 id="diagnostics"><a class="header" href="#diagnostics">Diagnostics</a></h3>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-info</code></td>
+<td>Verbose output: stage summary, import notes, ray and traversal counters.</td>
+</tr>
+<tr>
+<td><code>-help</code>, <code>-h</code></td>
+<td>Print the option summary.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="output-formats"><a class="header" href="#output-formats">Output formats</a></h2>
+<table>
+<thead>
+<tr>
+<th>Extension</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.exr</code></td>
+<td><strong>Linear</strong>, scene-referred half-float RGBA. Alpha is camera-ray coverage. Use this for compositing.</td>
+</tr>
+<tr>
+<td><code>.png</code>, <code>.tif</code></td>
+<td>8-bit RGBA through the standard sRGB display transform.</td>
+</tr>
+<tr>
+<td><code>.jpg</code></td>
+<td>8-bit RGB through the standard sRGB display transform.</td>
+</tr>
+</tbody>
+</table>
+<p>Missing output folders are created. EXRs are never tone mapped (see
+<a href="rendering.html#linear-output-and-the-viewer-transform">Color and output</a>). The GUI's viewer settings
+(exposure, ACES look) only affect what it displays and its own 8-bit saves.</p>
+<h2 id="frame-numbers"><a class="header" href="#frame-numbers">Frame numbers</a></h2>
+<p>If <code>-frame</code> isn't given, <code>rray</code> takes the frame from the last dot-separated number in the output
+name:</p>
+<pre><code class="language-sh">rray shot.usd -o out/beauty.1001.exr   # renders time code 1001
+rray shot.usd -o out/beauty.exr        # renders the stage start time
+</code></pre>
+<h2 id="examples"><a class="header" href="#examples">Examples</a></h2>
+<pre><code class="language-sh"># Quick sRGB preview at half resolution
+rray kitchen.usd -o preview.png -res 2 -spp 4
+
+# Final frame from a specific camera, more samples, verbose statistics
+rray kitchen.usd -camera /World/cameras/shotCam -spp 128 -o finals/kitchen.1001.exr -info
+
+# Follow the USD spec for the dome pole, and turn the dome 90°
+rray lion.usda -dome-pole auto -dome-rotate 90 -o lion.exr
+</code></pre>
+<h2 id="reading-the-output"><a class="header" href="#reading-the-output">Reading the output</a></h2>
+<p>A render prints progress on stderr and a one-line summary when done:</p>
+<pre><code class="language-text">  100%
+Wrote finals/kitchen.1001.exr (1920×1080) · render 42.3 s · 3.81 Mrays/s · total 47.9 s
+</code></pre>
+<p>With <code>-info</code> it also prints the stage summary before rendering and the ray counters after:</p>
+<pre><code class="language-text">Rays: 33177600 camera · 71842113 bounce · 98511204 shadow · per ray 38.2 nodes, 6.9 tri tests, 1.84 instances
+</code></pre>
+<p>See <a href="rendering.html#ray-counters">Rendering and output</a> for what the counters mean.</p>
+  </main>
+</div>
+<script>
+function toggleTheme(){document.body.classList.toggle('navy');localStorage.setItem('rray-theme',document.body.classList.contains('navy')?'navy':'light');}
+if(localStorage.getItem('rray-theme')==='navy')document.body.classList.add('navy');
+</script>
+</body></html>

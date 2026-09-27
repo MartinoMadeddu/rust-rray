@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Architecture - rray</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { --sidebar-width: 300px; --bg:#fff; --fg:#000; --sidebar-bg:#fafafa; --sidebar-fg:#000;
+  --sidebar-active:#1f1fff; --links:#20609f; --inline-code:#301900; --quote-bg:#f1f6fc; --quote-border:#e6f0fb;
+  --table-border:#e8e8e8; --table-header:#ececec; --table-alt:#f7f7f7; --icons:#747474; --code-bg:#f6f7f6; }
+body.navy { --bg:#161923; --fg:#bcbdd0; --sidebar-bg:#282d3f; --sidebar-fg:#c8c9db; --sidebar-active:#2b79a2;
+  --links:#2b79a2; --inline-code:#c5c8c6; --quote-bg:#262625; --quote-border:#434343; --table-border:#2f3549;
+  --table-header:#282d3f; --table-alt:#1e2130; --icons:#737480; --code-bg:#1d1f21; }
+* { box-sizing:border-box; }
+html,body { margin:0; font-family:"Open Sans",-apple-system,"Segoe UI",Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); font-size:1.6rem; }
+html { font-size:62.5%; }
+.sidebar { position:fixed; left:0; top:0; bottom:0; width:var(--sidebar-width); background:var(--sidebar-bg); color:var(--sidebar-fg);
+  overflow-y:auto; padding:10px 10px 10px 10px; font-size:1.4rem; }
+.sidebar ol { list-style:none; margin:0; padding:0; }
+.chapter-item { margin:0; padding:0.6rem 0 0.6rem 1rem; line-height:1.9rem; }
+.chapter-item a { color:var(--sidebar-fg); text-decoration:none; }
+.chapter-item a.active { color:var(--sidebar-active); }
+.draft-item { opacity:0.5; }
+.part-title { margin:1.6rem 0 0.4rem 1rem; font-weight:bold; font-size:1.4rem; opacity:0.8; }
+.page { margin-left:var(--sidebar-width); }
+.menu-bar { position:sticky; top:0; height:50px; display:flex; align-items:center; justify-content:space-between;
+  background:var(--bg); border-bottom:1px solid var(--table-border); padding:0 10px; z-index:10; }
+.menu-title { font-size:2rem; font-weight:200; }
+.icon { color:var(--icons); background:none; border:none; font-size:1.8rem; cursor:pointer; padding:0 8px; }
+main { max-width:750px; margin:0 auto; padding:0 15px 60px; line-height:1.45; }
+h1,h2,h3 { font-weight:normal; }
+h1 { margin-top:2.5rem; } h2 { margin-top:2.5rem; } h3 { margin-top:2.5rem; }
+a.header { color:inherit; text-decoration:none; }
+a { color:var(--links); text-decoration:none; } a:hover { text-decoration:underline; }
+a.draft { color:var(--links); opacity:0.6; cursor:default; }
+code { font-family:"Source Code Pro",Consolas,Menlo,monospace; font-size:0.875em; color:var(--inline-code); }
+pre { background:var(--code-bg); padding:0.8em 1em; border-radius:3px; overflow-x:auto; }
+pre code { color:var(--fg); font-size:0.875em; }
+table { border-collapse:collapse; margin:0 auto 1.5em; width:100%; }
+table td, table th { padding:3px 20px; border:1px solid var(--table-border); text-align:left; vertical-align:top; }
+table thead th { background:var(--table-header); font-weight:700; }
+table tbody tr:nth-child(2n) { background:var(--table-alt); }
+blockquote { margin:20px 0; padding:0 20px; background:var(--quote-bg); border-top:0.1em solid var(--quote-border);
+  border-bottom:0.1em solid var(--quote-border); }
+.nav-chapters { position:fixed; top:50px; bottom:0; width:90px; display:flex; align-items:center; justify-content:center;
+  font-size:2.5em; color:var(--icons); text-decoration:none; }
+.nav-prev { left:var(--sidebar-width); } .nav-next { right:0; }
+.banner { background:#fff8d6; color:#5b4a00; font-size:1.3rem; padding:6px 12px; text-align:center; }
+body.navy .banner { background:#3a3520; color:#f0e3a0; }
+</style>
+</head>
+<body>
+<nav class="sidebar"><ol><li class="chapter-item"><a href="index.html">Introduction</a></li>
+<li class="part-title">User guide</li>
+<li class="chapter-item"><a href="getting-started.html"><strong>1.</strong> Getting started</a></li>
+<li class="chapter-item"><a href="cli.html"><strong>2.</strong> The <code>rray</code> command line</a></li>
+<li class="chapter-item"><a href="gui.html"><strong>3.</strong> The GUI</a></li>
+<li class="chapter-item"><a href="usd.html"><strong>4.</strong> USD support</a></li>
+<li class="chapter-item"><a href="materials.html"><strong>5.</strong> Materials (OpenPBR)</a></li>
+<li class="chapter-item" style="padding-left:2.4rem"><a href="textures.html"><strong>5.1.</strong> Textures and shader networks</a></li>
+<li class="chapter-item"><a href="lights.html"><strong>6.</strong> Lights</a></li>
+<li class="chapter-item"><a href="rendering.html"><strong>7.</strong> Rendering and output</a></li>
+<li class="part-title">Developer guide</li>
+<li class="chapter-item"><a class="active" href="architecture.html"><strong>8.</strong> Architecture</a></li>
+<li class="chapter-item"><a href="adding-a-shader-node.html"><strong>9.</strong> Adding a shader node</a></li>
+<li class="chapter-item"><a href="limitations.html"><strong>10.</strong> Known limitations and roadmap</a></li></ol></nav>
+<div class="page">
+  <div class="menu-bar">
+    <div><button class="icon" title="Theme" onclick="toggleTheme()">&#9728;</button></div>
+    <div class="menu-title">rray</div>
+    <div></div>
+  </div>
+  <div class="banner">Static preview of the rray guide. The real site (with search) is built from <code>docs/</code> with <code>mdbook build docs</code>.</div>
+  <a class="nav-chapters nav-prev" href="rendering.html" title="Previous chapter">&#10094;</a><a class="nav-chapters nav-next" href="adding-a-shader-node.html" title="Next chapter">&#10095;</a>
+  <main>
+<h1 id="architecture"><a class="header" href="#architecture">Architecture</a></h1>
+<h2 id="crates"><a class="header" href="#crates">Crates</a></h2>
+<pre><code class="language-text">crates/rray-render   renderer library
+crates/rray-usd      USD translation (the only crate depending on openusd)
+apps/rray            command-line renderer
+apps/rray-gui        interactive GUI
+</code></pre>
+<p>Dependencies point one way: <code>rray-render</code> ← <code>rray-usd</code> ← apps. The renderer knows nothing about
+USD. It renders BLASes, instances, OpenPBR materials, shading networks and a light set, which is
+what the USD translation produces. MoonRay splits its rendering libraries from <code>hdMoonray</code> the
+same way. Another scene format (Alembic, MaterialX documents) would be a sibling of <code>rray-usd</code>.</p>
+<h2 id="rray-render-modules"><a class="header" href="#rray-render-modules"><code>rray-render</code> modules</a></h2>
+<table>
+<thead>
+<tr>
+<th>Module</th>
+<th>Contents</th>
+<th>MoonRay analogue</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>geom/</code></td>
+<td><code>Geom</code> / <code>Part</code> (authoring geometry), <code>curves</code>, <code>subdiv</code>, <code>Blas</code>, instances, the render <code>Scene</code>, OBJ/STL loaders, demo scene</td>
+<td><code>geom</code></td>
+</tr>
+<tr>
+<td><code>accel/</code></td>
+<td>Compact BVH (32-byte nodes, multi-primitive leaves) and allocation-free traversal</td>
+<td><code>rt</code> (Embree)</td>
+</tr>
+<tr>
+<td><code>camera.rs</code></td>
+<td><code>View</code> (renderer camera) and the orbit <code>Camera</code> controller</td>
+<td><code>rndr</code> camera</td>
+</tr>
+<tr>
+<td><code>shading/</code></td>
+<td>OpenPBR <code>Material</code>, the lobe stack (<code>openpbr.rs</code>), lobes (<code>microfacet</code>, <code>fresnel</code>, <code>diffuse</code>, <code>fuzz</code>), albedo <code>tables</code>, shader <code>network</code>s, procedural <code>maps</code></td>
+<td><code>shading</code> + material shaders</td>
+</tr>
+<tr>
+<td><code>texturing/</code></td>
+<td>Image decoding, textures (UDIM, mips), parallel loading</td>
+<td><code>texturing</code></td>
+</tr>
+<tr>
+<td><code>lights/</code></td>
+<td><code>LightSet</code>, light <code>shapes</code>, the light <code>bvh</code>, <code>environment</code> maps</td>
+<td><code>pbr/light</code></td>
+</tr>
+<tr>
+<td><code>sampling/</code></td>
+<td><code>PathSampler</code> with fixed dimensions; Random and Z-Sobol</td>
+<td><code>pbr</code> samplers</td>
+</tr>
+<tr>
+<td><code>integrator/</code></td>
+<td><code>Tracer</code>: shared state and two-level traversal (<code>mod.rs</code>), the path tracer (<code>path.rs</code>), viewport shading (<code>viewport.rs</code>)</td>
+<td><code>pbr</code> integrator</td>
+</tr>
+<tr>
+<td><code>render/</code></td>
+<td><code>RenderSettings</code>, <code>RenderJob</code> / <code>RenderOutput</code>, the bucket/scanline driver</td>
+<td><code>rndr</code></td>
+</tr>
+<tr>
+<td><code>film/</code></td>
+<td>Bucket framebuffer (<code>ProgressImage</code>), display transform, EXR/PNG output</td>
+<td>film / output</td>
+</tr>
+</tbody>
+</table>
+<h2 id="rray-usd-modules"><a class="header" href="#rray-usd-modules"><code>rray-usd</code> modules</a></h2>
+<table>
+<thead>
+<tr>
+<th>Module</th>
+<th>Translates</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>stage.rs</code></td>
+<td>Entry point (<code>load</code>), traversal, the hierarchy tree, the import result</td>
+</tr>
+<tr>
+<td><code>xform.rs</code></td>
+<td>xformOps, matrices, placement</td>
+</tr>
+<tr>
+<td><code>mesh.rs</code></td>
+<td>Meshes, subdivision, normals / UV primvars, GeomSubsets</td>
+</tr>
+<tr>
+<td><code>curves.rs</code></td>
+<td>BasisCurves</td>
+</tr>
+<tr>
+<td><code>gprims.rs</code></td>
+<td>Sphere, Cube, Cylinder, Cone, Capsule, Plane, Points</td>
+</tr>
+<tr>
+<td><code>instancing.rs</code></td>
+<td>Native instances, PointInstancer, prototypes</td>
+</tr>
+<tr>
+<td><code>materials.rs</code></td>
+<td>Bindings and surface shaders → OpenPBR</td>
+</tr>
+<tr>
+<td><code>materialx.rs</code></td>
+<td>Shader graphs → shading networks</td>
+</tr>
+<tr>
+<td><code>usdlux.rs</code></td>
+<td>UsdLux lights, DomeLight</td>
+</tr>
+<tr>
+<td><code>camera.rs</code></td>
+<td>Cameras, RenderSettings, USD camera → <code>View</code></td>
+</tr>
+<tr>
+<td><code>values.rs</code></td>
+<td><code>sdf::Value</code> conversions</td>
+</tr>
+<tr>
+<td><code>session.rs</code></td>
+<td>Headless load + render, used by the CLI</td>
+</tr>
+</tbody>
+</table>
+<p>Shared translation state (<code>Ctx</code>, <code>Batch</code>, <code>Emit</code>, …) lives at the crate root, so every module
+can use it. Each module adds its part of <code>impl Ctx</code>.</p>
+<h2 id="data-flow"><a class="header" href="#data-flow">Data flow</a></h2>
+<pre><code class="language-text">USD stage ──openusd──▶ composed prims
+   │  rray-usd: walk, translate
+   ▼
+UsdImport
+   ├─ chunks: local-space BLAS per prim/material  + placement transform
+   ├─ prototypes: BLAS per unique prototype
+   ├─ instances: (prototype, material map, transform)
+   ├─ materials + shading networks (textures deferred)
+   ├─ lights (LightDesc), dome, cameras, RenderSettings
+   └─ hierarchy tree (for the GUI)
+   │
+   ▼  Scene::build
+Scene (top-level BVH over all instances)  +  LightSet (light BVH)
+   │
+   ▼  render::render(job)
+Tracer per job: path tracer / viewport integrator  →  linear RGBA
+   │
+   ▼  film
+EXR (linear) · PNG/JPEG (display transform) · GUI texture (viewer transform)
+</code></pre>
+<h2 id="the-render-scene"><a class="header" href="#the-render-scene">The render scene</a></h2>
+<p>Everything is an <strong>instance of a BLAS</strong> (bottom-level acceleration structure):</p>
+<ul>
+<li>A <strong>BLAS</strong> stores geometry once in local space: shared vertex positions, per-vertex normals and
+  UVs, 16-byte primitive records (three indices plus a <em>part</em> index), spheres, curve control
+  vertices in their native basis (<code>[x, y, z, radius]</code>), and its BVH. A curve segment is a record
+  pointing at its vertex window.</li>
+<li>An <strong>instance</strong> places a BLAS with a transform and a <strong>material map</strong>: part → material slot,
+  or <em>hidden</em> (which is how per-prim visibility works inside instances). Plain objects are
+  identity instances.</li>
+<li>The <strong>top-level BVH</strong> is built over instance bounds. Rays entering an instance are
+  transformed into its local space; the closest-hit distance carries across instances.</li>
+</ul>
+<p>Visibility changes and edits only rebuild the top-level BVH; BLASes are built once, in the
+loading worker.</p>
+<h2 id="curve-primitives"><a class="header" href="#curve-primitives">Curve primitives</a></h2>
+<p>Curves follow the layout MoonRay and Embree use for production grooms:</p>
+<table>
+<thead>
+<tr>
+<th>Data</th>
+<th>Size</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Control vertices <code>[x, y, z, radius]</code></td>
+<td>16 B per vertex</td>
+<td>Native basis (linear, Bézier, B-spline, Catmull-Rom). Pinned phantom points and periodic wrap-around vertices are written out once.</td>
+</tr>
+<tr>
+<td>Ribbon normals</td>
+<td>12 B per vertex</td>
+<td>Only for curves with authored <code>normals</code>.</td>
+</tr>
+<tr>
+<td>Curve table (first vertex, segment count)</td>
+<td>8 B per curve</td>
+<td>Gives each hit its position along the whole curve.</td>
+</tr>
+<tr>
+<td>Segment record</td>
+<td>16 B per piece</td>
+<td>Points at the segment's first vertex; up to 3 pieces per segment.</td>
+</tr>
+<tr>
+<td>BVH</td>
+<td>~16 B per piece</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>A curve primitive record is encoded as:</p>
+<pre><code class="language-text">v[0] = 0xFFF0_0000 | piece &lt;&lt; 4 | pieces    (marks a curve piece)
+v[1] = first vertex of the segment's window
+v[2] = curve index
+part = BLAS part (basis, oriented flag, material)
+</code></pre>
+<p>Every segment is a window of consecutive vertices: 2 for linear curves, 4 for cubic ones, advancing
+by 1 vertex (by 3 for Bézier). While a ray tests a piece, the window is converted to a cubic Bézier
+(positions and radius with the same basis matrix), restricted to the piece's sub-range, and
+intersected in a ray-aligned frame with recursive subdivision (after PBRT-v4). Hits report the
+parameter over the whole segment, so shading doesn't depend on how it was split.</p>
+<p>Pieces trade memory for traversal speed. Long, thin segments (typical for hair) get tighter boxes
+when split, but each piece costs a record and BVH space. The limit is <code>MAX_PIECES = 3</code> in
+<code>geom/curves.rs</code>. Oriented bounding boxes for curve leaves, which Embree uses for hair, would
+tighten bounds without splitting.</p>
+<h2 id="bvh-construction"><a class="header" href="#bvh-construction">BVH construction</a></h2>
+<p>All BVHs (mesh and curve BLASes, the top-level instance BVH, the light intersection BVH) are
+built by <code>accel::FlatBvh::build_boxes</code>, a <strong>parallel binned-SAH</strong> builder:</p>
+<ol>
+<li>Compute primitive centroids (in parallel).</li>
+<li>At each node, compute the bounds of the primitives and of their centroids. Nodes with more
+   than 128 K primitives do this in parallel chunks.</li>
+<li>Bin the centroids into 16 bins on <strong>each</strong> axis (again in parallel chunks for large nodes),
+   and pick the split with the lowest surface-area-heuristic cost.</li>
+<li>Stop at ≤ 4 primitives, or at ≤ 8 when the best split isn't cheaper than a leaf. Nodes whose
+   centroids all coincide are split in the middle.</li>
+<li>Partition the index array in place and recurse. Halves with more than 4096 primitives build
+   concurrently with <code>rayon::join</code>.</li>
+<li>Flatten into 32-byte nodes with children adjacent, and reorder primitives into leaf order.</li>
+</ol>
+<p>Transient memory is about 60 bytes per primitive: a box, a centroid, an index and the temporary
+build tree. That's roughly a third of what the <code>bvh</code> crate's builder needed.</p>
+<h2 id="ray-traversal"><a class="header" href="#ray-traversal">Ray traversal</a></h2>
+<ul>
+<li><strong>Closest hit</strong>: fixed stack, both children tested, near child first. Each stacked node keeps
+  its entry distance and is skipped once a closer hit exists.</li>
+<li><strong>Any hit</strong> (shadow rays): early exit at the first blocker.</li>
+</ul>
+<p>The same code serves the top level and every BLAS; callers supply the leaf test as a closure.</p>
+<h2 id="threading"><a class="header" href="#threading">Threading</a></h2>
+<ul>
+<li>The GUI thread only runs the UI. Loading, BVH builds, texture loading and rendering run on a
+  rayon thread pool, and results come back over a channel.</li>
+<li>BVH builds are parallel inside each build (subtrees via <code>rayon::join</code>), and BLASes for different
+  prototypes and chunks build concurrently at import.</li>
+<li>A USD <code>Stage</code> is not thread-safe, so a load runs on one worker. Only the translated
+  result crosses threads, and BLAS builds then fan out in parallel.</li>
+<li>Renders take buckets from a shared counter in spiral order; interaction previews use rayon's
+  work-stealing over scanlines.</li>
+<li>Every render has a generation number; stale renders stop early when a newer one starts.</li>
+<li>Lazily initialised shared data (albedo tables, procedural sky) is built on the main thread
+  before any worker runs. Building it inside a rayon worker can deadlock the pool.</li>
+</ul>
+<h2 id="conventions"><a class="header" href="#conventions">Conventions</a></h2>
+<ul>
+<li>The renderer is <strong>Y-up, right-handed</strong>, with linear RGB throughout.</li>
+<li>Transforms from USD are row-major 3×4 (<code>[f32; 12]</code>) at crate boundaries.</li>
+<li>Anything shown to a user as "stats" distinguishes <em>stored</em> from <em>effective</em> (instanced)
+  counts.</li>
+</ul>
+  </main>
+</div>
+<script>
+function toggleTheme(){document.body.classList.toggle('navy');localStorage.setItem('rray-theme',document.body.classList.contains('navy')?'navy':'light');}
+if(localStorage.getItem('rray-theme')==='navy')document.body.classList.add('navy');
+</script>
+</body></html>

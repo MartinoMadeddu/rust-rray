@@ -85,7 +85,7 @@ plus estimates for:
 
 | Item | What it covers |
 |---|---|
-| geometry | Indexed vertex data and primitive records of every resident BLAS, counted once. |
+| geometry | Every resident BLAS, counted once: mesh vertices, normals, UVs and primitive records; spheres; curve control vertices, normals, curve tables and segment records. |
 | BVH | Every BLAS's BVH plus the top-level BVH. |
 | instances | Instance records and material maps. |
 | textures | Loaded textures, shared ones counted once. |

@@ -1,8 +1,9 @@
 # Rray Render
 
-A small interactive raytracer built improving on the [`bvh`](https://crates.io/crates/bvh) crate (0.12),
-parallelized with rayon, with an egui window for loading and viewing geometry.
-Includes a rray command line tool for rendering.
+A CPU path tracer for OpenUSD scenes, written in Rust and parallelized with rayon, with an egui
+window for loading and viewing scenes and the `rray` command-line tool for rendering. It started on
+the [`bvh`](https://crates.io/crates/bvh) crate; it now has its own parallel BVH builder and
+traversal, and uses `bvh` only for its bounding-box and ray types.
 
 ## Build and run
 
@@ -123,14 +124,20 @@ Supported:
     the instance and prototype counts.
 - **Max triangles** (Scene panel, default 200 M, 0 = unlimited) guards memory on huge stages. It
   counts triangles actually stored: flat geometry plus each prototype once.
-- **Curves (`BasisCurves`):** hair, fur, grass.
-  - **Conversion:** every basis and wrap is converted exactly to cubic Bézier segments: linear,
-    bezier, bspline and catmullRom; nonperiodic, periodic and pinned (with phantom points).
-  - **Primvars:** widths and normals in any interpolation (constant, uniform, vertex, varying).
-  - **Intersection:** PBRT-v4 style, a ray-aligned frame with curvature-driven recursive
-    subdivision.
+- **Curves (`BasisCurves`):** hair, fur, grass, stored like MoonRay and Embree store them.
+  - **Native storage:** control vertices stay in their original basis (linear, bezier, bspline,
+    catmullRom) in one shared buffer of `[x, y, z, radius]`, 16 bytes each. Pinned phantom points
+    and periodic wrap-around vertices are written out once, so every segment is a window of
+    consecutive vertices. Nothing is converted or copied at import.
+  - **Segments:** each segment is a 16-byte record pointing at its vertex window. Long, thin
+    segments get up to 3 BVH pieces for tighter bounds, all referencing the same vertices.
+  - **Intersection:** the window is converted to a cubic Bézier on the fly, then intersected
+    PBRT-v4 style (ray-aligned frame, curvature-driven recursive subdivision).
+  - **Primvars:** widths (vertex widths interpolate with the curve basis, as USD specifies) and
+    normals in any interpolation.
   - **Styles:** curves without normals are ray-facing ribbons shaded with a rounded normal, so
     they read as round fibres. Curves with normals are oriented ribbons.
+  - **Memory:** about 16 bytes per control vertex plus 30–100 bytes per segment (record and BVH).
   - **Placement:** curves live in BLASes like any geometry (instancing, visibility, local-space
     placement), and hits carry the fibre tangent.
 - **Subdivision surfaces:** meshes with `subdivisionScheme` catmullClark (and loop, treated the
@@ -171,14 +178,14 @@ file's contents, so a `.hdri` file works whether it's actually EXR or Radiance.
 
 | Stage              | How                                                                  |
 |--------------------|----------------------------------------------------------------------|
-| BVH build          | `Bvh::build_par` (bvh's own `rayon` feature, SAH build via `rayon::join`) |
-| Shape creation     | `par_iter().flat_map_iter()` over objects                            |
-| Rendering          | `par_chunks_mut` per scanline; rayon work-stealing balances rows     |
-| Loading            | each file is parsed as a task on the pool                            |
+| BVH build          | Our binned-SAH builder: subtrees in parallel (`rayon::join`), bounds and binning in parallel chunks for large nodes |
+| BLAS builds        | Every prototype and prim/material chunk builds in parallel at import  |
+| Rendering          | Spiral buckets pulled from a shared counter by every thread; previews use `par_chunks_mut` per scanline |
+| Loading            | Each file (and deferred texture set) is loaded as a task on the pool  |
 
-The crate itself doesn't parallelize ray traversal. Each query is single-threaded, so the
-speedup comes from tracing many rays at once. Use the **Threads** slider to compare 1 thread
-against all of them. The Mrays/s readout shows the scaling.
+Each ray query is single-threaded, so the speedup comes from tracing many rays at once. Use the
+**Threads** slider to compare 1 thread against all of them. The Mrays/s readout shows the
+scaling.
 
 ## Layout
 
@@ -296,8 +303,15 @@ Below the Viewport/Render switch you choose how big the image is.
 ## Ray-tracing core (`rray-render/src/accel/`)
 
 This is the layer MoonRay hands off to Embree.
-- **Build:** our own parallel binned-SAH builder (about 60 B/primitive of transient memory),
-  flattened into compact 32-byte nodes with small leaves and primitives in leaf order.
+- **Build:** our own parallel binned-SAH builder, used for every BVH (meshes, curves, the top
+  level, lights).
+  - **Splits:** 16 bins on all three axes.
+  - **Parallel:** subtrees build concurrently, and large nodes compute bounds and bins in
+    parallel chunks.
+  - **Memory:** about 60 B of transient memory per primitive (the `bvh` crate's builder needed
+    about 190 B).
+  - **Output:** compact 32-byte nodes, leaves of up to 4 primitives (a few more when a split
+    wouldn't pay off), primitives reordered into leaf order.
 - **Closest hit:** allocation-free, front to back. Each stacked node remembers its entry
   distance and is skipped once a closer hit exists.
 - **Shadow rays:** a separate any-hit traversal that stops at the first blocker.
