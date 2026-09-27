@@ -77,7 +77,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         threads: None,
         max_triangles_m: 0,
         subd_level: 2,
-        dome_pole: rray_usd::DomePole::Auto,
+        dome_pole: rray_usd::DomePole::Y,
         use_dome: true,
         dome_rotate: 0.0,
         info: false,
