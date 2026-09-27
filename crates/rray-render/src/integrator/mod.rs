@@ -1,0 +1,433 @@
+//! Integrators. [`Tracer`] holds a render's scene, materials, lights and settings
+//! and turns camera rays into radiance:
+//!
+//! * `mod.rs`: shared state, two-level ray traversal, materials, environment
+//! * [`path`]: unidirectional path tracer (next-event estimation, MIS, media)
+//! * [`viewport`]: fast viewport shading (no secondary bounces)
+
+use std::f32::consts::PI;
+use std::sync::{Arc, OnceLock};
+
+use bvh::ray::Ray;
+
+use crate::accel::{Counters, RtRay};
+use crate::geom::{Instance, Scene, HIDDEN, P3, V3};
+use crate::lights::environment::Environment;
+use crate::lights::LightSet;
+use crate::render::{RenderMode, RenderSettings};
+use crate::sampling::{dim, PathSampler};
+use crate::shading::network::{EvalContext, ShadingNetwork};
+use crate::shading::{maps, Material, OpenPbrBsdf, State};
+
+mod path;
+mod viewport;
+
+// ---------------------------------------------------------------------------
+// Tracer
+// ---------------------------------------------------------------------------
+
+/// Per-thread counters, summed into the render's [`RayCounters`].
+#[derive(Default)]
+pub(crate) struct Stats {
+    /// Closest-hit rays (camera + bounces + viewport pass-throughs)
+    pub(crate) hit_rays: u64,
+    pub(crate) shadow_rays: u64,
+    pub(crate) rt: Counters,
+}
+
+enum Surf {
+    Mat(u32),
+    Ground,
+}
+
+struct Hit {
+    t: f32,
+    p: P3,
+    /// Shading normal, facing the incoming ray's side
+    n: V3,
+    /// Geometric normal, facing the incoming ray's side
+    ng: V3,
+    /// Surface / fibre tangent (curves: along the curve)
+    #[allow(dead_code)]
+    tangent: V3,
+    /// The ray hit the outside (front face) of the surface
+    front: bool,
+    /// Interpolated texture coordinates
+    uv: [f32; 2],
+    /// UV units per world unit at the hit (for texture footprints)
+    uv_density: f32,
+    surf: Surf,
+}
+
+/// Procedural sky used as the environment light when no HDRI is loaded,
+/// so sky lighting goes through the same importance-sampled path as HDRIs.
+pub(crate) fn procedural_sky() -> &'static Environment {
+    static SKY: OnceLock<Environment> = OnceLock::new();
+    SKY.get_or_init(|| {
+        let (w, h) = (256usize, 128usize);
+        let pixels = (0..w * h)
+            .map(|k| {
+                let d = crate::lights::environment::uv_to_dir((k % w) as f32 / w as f32 + 0.5 / w as f32, (k / w) as f32 / h as f32 + 0.5 / h as f32);
+                let c = sky_color(&d);
+                [c.x, c.y, c.z]
+            })
+            .collect();
+        Environment::from_pixels("Procedural sky".into(), w, h, pixels).expect("procedural sky")
+    })
+}
+
+fn sky_color(d: &V3) -> V3 {
+    let t = 0.5 * (d.y + 1.0);
+    V3::new(1.0, 1.0, 1.0) * (1.0 - t) + V3::new(0.45, 0.65, 1.0) * t
+}
+
+pub(crate) struct Tracer<'a> {
+    scene: &'a Scene,
+    materials: &'a [Material],
+    networks: &'a [Option<Arc<ShadingNetwork>>],
+    s: &'a RenderSettings,
+    env: &'a Environment,
+    env_is_hdri: bool,
+    /// Radiance scale of the environment when used as a light
+    env_scale: f32,
+    lights: &'a LightSet,
+    /// Fast viewport integrator instead of the path tracer
+    fast: bool,
+    /// Angular width of one pixel's ray cone (radians)
+    pixel_spread: f32,
+    /// (sin, cos) of environment rotation around +Y
+    env_rot: (f32, f32),
+    light_dir: V3,
+    eps: f32,
+    ground_y: f32,
+    checker: f32,
+}
+
+impl<'a> Tracer<'a> {
+    pub(crate) fn new(
+        scene: &'a Scene,
+        materials: &'a [Material],
+        networks: &'a [Option<Arc<ShadingNetwork>>],
+        s: &'a RenderSettings,
+        env: Option<&'a Environment>,
+        lights: &'a LightSet,
+        fast: bool,
+        pixel_spread: f32,
+    ) -> Self {
+        let (az, el) = (s.light_azimuth.to_radians(), s.light_elevation.to_radians());
+        let light_dir = V3::new(el.cos() * az.sin(), el.sin(), el.cos() * az.cos()).normalize();
+        let (radius, ground_y) = match scene.bounds {
+            Some((min, max)) => (((max - min).norm() * 0.5).max(1e-3), min.y),
+            None => (1.0, 0.0),
+        };
+        let (env, env_is_hdri, env_scale) = match env {
+            Some(e) => (e, true, s.env_intensity),
+            None => (procedural_sky(), false, s.ambient),
+        };
+        Self {
+            scene,
+            materials,
+            networks,
+            s,
+            env,
+            env_is_hdri,
+            env_scale,
+            lights,
+            fast,
+            pixel_spread,
+            env_rot: if env_is_hdri { s.env_rotation.to_radians().sin_cos() } else { (0.0, 1.0) },
+            light_dir,
+            eps: radius * 1e-4,
+            ground_y,
+            checker: radius * 0.15,
+        }
+    }
+
+    /// World -> environment space (rotate by -rotation around Y)
+    #[inline]
+    fn to_env(&self, d: &V3) -> V3 {
+        let (s, c) = self.env_rot;
+        V3::new(c * d.x - s * d.z, d.y, s * d.x + c * d.z)
+    }
+
+    /// Environment -> world space
+    #[inline]
+    fn from_env(&self, d: &V3) -> V3 {
+        let (s, c) = self.env_rot;
+        V3::new(c * d.x + s * d.z, d.y, -s * d.x + c * d.z)
+    }
+
+    /// Linear radiance along a camera ray, plus coverage (1 if it hit geometry).
+    pub(crate) fn radiance(&self, ray: &Ray<f32, 3>, ps: &mut PathSampler, stats: &mut Stats) -> (V3, f32) {
+        match self.s.mode {
+            RenderMode::Shaded if self.fast => self.shade_viewport(ray, stats),
+            RenderMode::Shaded => self.trace_path(ray, ps, stats),
+            RenderMode::Normals => match self.closest_hit(ray, stats) {
+                Some(h) => ((h.n + V3::repeat(1.0)) * 0.5, 1.0),
+                None => (V3::repeat(0.05), 0.0),
+            },
+            RenderMode::BvhHeatmap => {
+                let before = stats.rt.tri_tests;
+                let hit = self.closest_hit(ray, stats).is_some();
+                (heat((stats.rt.tri_tests - before) as f32 / self.s.heatmap_max.max(1) as f32), hit as u8 as f32)
+            }
+            RenderMode::NodeHeatmap => {
+                let before = stats.rt.nodes;
+                let hit = self.closest_hit(ray, stats).is_some();
+                (heat((stats.rt.nodes - before) as f32 / self.s.heatmap_max.max(1) as f32), hit as u8 as f32)
+            }
+        }
+    }
+
+    /// Ray in an instance's BLAS space: (local ray, length scale).
+    /// Local distances = world distances × scale. Identity instances pass through.
+    #[inline]
+    fn to_instance(inst: &Instance, ray: &RtRay) -> Option<(RtRay, f32)> {
+        if inst.identity {
+            return Some((*ray, 1.0));
+        }
+        let lo = inst.inv.point(&ray.o);
+        let ld = inst.inv.vector(&ray.d);
+        let len = ld.norm();
+        (len > 0.0 && len.is_finite()).then(|| (RtRay::new(lo, ld / len), len))
+    }
+
+    /// Is a BLAS part visible for this instance's material map?
+    #[inline]
+    fn part_visible(map: Option<&Vec<u32>>, part: u32) -> bool {
+        map.map_or(true, |m| m.get(part as usize).is_some_and(|&x| x != HIDDEN))
+    }
+
+    fn closest_hit(&self, ray: &Ray<f32, 3>, stats: &mut Stats) -> Option<Hit> {
+        stats.hit_rays += 1;
+        let r = RtRay::new(ray.origin, ray.direction);
+        let mut t_max = f32::INFINITY;
+        // (instance index, primitive index, u, v, local length scale)
+        let mut best: Option<(u32, u32, f32, f32, f32)> = None;
+
+        // Top-level BVH over all instances; each entered instance is traced in its
+        // BLAS's space, with the closest distance carried across instances
+        if let Some(tlas) = &self.scene.tlas {
+            let scene = self.scene;
+            tlas.closest(&r, &mut t_max, &mut stats.rt, |first, count, t, c| {
+                for ii in first..first + count {
+                    let inst = &scene.instances[ii as usize];
+                    c.instance_entries += 1;
+                    let blas = &scene.blas[inst.blas as usize];
+                    let Some(bbvh) = &blas.bvh else { continue };
+                    let Some((lr, len)) = Self::to_instance(inst, &r) else { continue };
+                    let map = scene.material_maps.get(inst.map as usize);
+                    let mut lt = *t * len;
+                    let mut local: Option<(u32, f32, f32)> = None;
+                    bbvh.closest(&lr, &mut lt, c, |f, n, tm, c2| {
+                        for j in f..f + n {
+                            c2.tri_tests += 1;
+                            if !Self::part_visible(map, blas.part_of(j)) {
+                                continue;
+                            }
+                            if let Some((tt, u, v)) = blas.intersect(j, &lr.o, &lr.d, *tm) {
+                                *tm = tt;
+                                local = Some((j, u, v));
+                            }
+                        }
+                    });
+                    if let Some((j, u, v)) = local {
+                        *t = lt / len;
+                        best = Some((ii, j, u, v, len));
+                    }
+                }
+            });
+        }
+
+        let best_t = t_max;
+        let mut hit = best.map(|(ii, j, u, v, len)| {
+            let p = ray.origin + ray.direction * best_t;
+            let inst = &self.scene.instances[ii as usize];
+            let blas = &self.scene.blas[inst.blas as usize];
+            let slot = self
+                .scene
+                .material_maps
+                .get(inst.map as usize)
+                .and_then(|m| m.get(blas.part_of(j) as usize))
+                .copied()
+                .unwrap_or(HIDDEN);
+            // Shading data only for the final hit; instanced hits go back to world
+            // space through the inverse-transpose
+            if inst.identity {
+                let sf = blas.surface(j, &p, u, v, &ray.direction);
+                Hit {
+                    t: best_t,
+                    p,
+                    n: sf.n,
+                    ng: sf.ng,
+                    tangent: sf.tangent,
+                    front: true,
+                    uv: sf.uv,
+                    uv_density: sf.uv_density,
+                    surf: Surf::Mat(slot),
+                }
+            } else {
+                let pl = inst.inv.point(&p);
+                let dl = inst.inv.vector(&ray.direction).normalize();
+                let nm = inst.inv.m.transpose();
+                let sf = blas.surface(j, &pl, u, v, &dl);
+                Hit {
+                    t: best_t,
+                    p,
+                    n: (nm * sf.n).normalize(),
+                    ng: (nm * sf.ng).normalize(),
+                    // Tangents are directions: they transform with the object→world matrix
+                    tangent: inst.xf.vector(&sf.tangent).normalize(),
+                    front: true,
+                    uv: sf.uv,
+                    uv_density: sf.uv_density * len,
+                    surf: Surf::Mat(slot),
+                }
+            }
+        });
+
+        // Analytic ground plane (kept out of the BVH so it doesn't bloat the root box)
+        if self.s.ground && ray.direction.y.abs() > 1e-8 {
+            let t = (self.ground_y - ray.origin.y) / ray.direction.y;
+            if t > 0.0 && t < best_t {
+                hit = Some(Hit {
+                    t,
+                    p: ray.origin + ray.direction * t,
+                    n: V3::y(),
+                    ng: V3::y(),
+                    tangent: V3::x(),
+                    front: true,
+                    uv: [0.0, 0.0],
+                    uv_density: 0.0,
+                    surf: Surf::Ground,
+                });
+            }
+        }
+
+        hit.map(|mut h| {
+            h.front = h.ng.dot(&ray.direction) < 0.0;
+            if !h.front {
+                h.ng = -h.ng;
+            }
+            if h.n.dot(&h.ng) < 0.0 {
+                h.n = -h.n;
+            }
+            h
+        })
+    }
+
+    /// Shadow ray limited to `max_t`. `dir` must be normalized.
+    fn occluded_dist(&self, origin: P3, dir: V3, max_t: f32, stats: &mut Stats) -> bool {
+        stats.shadow_rays += 1;
+        // The infinite ground plane blocks everything below the horizon
+        if self.s.ground && dir.y < 0.0 && origin.y > self.ground_y {
+            let t = (self.ground_y - origin.y) / dir.y;
+            if t < max_t {
+                return true;
+            }
+        }
+        let Some(tlas) = &self.scene.tlas else { return false };
+        let r = RtRay::new(origin, dir);
+        let scene = self.scene;
+        tlas.any(&r, max_t, &mut stats.rt, |first, count, c| {
+            for ii in first..first + count {
+                let inst = &scene.instances[ii as usize];
+                c.instance_entries += 1;
+                let blas = &scene.blas[inst.blas as usize];
+                let Some(bbvh) = &blas.bvh else { continue };
+                let Some((lr, len)) = Self::to_instance(inst, &r) else { continue };
+                let map = scene.material_maps.get(inst.map as usize);
+                let lt = max_t * len;
+                let blocked = bbvh.any(&lr, lt, c, |f, n, c2| {
+                    (f..f + n).any(|j| {
+                        c2.tri_tests += 1;
+                        Self::part_visible(map, blas.part_of(j)) && blas.intersect(j, &lr.o, &lr.d, lt).is_some()
+                    })
+                });
+                if blocked {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+
+    fn occluded(&self, origin: P3, dir: V3, stats: &mut Stats) -> bool {
+        self.occluded_dist(origin, dir, f32::INFINITY, stats)
+    }
+
+    /// Material at a hit. `cone_width` = world-space width of the ray cone at the
+    /// hit; with the UV density it gives the texture footprint for mip selection.
+    fn material(&self, h: &Hit, cone_width: f32) -> Material {
+        match h.surf {
+            Surf::Mat(i) => {
+                let mut m = self.materials.get(i as usize).copied().unwrap_or_default();
+                // Texture/node network overrides its bound parameters at this hit
+                if self.s.textures {
+                    if let Some(Some(net)) = self.networks.get(i as usize) {
+                        net.apply(&mut m, &EvalContext { uv: h.uv, footprint: cone_width * h.uv_density });
+                    }
+                }
+                m
+            }
+            Surf::Ground => maps::ground_material(&h.p, self.checker),
+        }
+    }
+
+    /// Ray origin for leaving the surface in direction `dir` (either side).
+    fn offset(&self, h: &Hit, dir: &V3) -> P3 {
+        if dir.dot(&h.ng) >= 0.0 {
+            h.p + h.ng * self.eps
+        } else {
+            h.p - h.ng * self.eps
+        }
+    }
+
+    /// Environment radiance as a light (consistent with its sampling density).
+    fn env_light(&self, d: &V3) -> V3 {
+        self.env.radiance(&self.to_env(d)) * self.env_scale
+    }
+
+    /// What camera rays see when they miss everything.
+    fn camera_background(&self, d: &V3) -> V3 {
+        if self.env_is_hdri {
+            if self.s.env_background {
+                self.env_light(d)
+            } else {
+                V3::repeat(0.05)
+            }
+        } else {
+            let mut c = sky_color(d);
+            if self.s.sun_enabled {
+                c += V3::repeat(d.dot(&self.light_dir).max(0.0).powf(800.0) * 6.0);
+            }
+            c
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Uniform direction inside a cone of half-angle `half` around `axis`.
+fn cone_sample(axis: &V3, half: f32, u: [f32; 2]) -> V3 {
+    let cos_max = half.cos();
+    let cos_t = 1.0 - u[0] * (1.0 - cos_max);
+    let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
+    let phi = 2.0 * PI * u[1];
+    let a = if axis.x.abs() > 0.9 { V3::y() } else { V3::x() };
+    let t = axis.cross(&a).normalize();
+    let b = axis.cross(&t);
+    (t * (sin_t * phi.cos()) + b * (sin_t * phi.sin()) + axis * cos_t).normalize()
+}
+
+/// Jet-style colormap: blue (few tests) -> red (many tests)
+fn heat(t: f32) -> V3 {
+    let t = t.clamp(0.0, 1.0) * 4.0;
+    V3::new(
+        (1.5 - (t - 3.0).abs()).clamp(0.0, 1.0),
+        (1.5 - (t - 2.0).abs()).clamp(0.0, 1.0),
+        (1.5 - (t - 1.0).abs()).clamp(0.0, 1.0),
+    )
+}

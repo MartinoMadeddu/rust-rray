@@ -1,0 +1,11 @@
+[package]
+name = "rray-usd"
+version.workspace = true
+edition.workspace = true
+description = "OpenUSD translation for the rray renderer"
+
+[dependencies]
+rray-render.workspace = true
+openusd.workspace = true
+nalgebra.workspace = true
+rayon.workspace = true

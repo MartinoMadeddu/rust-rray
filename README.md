@@ -3,14 +3,18 @@
 A small interactive raytracer built on the [`bvh`](https://crates.io/crates/bvh) crate (0.12),
 parallelized with rayon, with an egui window for loading and viewing geometry.
 
-## Run
+## Build and run
+
+This is a Cargo workspace:
 
 ```sh
-cargo run --release
+cargo build --release                 # builds everything: target/release/rray and target/release/rray-gui
+cargo run --release -p rray-gui       # interactive GUI
+cargo run --release -p rray -- scene.usd -o out.exr
+cargo install --path apps/rray        # put `rray` on your PATH (likewise apps/rray-gui)
 ```
 
-Linux needs the usual windowing and file-dialog dependencies. On Debian/Ubuntu:
-`sudo apt install libgtk-3-dev libxkbcommon-dev libwayland-dev`.
+Linux needs the usual windowing and file-dialog development packages.
 
 ## Command-line rendering: `rray`
 
@@ -45,8 +49,6 @@ Options use MoonRay's single-dash style (`--long` also works; `_` and `-` are in
   never re-renders, and with the sRGB curve off you see the raw linear values. EXRs are always
   written linear. 8-bit files get the viewer transform: plain sRGB from `rray`, and whatever the
   viewer shows from the GUI.
-- **Project layout:** `src/lib.rs` is the renderer library. `src/main.rs` (GUI) and
-  `src/bin/rray.rs` (CLI) are front ends; `src/session.rs` is the headless load and render API.
 
 ## Use
 
@@ -209,7 +211,7 @@ Texturing follows MoonRay's split. A texturing library holds the images. Shader 
 are bound to material attributes. The USD translation layer builds these networks from the
 stage.
 
-- **Texturing (`src/texturing/`):**
+- **Texturing (`rray-render/src/texturing/`):**
   - Formats: PNG, JPEG, TIFF, TGA, EXR and HDR.
   - OpenEXR is read with the `exr` crate directly, not through `image`. Half-float files stay
     half in memory, only R/G/B/A (or Y) are kept, and every mip level in the file is loaded.
@@ -219,7 +221,7 @@ stage.
     UDIM tiles (`<UDIM>`).
   - For a `.tx` file that can't be read, the same-named `.exr`/`.tif`/`.png`/… next to it is used.
   - Every texture is loaded once, in parallel, at import.
-- **Shader networks (`src/shading/network.rs`):** nodes named after MaterialX. They are
+- **Shader networks (`rray-render/src/shading/network.rs`):** nodes named after MaterialX. They are
   `image`, `tiledimage`, `texcoord`, `constant`, `multiply`, `add`, `subtract`, `mix`, `extract`,
   `dot`/`convert` and `place2d`, plus UsdPreviewSurface's `UsdUVTexture`,
   `UsdPrimvarReader_float2` and `UsdTransform2d`. Network outputs are bound to OpenPBR
@@ -275,7 +277,7 @@ Below the Viewport/Render switch you choose how big the image is.
   - Save PNG writes the exact size.
 - **Free mode** follows the panel size (times **Resolution scale**), the original behaviour.
 
-## Ray-tracing core (`src/rt/`)
+## Ray-tracing core (`rray-render/src/accel/`)
 
 This is the layer MoonRay hands off to Embree.
 - **Build:** the `bvh` crate's parallel SAH builder, then its tree is flattened into compact
@@ -306,7 +308,7 @@ show the same per camera ray.
 
 ## Sampling and bucket rendering
 
-- **Samplers (`src/sampling/`):** every random decision in a path draws from a fixed dimension.
+- **Samplers (`rray-render/src/sampling/`):** every random decision in a path draws from a fixed dimension.
   Those are camera jitter, then per bounce the lobe choice, BSDF direction, refraction choice,
   dispersion channel, cutout, Russian roulette, sun cone, environment samples and each light.
   Branching can't shift the sequence.
@@ -323,7 +325,7 @@ show the same per camera ray.
 - **Planned with progressive rendering:** Z++ temporal ordering across passes, and ZEnv as an
   experiment against the current environment importance sampling.
 
-## Lights and light sampling (`src/lights/`)
+## Lights and light sampling (`rray-render/src/lights/`)
 
 - **UsdLux semantics:**
   - radiance = `intensity` × 2^`exposure` × `color`;
@@ -369,24 +371,35 @@ The renderer is a unidirectional path tracer:
 - Russian roulette after 3 bounces.
 - **Max bounces** limits path length. Previews use 1 bounce at 1 sample per pixel.
 
-## Source structure
+## Project structure
 
-The structure loosely follows MoonRay (`lib/rendering/{shading,pbr,rt,...}`):
+```
+Cargo.toml                 workspace (shared dependency versions and build profiles)
+crates/
+  rray-render/             the renderer library
+    geom/                  meshes (Geom, Part), curves, BLAS, instances, the two-level scene,
+                           OBJ/STL loaders, demo scene
+    accel/                 compact BVH and ray traversal
+    camera.rs              renderer View, orbit camera controller
+    shading/               OpenPBR material and lobes, albedo tables, shader networks
+    texturing/             images, textures (UDIM, mips), parallel loading
+    lights/                UsdLux light set, light BVH, shape sampling, environment maps
+    sampling/              fixed-dimension samplers (random, Z-Sobol)
+    integrator/            tracer state and traversal (mod.rs), path tracer (path.rs),
+                           fast viewport shading (viewport.rs)
+    render/                settings, jobs, the bucket/scanline render driver
+    film/                  bucket framebuffer, display transform, EXR/PNG output
+  rray-usd/                OpenUSD translation (the only crate depending on openusd)
+    stage.rs               entry point, traversal, hierarchy tree
+    mesh.rs, curves.rs, gprims.rs, instancing.rs, xform.rs
+    materials.rs, materialx.rs, usdlux.rs, camera.rs, values.rs
+    session.rs             headless load + render (used by the CLI)
+apps/
+  rray/                    command-line renderer
+  rray-gui/                GUI: state (main.rs), behaviour (app.rs),
+                           scene_panel.rs, settings_panel.rs, stats_bar.rs
+```
 
-| File | Role | MoonRay analogue |
-|---|---|---|
-| `src/shading/material.rs` | `Material`: the OpenPBR parameter set and presets | material attributes (`.json`) |
-| `src/shading/openpbr.rs` | `OpenPbrBsdf`: layer/mix structure turned into a lobe stack; `eval` / `sample` / `pdf` | material `shade()` + `BsdfBuilder` |
-| `src/shading/microfacet.rs`, `fresnel.rs`, `diffuse.rs`, `fuzz.rs` | lobe building blocks (GGX, Fresnel/F82/thin film, EON, sheen) | `shading/bsdf/*` lobes |
-| `src/shading/tables.rs` | directional-albedo lookup tables | energy-compensation tables |
-| `src/shading/frame.rs` | shading frame | `ReferenceFrame` |
-| `src/shading/state.rs` | shading-point geometry | `shading::State` |
-| `src/shading/maps.rs` | procedural patterns (ground checkerboard) | Maps |
-| `src/render.rs` | camera, integrator, lights, rayon image loop | `pbr` / `rndr` |
-| `src/scene.rs` | primitives, BVH build, OBJ/STL loaders | `geom` / `rt` |
-| `src/envmap.rs` | HDR environment, importance sampling, irradiance | EnvLight |
-| `src/usd.rs` | OpenUSD import (hierarchy, geometry, materials, lights, cameras) | hdMoonray / UsdGeometry |
-| `src/main.rs` | egui application and panels | moonray_gui |
-
-The integrator never reads material parameters. It prepares an `OpenPbrBsdf` at each hit and
-only calls `eval`, `sample` and `pdf`, so shading changes stay inside `src/shading/`.
+Dependencies point one way: `rray-render` ← `rray-usd` ← apps. The renderer knows nothing about
+USD. It works on BLASes, instances, OpenPBR materials, shading networks and a `LightSet`, which is
+what the USD translation produces (MoonRay splits `lib/rendering` from `hdMoonray` the same way).

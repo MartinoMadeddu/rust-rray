@@ -1,0 +1,269 @@
+//! `rray`: command-line renderer.
+//!
+//!     rray my_scene.usd -o renders/my_render.1001.exr
+//!
+//! Options follow MoonRay's single-dash style (`--long` also works).
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use rray_render::camera::Camera;
+use rray_render::film::display::ViewTransform;
+use rray_render::film::output;
+use rray_render::render::RenderSettings;
+use rray_render::sampling::SamplerKind;
+use rray_usd::session::{Session, SessionOptions};
+
+const USAGE: &str = "\
+Usage: rray <scene.usd> [options]
+
+Options:
+    -in scene.usd           Input USD stage (.usd/.usda/.usdc/.usdz); may also be given positionally.
+    -out, -o image.exr      Output image. .exr = linear half-float RGBA; .png/.tif/.jpg = display-transformed.
+                            Default: <scene>.exr
+    -camera path            Camera prim path (or a suffix of it). Default: RenderSettings camera,
+                            else the first camera on the stage.
+    -frame n                USD time code. Default: the frame number in the output name
+                            (e.g. my_render.1001.exr), else the stage start time.
+    -size W H               Image size in pixels. Default: RenderSettings resolution, else 1280 720.
+    -res d                  Resolution divisor (e.g. 2 renders at half size).
+    -spp n                  Samples per pixel (default 16).
+    -max-depth n            Maximum path depth (default 4).
+    -sampler name           zsobol (default) or random.
+    -bucket n               Bucket size in pixels (default 32).
+    -threads n              Number of threads (all by default).
+    -max-triangles m        Import guard in millions of triangles (0 = unlimited, default).
+    -no-dome                Don't use the stage's DomeLight as environment.
+    -info                   Verbose progress and statistics.
+    -help, -h               Print this message.
+";
+
+struct Args {
+    input: Option<PathBuf>,
+    output: Option<PathBuf>,
+    camera: Option<String>,
+    frame: Option<f64>,
+    size: Option<[usize; 2]>,
+    res: f32,
+    spp: u32,
+    max_depth: u32,
+    sampler: SamplerKind,
+    bucket: u32,
+    threads: Option<usize>,
+    max_triangles_m: usize,
+    use_dome: bool,
+    info: bool,
+}
+
+fn parse_args() -> Result<Option<Args>, String> {
+    let mut a = Args {
+        input: None,
+        output: None,
+        camera: None,
+        frame: None,
+        size: None,
+        res: 1.0,
+        spp: 16,
+        max_depth: 4,
+        sampler: SamplerKind::ZSobol,
+        bucket: 32,
+        threads: None,
+        max_triangles_m: 0,
+        use_dome: true,
+        info: false,
+    };
+    let mut it = std::env::args().skip(1);
+    let value = |it: &mut dyn Iterator<Item = String>, flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
+    fn num<T: std::str::FromStr>(s: String, flag: &str) -> Result<T, String> {
+        s.parse().map_err(|_| format!("{flag}: invalid value `{s}`"))
+    }
+    while let Some(arg) = it.next() {
+        // Accept MoonRay-style -flag and GNU-style --flag; '_' and '-' are interchangeable
+        let flag = if arg.starts_with("--") { arg[1..].to_string() } else { arg.clone() };
+        let flag = flag.replace('_', "-");
+        match flag.as_str() {
+            "-h" | "-help" => return Ok(None),
+            "-in" => a.input = Some(value(&mut it, "-in")?.into()),
+            "-o" | "-out" => a.output = Some(value(&mut it, "-out")?.into()),
+            "-camera" => a.camera = Some(value(&mut it, "-camera")?),
+            "-frame" => a.frame = Some(num(value(&mut it, "-frame")?, "-frame")?),
+            "-size" => {
+                let w = num(value(&mut it, "-size")?, "-size")?;
+                let h = num(value(&mut it, "-size")?, "-size")?;
+                a.size = Some([w, h]);
+            }
+            "-res" => a.res = num(value(&mut it, "-res")?, "-res")?,
+            "-spp" | "-pixel-samples" => a.spp = num(value(&mut it, "-spp")?, "-spp")?,
+            "-max-depth" => a.max_depth = num(value(&mut it, "-max-depth")?, "-max-depth")?,
+            "-sampler" => {
+                a.sampler = match value(&mut it, "-sampler")?.to_ascii_lowercase().as_str() {
+                    "zsobol" | "z-sobol" => SamplerKind::ZSobol,
+                    "random" => SamplerKind::Random,
+                    other => return Err(format!("-sampler: unknown sampler `{other}` (zsobol, random)")),
+                }
+            }
+            "-bucket" => a.bucket = num(value(&mut it, "-bucket")?, "-bucket")?,
+            "-threads" => a.threads = Some(num(value(&mut it, "-threads")?, "-threads")?),
+            "-max-triangles" => a.max_triangles_m = num(value(&mut it, "-max-triangles")?, "-max-triangles")?,
+            "-no-dome" => a.use_dome = false,
+            "-info" => a.info = true,
+            f if f.starts_with('-') => return Err(format!("unknown option `{arg}` (see -help)")),
+            _ => {
+                if a.input.is_some() {
+                    return Err(format!("unexpected argument `{arg}`"));
+                }
+                a.input = Some(arg.into());
+            }
+        }
+    }
+    Ok(Some(a))
+}
+
+/// Frame number from an output name like `name.1001.exr` → 1001.
+fn frame_from_output(path: &std::path::Path) -> Option<f64> {
+    let stem = path.file_stem()?.to_str()?;
+    let last = stem.rsplit('.').next()?;
+    (stem.contains('.') && !last.is_empty() && last.chars().all(|c| c.is_ascii_digit() || c == '-')).then(|| last.parse().ok())?
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("rray: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(input) = args.input.clone() else {
+        eprint!("rray: no input scene\n\n{USAGE}");
+        return ExitCode::from(2);
+    };
+    let output_path = args.output.clone().unwrap_or_else(|| {
+        let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "render".into());
+        PathBuf::from(format!("{stem}.exr"))
+    });
+    let info = args.info;
+    let mut log = |msg: &str| {
+        if info {
+            println!("{msg}");
+        }
+    };
+
+    let t0 = Instant::now();
+    let frame = args.frame.or_else(|| frame_from_output(&output_path));
+    log(&format!("Loading {}{}", input.display(), frame.map(|f| format!(" at frame {f}")).unwrap_or_default()));
+    let opts = SessionOptions { time: frame, max_triangles: args.max_triangles_m * 1_000_000, use_dome: args.use_dome };
+    let session = match Session::load_usd(&input, &opts, &mut log) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("rray: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !session.warnings.is_empty() {
+        if info {
+            for w in &session.warnings {
+                println!("  note: {w}");
+            }
+        } else {
+            eprintln!("rray: {} import note(s) (use -info to list)", session.warnings.len());
+        }
+    }
+
+    // Resolution: -size, else RenderSettings, else 1280×720; then the divisor
+    let [w, h] = args
+        .size
+        .or_else(|| session.render_settings.as_ref().and_then(|r| r.resolution).map(|r| [r[0] as usize, r[1] as usize]))
+        .unwrap_or([1280, 720]);
+    let div = args.res.max(1e-3);
+    let (w, h) = (((w as f32 / div).round() as usize).max(1), ((h as f32 / div).round() as usize).max(1));
+
+    // Camera: the USD camera, or a framing fallback when the stage has none
+    let view = match session.camera(args.camera.as_deref()) {
+        Some(cam) => {
+            log(&format!("Camera: {}", cam.name));
+            rray_usd::view_from_usd(cam, w, h)
+        }
+        None => {
+            if let Some(name) = &args.camera {
+                eprintln!("rray: camera `{name}` not found");
+                return ExitCode::FAILURE;
+            }
+            eprintln!("rray: stage has no camera; framing the whole scene");
+            let mut orbit = Camera::default();
+            if let Some((mn, mx)) = session.scene.bounds {
+                orbit.frame(mn, mx);
+            }
+            orbit.view(w, h)
+        }
+    };
+
+    let base = RenderSettings {
+        spp: args.spp.max(1),
+        max_bounces: args.max_depth,
+        sampler: args.sampler,
+        bucket_size: args.bucket.max(8),
+        ..RenderSettings::default()
+    };
+    let settings = session.settings_for(base);
+    log(&format!(
+        "Rendering {w}×{h}, {} spp, depth {}, {} sampler",
+        settings.spp,
+        settings.max_bounces,
+        settings.sampler.label()
+    ));
+
+    let t_render = Instant::now();
+    let mut last = -1i32;
+    let result = session.render(view, w, h, &settings, args.threads, &mut |p| {
+        let pct = (p * 100.0) as i32;
+        if pct != last {
+            last = pct;
+            eprint!("\r  {pct:3}%");
+        }
+    });
+    eprintln!("\r  100%");
+    let out = match result {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("rray: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let render_s = t_render.elapsed().as_secs_f64();
+
+    // EXR: linear as rendered. 8-bit formats: standard sRGB display encoding.
+    let display = ViewTransform::default().image(&out.linear, out.raw);
+    if let Err(e) = output::write_image(&output_path, out.width, out.height, &out.linear, &display) {
+        eprintln!("rray: {e}");
+        return ExitCode::FAILURE;
+    }
+    println!(
+        "Wrote {} ({}×{}) · render {:.1} s · {:.2} Mrays/s · total {:.1} s",
+        output_path.display(),
+        out.width,
+        out.height,
+        render_s,
+        out.rays as f64 / render_s.max(1e-9) / 1e6,
+        t0.elapsed().as_secs_f64()
+    );
+    if info {
+        let c = &out.counters;
+        let per = |x: u64| x as f64 / c.total().max(1) as f64;
+        println!(
+            "Rays: {} camera · {} bounce · {} shadow · per ray {:.1} nodes, {:.1} tri tests, {:.2} instances",
+            c.camera,
+            c.bounce,
+            c.shadow,
+            per(c.nodes),
+            per(c.tri_tests),
+            per(c.instance_entries)
+        );
+    }
+    ExitCode::SUCCESS
+}

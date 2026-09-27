@@ -1,0 +1,170 @@
+//! `rray-usd`: OpenUSD → renderer translation (the only crate that depends on
+//! `openusd`), plus the headless [`session`] used by the `rray` CLI.
+//!
+//! The composed stage (sublayers, references, payloads, variants, inherits…) is
+//! resolved by `openusd`; this crate walks it and produces renderer data:
+//!
+//! | module | translates |
+//! |---|---|
+//! | `stage` | entry point, traversal, hierarchy tree, import result |
+//! | `xform` | xformOps, placement |
+//! | `mesh` | Mesh, GeomSubsets, normals / UV primvars |
+//! | `curves` | BasisCurves |
+//! | `gprims` | Sphere, Cube, Cylinder, Cone, Capsule, Plane, Points |
+//! | `instancing` | native instances, PointInstancer, prototypes |
+//! | `materials` | material binding, surface shaders → OpenPBR |
+//! | `materialx` | shader graphs → shading networks |
+//! | `usdlux` | UsdLux lights, DomeLight |
+//! | `camera` | cameras, RenderSettings |
+//! | `values` | `sdf::Value` conversions |
+//!
+//! `Stage` is `!Send`, so a load runs on one thread and only the translated
+//! result crosses threads.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use nalgebra::{Matrix3, Matrix4, Rotation3, Vector3, Vector4};
+use openusd::gf;
+use openusd::sdf::{Value, ValueKind};
+use openusd::usd::{Prim, Stage, TimeCode};
+use rayon::prelude::*;
+use rray_render::geom::curves::{self as crv, Basis, CurveSeg, Wrap};
+use rray_render::geom::{Blas, Geom, InstanceDesc, Part, PartBuilder, P3, V3};
+use rray_render::lights::{self, LightDesc, LightKind, Shape, Shaping};
+use rray_render::shading::network::{Channel, Input, Node, Nv, Param, ShadingNetwork};
+use rray_render::shading::Material;
+use rray_render::texturing::{self, AddressMode, Texture, TextureKey};
+
+mod camera;
+mod curves;
+mod gprims;
+mod instancing;
+mod materials;
+mod materialx;
+mod mesh;
+pub mod session;
+mod stage;
+mod types;
+mod usdlux;
+mod values;
+mod xform;
+
+pub use camera::view_from_usd;
+pub use stage::load;
+pub use types::*;
+
+// Crate-internal helpers, visible to every module through `use crate::*`
+use gprims::*;
+use materials::*;
+use materialx::*;
+use mesh::*;
+use values::*;
+use xform::*;
+
+type M4 = Matrix4<f64>;
+
+// ---------------------------------------------------------------------------
+// Traversal context
+// ---------------------------------------------------------------------------
+
+const DEFAULT_KEY: &str = "default";
+
+/// Upper bound on hierarchy nodes (instance proxies can multiply quickly)
+const MAX_NODES: usize = 1_000_000;
+
+#[derive(Clone, Default)]
+struct Inherit {
+    /// Bound material prim path, inherited down the hierarchy
+    material: Option<String>,
+}
+
+/// Geometry tagged with a material key. `key == None` inside a prototype means
+/// "inherit the binding of whatever instances me".
+#[derive(Clone)]
+struct Batch {
+    key: Option<String>,
+    /// Geometry in the prim's local space (flat prims) or prototype space (inside prototypes)
+    part: Part,
+    /// Hierarchy node that owns this geometry (index into the tree being built)
+    node: usize,
+    /// Object→world placement for flat prims (row-major 3×4); None = already in place
+    xform: Option<[f32; 12]>,
+}
+
+/// Material keys (None = inherit from whatever instances it) and hierarchy nodes
+/// of a prototype's parts, in some context.
+#[derive(Clone)]
+struct Binding {
+    keys: Vec<Option<String>>,
+    nodes: Vec<usize>,
+}
+
+/// A placed prototype: which BLAS, which binding, object→world (row-major 3×4).
+#[derive(Clone, Copy)]
+struct InstRef {
+    proto: u32,
+    binding: u32,
+    xf: [f32; 12],
+}
+
+/// What a traversal produces: flat (world-space) geometry and instance references.
+#[derive(Default)]
+struct Emit {
+    batches: Vec<Batch>,
+    instances: Vec<InstRef>,
+}
+
+/// A prototype extracted once in its own local space, with its own mini hierarchy.
+struct ProtoData {
+    /// Index of its geometry in `Ctx::proto_geoms` (→ BLAS)
+    id: u32,
+    /// Local node arena; node 0 is a synthetic root standing for the instancing prim
+    nodes: Vec<UsdNode>,
+    /// Binding of its own parts (local nodes; keys None = inherit)
+    own: Binding,
+    /// Instances nested inside it, in its local space
+    nested: Vec<InstRef>,
+}
+
+struct Ctx<'s> {
+    stage: &'s Stage,
+    time: Option<f64>,
+    root: M4,
+    base_dir: PathBuf,
+    /// material key -> (display name, material)
+    materials: HashMap<String, (String, Material)>,
+    /// (prototype path, include root xform) -> local-space batches
+    proto_cache: HashMap<(String, bool), Arc<ProtoData>>,
+    /// Prototype geometry: per prototype, per part (local space)
+    proto_geoms: Vec<Vec<Part>>,
+    proto_names: Vec<String>,
+    /// All bindings created while instancing (InstRef::binding indexes this)
+    bindings: Vec<Binding>,
+    /// Hierarchy under construction (swapped out while extracting prototypes)
+    tree: Vec<UsdNode>,
+    cur_node: usize,
+    nodes_capped: bool,
+    proto_depth: usize,
+    lights: Vec<LightDesc>,
+    cameras: Vec<UsdCamera>,
+    dome: Option<DomeInfo>,
+    render_settings: Option<UsdRenderSettings>,
+    /// Stage metadata `renderSettingsPrimPath`
+    render_settings_path: Option<String>,
+    stats: UsdStats,
+    skipped: HashMap<String, usize>,
+    /// Connections from a surface input that couldn't be translated to nodes
+    textured_inputs: usize,
+    /// material key -> network built from its shader graph
+    networks: HashMap<String, ShadingNetwork>,
+    /// shader ids we don't have a node for
+    unsupported_nodes: HashMap<String, usize>,
+    skel_warned: bool,
+    emitted: usize,
+    max_triangles: usize,
+    aborted: bool,
+    warnings: Vec<String>,
+}

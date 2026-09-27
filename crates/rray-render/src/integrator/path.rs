@@ -1,0 +1,199 @@
+//! Unidirectional path tracer with next-event estimation (light BVH, environment,
+//! distant lights) and MIS against BSDF sampling.
+
+use super::*;
+
+impl<'a> Tracer<'a> {
+    /// Unidirectional path tracer with next-event estimation.
+    ///
+    /// * delta / point lights (sun, USD lights) are sampled explicitly
+    /// * the environment is sampled explicitly *and* reached by BSDF samples,
+    ///   combined with the balance heuristic (MIS)
+    /// * glass interiors attenuate by Beer's law; dispersion locks the path to one channel
+    pub(super) fn trace_path(&self, primary: &Ray<f32, 3>, ps: &mut PathSampler, stats: &mut Stats) -> (V3, f32) {
+        let max_depth = self.s.max_bounces;
+        let n_env = self.s.ibl_samples.max(1);
+        let mut ray = Ray::new(primary.origin, primary.direction);
+        let mut throughput = V3::repeat(1.0);
+        let mut radiance = V3::zeros();
+        let mut depth = 0u32;
+        let mut last_pdf = 0.0f32; // pdf of the BSDF sample that produced `ray` (0 = camera)
+        let mut medium: Option<V3> = None;
+        let mut channel: Option<usize> = None;
+        let mut cutouts = 0;
+        // Ray cone: width at the current origin and angular spread (grows after bounces)
+        let mut cone_width = 0.0f32;
+        let mut cone_spread = self.pixel_spread;
+        // Alpha: did the camera ray land on a (non-cutout) surface?
+        let mut covered = false;
+
+        // Previous shading point (for light-selection pdfs when a BSDF ray hits a light)
+        let mut prev: Option<(P3, V3)> = None;
+        let n_ls = self.s.light_samples.max(1) as f32;
+        loop {
+            let hit = self.closest_hit(&ray, stats);
+            // Area lights along this ray (they don't occlude; the ray carries on)
+            if self.lights.has_area_lights() {
+                let t_scene = hit.as_ref().map_or(f32::INFINITY, |h| h.t);
+                if let Some(lh) = self.lights.intersect(&ray.origin, &ray.direction, t_scene) {
+                    let le = self.lights.hit_radiance(&lh, &ray.direction) * self.s.usd_light_scale;
+                    if depth == 0 && cutouts == 0 {
+                        if lh.camera_visible || self.s.lights_camera_visible {
+                            radiance += throughput.component_mul(&le);
+                        }
+                    } else if le.max() > 0.0 {
+                        // MIS against light sampling (power heuristic)
+                        let w = match prev {
+                            Some((pp, pn)) if last_pdf > 0.0 => {
+                                let pl = self.lights.pdf_hit(&pp, &pn, &lh) * n_ls;
+                                last_pdf * last_pdf / (last_pdf * last_pdf + pl * pl)
+                            }
+                            _ => 1.0,
+                        };
+                        radiance += throughput.component_mul(&le) * w;
+                    }
+                }
+            }
+            let Some(h) = hit else {
+                let d = ray.direction;
+                if depth == 0 {
+                    radiance += throughput.component_mul(&self.camera_background(&d));
+                } else {
+                    let env_pdf = self.env.pdf(&self.to_env(&d)) * n_env as f32;
+                    let w = if last_pdf > 0.0 { last_pdf / (last_pdf + env_pdf) } else { 1.0 };
+                    radiance += throughput.component_mul(&self.env_light(&d)) * w;
+                }
+                break;
+            };
+
+            // Absorption inside a dielectric medium
+            if let Some(mu) = medium {
+                throughput = throughput.component_mul(&mu.map(|m| (-m * h.t).exp()));
+            }
+
+            cone_width += cone_spread * h.t;
+            let mat = self.material(&h, cone_width);
+
+            // Fixed dimension block per path vertex (cutout pass-throughs get their own)
+            ps.set_bounce(depth + 1000 * cutouts);
+            // geometry_opacity: stochastic cutout
+            if mat.geometry_opacity < 1.0 && ps.get1(dim::CUTOUT) >= mat.geometry_opacity {
+                cutouts += 1;
+                if cutouts > 32 {
+                    break;
+                }
+                ray = Ray::new(self.offset(&h, &ray.direction), ray.direction);
+                continue;
+            }
+
+            if depth == 0 {
+                covered = true;
+            }
+            let state = State::new(h.p, h.n, -ray.direction, h.front);
+            let bsdf = OpenPbrBsdf::prepare(&mat, &state, channel, ps.get1(dim::CHANNEL));
+            if let Some(w) = bsdf.channel_weight {
+                throughput = throughput.component_mul(&w);
+            }
+            channel = bsdf.selected_channel;
+
+            // Emissive surfaces are not light-sampled, so no MIS weight here
+            radiance += throughput.component_mul(&bsdf.emission);
+
+            radiance += throughput.component_mul(&self.direct_light(&bsdf, &h, n_env, ps, stats));
+            if depth >= max_depth {
+                break;
+            }
+
+            let [u1, u2] = ps.get2(dim::BSDF);
+            let Some(sample) = bsdf.sample([ps.get1(dim::LOBE), u1, u2, ps.get1(dim::REFRACT)]) else { break };
+            prev = Some((h.p, h.n));
+            throughput = throughput.component_mul(&sample.weight);
+            last_pdf = sample.pdf;
+            // Secondary rays see textures through wider cones (cheap ray-cone heuristic)
+            cone_spread += if sample.pdf < 50.0 { 0.2 } else { self.pixel_spread };
+            if sample.transmitted && !bsdf.thin_walled() {
+                medium = if h.front { bsdf.interior_absorption } else { None };
+            }
+            ray = Ray::new(self.offset(&h, &sample.wi), sample.wi);
+            depth += 1;
+
+            // Russian roulette
+            if depth >= 3 {
+                let q = throughput.max().clamp(0.05, 0.95);
+                if ps.get1(dim::RR) > q {
+                    break;
+                }
+                throughput /= q;
+            }
+            if !throughput.iter().all(|x| x.is_finite()) {
+                break;
+            }
+        }
+        (radiance, if covered { 1.0 } else { 0.0 })
+    }
+
+    /// Next-event estimation: sun, USD lights and the environment.
+    fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, n_env: u32, ps: &mut PathSampler, stats: &mut Stats) -> V3 {
+        let mut sum = V3::zeros();
+
+        if self.s.sun_enabled {
+            let l = self.light_dir;
+            let f = bsdf.eval(&l);
+            if f.max() > 0.0 && !(self.s.shadows && self.occluded(self.offset(h, &l), l, stats)) {
+                sum += f * self.s.sun_intensity;
+            }
+        }
+
+        // Distant USD lights: few and at infinity, sampled directly at every hit
+        for (li, dl) in self.lights.distant.iter().enumerate() {
+            let u = ps.get2(dim::DISTANT + 2 * li as u32);
+            let l = if dl.angle > 0.0 { cone_sample(&dl.dir, dl.angle * 0.5, u) } else { dl.dir };
+            let f = bsdf.eval(&l);
+            if f.max() <= 0.0 || (self.s.shadows && self.occluded(self.offset(h, &l), l, stats)) {
+                continue;
+            }
+            sum += f.component_mul(&dl.irradiance) * self.s.usd_light_scale;
+        }
+
+        // Local lights: picked through the light BVH by importance at this point,
+        // sampled by solid angle, MIS-weighted against BSDF sampling (power heuristic)
+        if self.lights.local_count() > 0 {
+            let n_ls = self.s.light_samples.max(1);
+            for k in 0..n_ls {
+                let us = ps.get1(dim::LIGHTS + 3 * k);
+                let u = ps.get2(dim::LIGHTS + 3 * k + 1);
+                let Some(ls) = self.lights.sample_local(&h.p, &h.n, us, u) else { continue };
+                let f = bsdf.eval(&ls.wi);
+                if f.max() <= 0.0 {
+                    continue;
+                }
+                if self.s.shadows && self.occluded_dist(self.offset(h, &ls.wi), ls.wi, ls.dist * (1.0 - 1e-4) - self.eps * 4.0, stats) {
+                    continue;
+                }
+                let pl = ls.pdf * n_ls as f32;
+                let w = if ls.delta {
+                    1.0
+                } else {
+                    let pb = bsdf.pdf(&ls.wi);
+                    pl * pl / (pl * pl + pb * pb)
+                };
+                sum += f.component_mul(&ls.radiance) * (self.s.usd_light_scale * w / pl);
+            }
+        }
+
+        // Environment: importance-sampled, MIS against BSDF sampling
+        for k in 0..n_env {
+            let [e1, e2] = ps.get2(dim::ENV + 2 * k);
+            let Some((d_env, env_pdf)) = self.env.sample(e1, e2) else { continue };
+            let wi = self.from_env(&d_env);
+            let f = bsdf.eval(&wi);
+            if f.max() <= 0.0 || self.occluded(self.offset(h, &wi), wi, stats) {
+                continue;
+            }
+            let light_pdf = env_pdf * n_env as f32;
+            let w = light_pdf / (light_pdf + bsdf.pdf(&wi));
+            sum += self.env.radiance(&d_env).component_mul(&f) * (self.env_scale * w / light_pdf);
+        }
+        sum
+    }
+}

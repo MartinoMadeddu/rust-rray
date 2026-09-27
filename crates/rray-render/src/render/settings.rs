@@ -1,0 +1,101 @@
+//! Render settings.
+
+use crate::sampling::SamplerKind;
+
+// ---------------------------------------------------------------------------
+// Settings / job / output
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderMode {
+    Shaded,
+    Normals,
+    /// Colors each pixel by how many primitives its camera ray tested
+    BvhHeatmap,
+    /// Colors each pixel by how many BVH nodes its camera ray visited
+    NodeHeatmap,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderSettings {
+    pub mode: RenderMode,
+    pub spp: u32,
+    pub max_bounces: u32,
+    pub shadows: bool,
+    pub ground: bool,
+
+    // Sun (directional light)
+    pub sun_enabled: bool,
+    pub sun_intensity: f32,
+    pub light_azimuth: f32,
+    pub light_elevation: f32,
+    /// Procedural-sky ambient (only used without an HDRI)
+    pub ambient: f32,
+
+    // Environment / IBL
+    pub env_intensity: f32,
+    pub env_rotation: f32,
+    pub env_background: bool,
+    /// Environment light samples per shading point (next-event estimation)
+    pub ibl_samples: u32,
+
+    /// Evaluate texture / node networks (off = constant material values only).
+    /// The app sets this per job: viewport toggle in Viewport mode, always on in Render.
+    pub textures: bool,
+
+    // Viewport (fast integrator)
+    /// Cast one shadow ray per light in the viewport
+    pub viewport_shadows: bool,
+    /// Samples per pixel for the settled viewport image
+    pub viewport_spp: u32,
+
+    // USD lights
+    pub usd_lights: bool,
+    /// Light samples per shading point (each picks a light through the light BVH)
+    pub light_samples: u32,
+    /// Area lights visible to camera rays (always visible in reflections)
+    pub lights_camera_visible: bool,
+    pub usd_light_scale: f32,
+
+    // Film (render-side; the display transform lives in `display::ViewTransform`)
+    /// Max per-sample value (firefly suppression), 0 = off
+    pub clamp: f32,
+
+    pub heatmap_max: u32,
+    /// Sample generator
+    pub sampler: SamplerKind,
+    /// Bucket size in pixels (final renders)
+    pub bucket_size: u32,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        Self {
+            mode: RenderMode::Shaded,
+            spp: 4,
+            max_bounces: 4,
+            shadows: true,
+            ground: true,
+            sun_enabled: true,
+            sun_intensity: 3.0,
+            light_azimuth: 35.0,
+            light_elevation: 50.0,
+            ambient: 0.35,
+            env_intensity: 1.0,
+            env_rotation: 0.0,
+            env_background: true,
+            ibl_samples: 1,
+            textures: false,
+            viewport_shadows: true,
+            viewport_spp: 1,
+            usd_lights: true,
+            light_samples: 1,
+            lights_camera_visible: false,
+            usd_light_scale: 1.0,
+            clamp: 20.0,
+            heatmap_max: 64,
+            sampler: SamplerKind::ZSobol,
+            bucket_size: 32,
+        }
+    }
+}

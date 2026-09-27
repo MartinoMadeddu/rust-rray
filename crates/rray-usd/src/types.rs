@@ -1,0 +1,162 @@
+//! Public result types of a USD import.
+
+use crate::*;
+
+pub fn is_usd_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+        Some("usd" | "usda" | "usdc" | "usdz")
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Public result types
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct UsdCamera {
+    pub name: String,
+    pub eye: P3,
+    /// Camera basis in world space (−Z view direction, +Y up, +X right; roll preserved)
+    pub forward: V3,
+    pub right: V3,
+    pub up: V3,
+    pub vfov_deg: f32,
+    pub focus_distance: Option<f32>,
+    /// Lens / film back (same units; only ratios matter for a pinhole)
+    pub focal_length: f32,
+    pub h_aperture: f32,
+    pub v_aperture: f32,
+    pub h_offset: f32,
+    pub v_offset: f32,
+    /// Clipping range (near, far)
+    pub clipping: [f32; 2],
+}
+
+/// The stage's render settings prim (UsdRender), if any.
+#[derive(Clone, Debug, Default)]
+pub struct UsdRenderSettings {
+    pub path: String,
+    pub resolution: Option<[u32; 2]>,
+    /// Camera prim path from the `camera` relationship
+    pub camera: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DomeInfo {
+    /// Resolved texture path on disk, if any
+    pub texture: Option<PathBuf>,
+    /// Authored asset path (for diagnostics)
+    pub texture_authored: Option<String>,
+    pub color: [f32; 3],
+    /// intensity * 2^exposure
+    pub intensity: f32,
+    pub yaw_deg: f32,
+}
+
+/// One prim in the composed stage hierarchy (arena node; parents always precede children).
+#[derive(Clone, Debug)]
+pub struct UsdNode {
+    pub name: String,
+    pub path: String,
+    pub type_name: String,
+    pub parent: Option<usize>,
+    pub children: Vec<usize>,
+    pub flags: NodeFlags,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NodeFlags {
+    /// Instanceable prim whose contents come from a shared prototype
+    pub instance: bool,
+    /// Lives under an instance (read from the prototype)
+    pub instance_proxy: bool,
+    /// Prototype of a PointInstancer (not drawn directly)
+    pub prototype: bool,
+    pub inactive: bool,
+    pub invisible: bool,
+    /// guide / proxy purpose (skipped by the renderer)
+    pub non_render_purpose: bool,
+    /// Shading network / other non-renderable prim shown for completeness
+    pub display_only: bool,
+}
+
+/// Material and hierarchy node of each part of a prototype, as used by a set of
+/// instances (instances with the same inherited binding share one of these).
+#[derive(Clone, Debug)]
+pub struct UsdBinding {
+    /// Part index → material index (into `UsdImport::materials`)
+    pub materials: Vec<u32>,
+    /// Part index → hierarchy node (for visibility and per-prim stats)
+    pub nodes: Vec<usize>,
+}
+
+/// Geometry of one (non-instanced) prim with one material, built as its own BLAS
+/// in the prim's local space and placed by `xform`.
+pub struct UsdChunk {
+    pub node: usize,
+    pub material: usize,
+    pub blas: Arc<Blas>,
+    /// Object→world (row-major 3×4); None = identity
+    pub xform: Option<[f32; 12]>,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct UsdStats {
+    pub prims: usize,
+    pub meshes: usize,
+    pub gprims: usize,
+    pub instances: usize,
+    pub point_instancers: usize,
+    /// Render geometry produced (triangles + analytic spheres), after instancing expansion.
+    /// Not to be confused with USD *prims* (scene-graph nodes), counted in `prims`.
+    pub triangles: usize,
+    pub materials: usize,
+    pub textures: usize,
+    pub texture_bytes: usize,
+    /// Triangles actually stored (flat + each prototype once)
+    pub unique_triangles: usize,
+    /// Renderer instances (native instances + points + nested, flattened)
+    pub render_instances: usize,
+    pub load_ms: f64,
+}
+
+pub struct UsdImport {
+    pub name: String,
+    pub path: PathBuf,
+    /// Stage hierarchy; index 0 is the pseudo-root "/"
+    pub nodes: Vec<UsdNode>,
+    pub chunks: Vec<UsdChunk>,
+    /// (display name, material); indexed by `UsdChunk::material`
+    pub materials: Vec<(String, Material)>,
+    /// Texture/node network per material (same indexing as `materials`)
+    pub networks: Vec<Option<Arc<ShadingNetwork>>>,
+    /// Unique prototypes, each built once as a BLAS in its local space
+    pub prototypes: Vec<Arc<Blas>>,
+    pub prototype_names: Vec<String>,
+    /// Placed prototypes (native instances, PointInstancer points, nested instances flattened)
+    pub instances: Vec<InstanceDesc>,
+    /// `InstanceDesc::map` indexes this
+    pub bindings: Vec<UsdBinding>,
+    pub lights: Vec<LightDesc>,
+    pub cameras: Vec<UsdCamera>,
+    pub dome: Option<DomeInfo>,
+    pub render_settings: Option<UsdRenderSettings>,
+    pub stats: UsdStats,
+    pub warnings: Vec<String>,
+    pub up_axis: String,
+    pub meters_per_unit: Option<f64>,
+    pub time_range: Option<(f64, f64)>,
+    pub time: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UsdOptions {
+    /// Time code to evaluate at. `None` = stage start time (or default values).
+    pub time: Option<f64>,
+    /// Load texture pixels during import. When false (the fast default), image
+    /// nodes only record which file they need; the app loads them on demand.
+    pub load_textures: bool,
+    /// Stop importing geometry after this many triangles (memory guard). 0 = unlimited.
+    pub max_triangles: usize,
+}

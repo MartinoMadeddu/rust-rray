@@ -1,0 +1,14 @@
+[package]
+name = "rray-render"
+version.workspace = true
+edition.workspace = true
+description = "rray renderer library"
+
+[dependencies]
+bvh.workspace = true
+nalgebra.workspace = true
+rayon.workspace = true
+image.workspace = true
+exr.workspace = true
+tobj.workspace = true
+stl_io.workspace = true

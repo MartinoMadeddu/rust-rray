@@ -1,0 +1,14 @@
+[package]
+name = "rray-gui"
+version.workspace = true
+edition.workspace = true
+description = "rray interactive GUI"
+
+[dependencies]
+rray-render.workspace = true
+rray-usd.workspace = true
+eframe.workspace = true
+rfd.workspace = true
+rayon.workspace = true
+nalgebra.workspace = true
+memory-stats.workspace = true

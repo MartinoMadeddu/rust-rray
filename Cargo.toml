@@ -1,31 +1,30 @@
-[package]
-name = "bvh-raytracer"
+[workspace]
+resolver = "2"
+members = ["crates/rray-render", "crates/rray-usd", "apps/rray", "apps/rray-gui"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
-# `cargo run` starts the GUI; the CLI is `cargo run --release --bin rray -- scene.usd -o out.exr`
-default-run = "bvh-raytracer"
 
-[dependencies]
+[workspace.dependencies]
+rray-render = { path = "crates/rray-render" }
+rray-usd = { path = "crates/rray-usd" }
 # `rayon` feature enables Bvh::build_par (parallel BVH construction)
 bvh = { version = "0.12", features = ["rayon"] }
 # Must match the nalgebra version bvh uses, or Point3/Vector3 types won't line up
 nalgebra = "0.34"
 rayon = "1.10"
-
-# UI
-eframe = "0.32"
-rfd = "0.15"
-
-# Geometry loaders (OpenUSD: pure Rust, .usda/.usdc/.usdz with composition)
-openusd = "0.7"
+# PNG export, HDRIs and texture formats
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "tga", "hdr", "exr"] }
+# OpenEXR read directly: half-float storage, channel selection, mip levels
+exr = "1.72"
 tobj = "4"
 stl_io = "0.8"
-
-# PNG export, HDRIs, and texture formats
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "tga", "hdr", "exr"] }
-# OpenEXR textures read directly: half-float storage, channel selection, mip levels
-exr = "1.72"
-# Process memory for the stats bar
+# Pure-Rust OpenUSD: .usda/.usdc/.usdz with composition
+openusd = "0.7"
+eframe = "0.32"
+rfd = "0.15"
+# Process memory for the GUI stats bar
 memory-stats = "1"
 
 [profile.release]

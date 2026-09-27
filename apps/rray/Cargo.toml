@@ -1,0 +1,9 @@
+[package]
+name = "rray"
+version.workspace = true
+edition.workspace = true
+description = "rray command-line renderer"
+
+[dependencies]
+rray-render.workspace = true
+rray-usd.workspace = true

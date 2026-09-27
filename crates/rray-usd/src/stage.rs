@@ -1,0 +1,430 @@
+//! Entry point and traversal: opens the stage, walks prims, builds the hierarchy
+//! tree and assembles the import result.
+
+use crate::*;
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
+    let t0 = Instant::now();
+    let path_str = path.to_str().ok_or("USD path is not valid UTF-8")?;
+    let stage = Stage::open(path_str).map_err(|e| format!("Failed to open stage: {e}"))?;
+
+    let mut warnings: Vec<String> = stage
+        .composition_errors()
+        .iter()
+        .take(20)
+        .map(|e| format!("Composition: {e:?}"))
+        .collect();
+
+    let up_axis = stage
+        .stage_metadata("upAxis")
+        .ok()
+        .flatten()
+        .and_then(|v| tok(&v))
+        .unwrap_or_else(|| "Y".to_string());
+    let meters_per_unit = stage.stage_metadata("metersPerUnit").ok().flatten().and_then(scalar);
+    let time_range = stage
+        .has_authored_time_code_range()
+        .then(|| (stage.start_time_code(), stage.end_time_code()));
+    let time = opts.time.or(time_range.map(|r| r.0));
+
+    // Bring Z-up stages into the renderer's Y-up world
+    let root = if up_axis.eq_ignore_ascii_case("Z") { rot_axis('X', -90.0) } else { M4::identity() };
+
+    let mut ctx = Ctx {
+        stage: &stage,
+        time,
+        root,
+        base_dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+        materials: HashMap::new(),
+        proto_cache: HashMap::new(),
+        proto_geoms: Vec::new(),
+        proto_names: Vec::new(),
+        bindings: Vec::new(),
+        tree: vec![UsdNode {
+            name: "/".into(),
+            path: "/".into(),
+            type_name: String::new(),
+            parent: None,
+            children: Vec::new(),
+            flags: NodeFlags::default(),
+        }],
+        cur_node: 0,
+        nodes_capped: false,
+        proto_depth: 0,
+        lights: Vec::new(),
+        cameras: Vec::new(),
+        dome: None,
+        render_settings: None,
+        render_settings_path: stage.stage_metadata("renderSettingsPrimPath").ok().flatten().and_then(|v| tok(&v)),
+        stats: UsdStats::default(),
+        skipped: HashMap::new(),
+        textured_inputs: 0,
+        networks: HashMap::new(),
+        unsupported_nodes: HashMap::new(),
+        skel_warned: false,
+        emitted: 0,
+        max_triangles: opts.max_triangles,
+        aborted: false,
+        warnings: Vec::new(),
+    };
+
+    let mut emit = Emit::default();
+    let roots = stage.root_prims().map_err(|e| format!("Can't list root prims: {e}"))?;
+    for name in roots {
+        let p = format!("/{}", name.as_str());
+        if let Ok(prim) = stage.prim(p.as_str()) {
+            ctx.walk(&prim, &root, &Inherit::default(), 0, &mut emit);
+        }
+    }
+
+    // Load every texture the networks reference, once each, in parallel
+    let mut keys: Vec<TextureKey> = Vec::new();
+    let mut seen: HashSet<TextureKey> = HashSet::new();
+    for net in ctx.networks.values() {
+        for k in net.texture_keys() {
+            if seen.insert(k.clone()) {
+                keys.push(k);
+            }
+        }
+    }
+    let results = if opts.load_textures { texturing::load_all(&keys) } else { Vec::new() };
+    let mut loaded: HashMap<TextureKey, Arc<Texture>> = HashMap::new();
+    let mut texture_errors = Vec::new();
+    for (k, r) in keys.into_iter().zip(results) {
+        match r {
+            Ok(t) => {
+                loaded.insert(k, t);
+            }
+            Err(e) => texture_errors.push(e),
+        }
+    }
+    for net in ctx.networks.values_mut() {
+        net.resolve_textures(|k| loaded.get(k).cloned());
+    }
+    let texture_bytes: usize = loaded.values().map(|t| t.bytes()).sum();
+
+    // One chunk per (prim, material); materials deduplicated into a table
+    let mut stats = ctx.stats.clone();
+    stats.textures = seen.len(); // referenced files (loaded or not)
+    stats.texture_bytes = texture_bytes;
+    let mut networks: Vec<Option<Arc<ShadingNetwork>>> = Vec::new();
+    let mut mat_index: HashMap<String, usize> = HashMap::new();
+    let mut materials: Vec<(String, Material)> = Vec::new();
+    let mut chunk_index: HashMap<(usize, usize), usize> = HashMap::new();
+    let Emit { batches, instances: inst_refs } = emit;
+    // Material key → index in the output table (registers new materials on first use)
+    let ctx_materials = &ctx.materials;
+    let ctx_networks = &ctx.networks;
+    let mut material_of = |key: &str| -> usize {
+        if let Some(&i) = mat_index.get(key) {
+            return i;
+        }
+        networks.push(ctx_networks.get(key).filter(|n| !n.is_empty()).cloned().map(Arc::new));
+        materials.push(
+            ctx_materials.get(key).cloned().unwrap_or_else(|| ("Unbound (default)".to_string(), Material::default())),
+        );
+        mat_index.insert(key.to_string(), materials.len() - 1);
+        materials.len() - 1
+    };
+    let mut chunk_parts: Vec<(usize, usize, Part, Option<[f32; 12]>)> = Vec::new();
+    for b in batches {
+        if b.part.is_empty() {
+            continue;
+        }
+        let key = b.key.unwrap_or_else(|| DEFAULT_KEY.to_string());
+        let mi = material_of(&key);
+        let ci = *chunk_index.entry((b.node, mi)).or_insert_with(|| {
+            // All batches of one prim share its placement
+            chunk_parts.push((b.node, mi, Part::default(), b.xform));
+            chunk_parts.len() - 1
+        });
+        chunk_parts[ci].2.append(b.part);
+    }
+    let flat_triangles: usize = chunk_parts.iter().map(|c| c.2.tris.len()).sum();
+
+    // Instances: keep references to non-empty prototypes, compact the bindings they use
+    let proto_parts: Vec<usize> = ctx.proto_geoms.iter().map(|p| p.iter().map(Part::primitive_count).sum()).collect();
+    let mut binding_index: HashMap<u32, u32> = HashMap::new();
+    let mut bindings: Vec<UsdBinding> = Vec::new();
+    let mut instances: Vec<InstanceDesc> = Vec::with_capacity(inst_refs.len());
+    for r in &inst_refs {
+        if proto_parts.get(r.proto as usize).copied().unwrap_or(0) == 0 {
+            continue;
+        }
+        let map = *binding_index.entry(r.binding).or_insert_with(|| {
+            let b = &ctx.bindings[r.binding as usize];
+            bindings.push(UsdBinding {
+                materials: b.keys.iter().map(|k| material_of(k.as_deref().unwrap_or(DEFAULT_KEY)) as u32).collect(),
+                nodes: b.nodes.clone(),
+            });
+            (bindings.len() - 1) as u32
+        });
+        instances.push(InstanceDesc { blas: r.proto, map, xform: r.xf });
+    }
+    drop(inst_refs);
+
+    // Every non-instanced prim/material chunk becomes its own BLAS (placed as an identity instance)
+    let chunks: Vec<UsdChunk> = chunk_parts
+        .into_par_iter()
+        .map(|(node, material, part, xform)| UsdChunk { node, material, blas: Arc::new(Blas::build(vec![part])), xform })
+        .collect();
+
+    // Build every prototype's BLAS once, in parallel
+    let prototype_names = std::mem::take(&mut ctx.proto_names);
+    let prototypes: Vec<Arc<Blas>> =
+        std::mem::take(&mut ctx.proto_geoms).into_par_iter().map(|parts| Arc::new(Blas::build(parts))).collect();
+
+    let instanced: usize = instances.iter().map(|i| prototypes[i.blas as usize].triangles).sum();
+    stats.triangles = flat_triangles + instanced;
+    stats.unique_triangles = flat_triangles + prototypes.iter().map(|b| b.triangles).sum::<usize>();
+    stats.render_instances = instances.len();
+    stats.materials = materials.len();
+    stats.load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if ctx.nodes_capped {
+        warnings.push(format!("Hierarchy display capped at {MAX_NODES} prims; deeper instance proxies aren't listed"));
+    }
+
+    let mut skipped: Vec<_> = ctx.skipped.iter().collect();
+    skipped.sort();
+    for (ty, n) in skipped {
+        warnings.push(format!("Skipped {n} `{ty}` prim(s) (not supported by the renderer)"));
+    }
+    if ctx.textured_inputs > 0 {
+        warnings.push(format!(
+            "{} shader input connection(s) couldn't be translated to nodes; their constant values are used",
+            ctx.textured_inputs
+        ));
+    }
+    let mut unsupported: Vec<_> = ctx.unsupported_nodes.iter().collect();
+    unsupported.sort();
+    for (id, n) in unsupported {
+        warnings.push(format!("Unsupported shader node `{id}` ({n}×)"));
+    }
+    let n_err = texture_errors.len();
+    for e in texture_errors.into_iter().take(10) {
+        warnings.push(format!("Texture: {e}"));
+    }
+    if n_err > 10 {
+        warnings.push(format!("… and {} more texture errors", n_err - 10));
+    }
+    warnings.extend(ctx.warnings.drain(..));
+    if stats.triangles == 0 {
+        warnings.push("No renderable geometry found".into());
+    }
+
+    Ok(UsdImport {
+        name: path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: path.to_path_buf(),
+        nodes: std::mem::take(&mut ctx.tree),
+        chunks,
+        materials,
+        networks,
+        prototypes,
+        prototype_names,
+        instances,
+        bindings,
+        lights: std::mem::take(&mut ctx.lights),
+        cameras: std::mem::take(&mut ctx.cameras),
+        dome: ctx.dome.take(),
+        render_settings: ctx.render_settings.take(),
+        stats,
+        warnings,
+        up_axis,
+        meters_per_unit,
+        time_range,
+        time,
+    })
+}
+
+impl<'s> Ctx<'s> {
+    // ----- attribute access ------------------------------------------------
+
+    /// Resolve an attribute at the import time code (falls back to the default
+    /// value, then to the earliest sample).
+    pub(crate) fn attr(&self, prim: &Prim, name: &str) -> Option<Value> {
+        let a = prim.attribute(name);
+        let v = match self.time {
+            Some(t) => a
+                .get_at::<Value>(TimeCode::new(t))
+                .ok()
+                .flatten()
+                .or_else(|| a.get::<Value>().ok().flatten()),
+            None => a
+                .get::<Value>()
+                .ok()
+                .flatten()
+                .or_else(|| a.get_at::<Value>(TimeCode::EARLIEST).ok().flatten()),
+        };
+        match v {
+            Some(Value::ValueBlock) | Some(Value::None) => None,
+            other => other,
+        }
+    }
+
+    pub(crate) fn attr_f(&self, prim: &Prim, names: &[&str], default: f64) -> f64 {
+        names.iter().find_map(|n| self.attr(prim, n).and_then(scalar)).unwrap_or(default)
+    }
+
+    pub(crate) fn attr_tok(&self, prim: &Prim, name: &str) -> Option<String> {
+        self.attr(prim, name).and_then(|v| tok(&v))
+    }
+
+    /// How geometry of a prim with transform `world` is stored:
+    /// (matrix applied to the geometry, placement transform of the resulting object).
+    /// Flat prims keep local-space geometry and are placed by their world transform;
+    /// inside prototypes, geometry is combined into the prototype's space (one BLAS).
+    pub(crate) fn placement(&self, world: &M4) -> (M4, Option<[f32; 12]>) {
+        if self.proto_depth > 0 {
+            (*world, None)
+        } else if *world == M4::identity() {
+            (M4::identity(), None)
+        } else {
+            (M4::identity(), Some(to_rows(world)))
+        }
+    }
+
+    /// Track emitted render geometry against the user's triangle limit.
+    pub(crate) fn count(&mut self, n: usize) {
+        self.emitted += n;
+        if self.max_triangles > 0 && self.emitted > self.max_triangles && !self.aborted {
+            self.aborted = true;
+            self.warnings.push(format!(
+                "Triangle limit reached ({} M, set under Scene → Max triangles); the rest of the stage's geometry \
+                 was not imported. Instanced geometry is currently expanded per instance, which multiplies triangle counts.",
+                self.max_triangles / 1_000_000
+            ));
+        }
+    }
+
+    // ----- hierarchy -------------------------------------------------------
+
+    pub(crate) fn add_node(&mut self, parent: usize, prim: &Prim, type_name: &str) -> usize {
+        let path = prim.path().to_string();
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        self.push_node(parent, name, path, type_name.to_string(), NodeFlags::default())
+    }
+
+    pub(crate) fn push_node(&mut self, parent: usize, name: String, path: String, type_name: String, flags: NodeFlags) -> usize {
+        let i = self.tree.len();
+        self.tree.push(UsdNode { name, path, type_name, parent: Some(parent), children: Vec::new(), flags });
+        self.tree[parent].children.push(i);
+        i
+    }
+
+    /// List a subtree in the hierarchy without importing anything from it.
+    pub(crate) fn display_subtree(&mut self, prim: &Prim, node: usize) {
+        for c in prim.children().unwrap_or_default() {
+            if self.tree.len() >= MAX_NODES {
+                self.nodes_capped = true;
+                return;
+            }
+            let ty = type_of(&c);
+            let n = self.add_node(node, &c, &ty);
+            self.tree[n].flags = self.tree[node].flags;
+            self.tree[n].flags.display_only = true;
+            self.display_subtree(&c, n);
+        }
+    }
+
+    pub(crate) fn walk(&mut self, prim: &Prim, parent: &M4, inh: &Inherit, parent_node: usize, out: &mut Emit) {
+        if self.aborted {
+            return;
+        }
+        self.stats.prims += 1;
+        let ty = type_of(prim);
+        let node = self.add_node(parent_node, prim, &ty);
+
+        if !prim.is_active().unwrap_or(true) {
+            self.tree[node].flags.inactive = true;
+            return;
+        }
+        if prim.is_abstract().unwrap_or(false) {
+            self.tree[node].flags.display_only = true;
+            return;
+        }
+        if matches!(ty.as_str(), "Material" | "Shader" | "NodeGraph" | "GeomSubset") {
+            self.tree[node].flags.display_only = true;
+            self.display_subtree(prim, node);
+            return;
+        }
+        if self.attr_tok(prim, "visibility").as_deref() == Some("invisible") {
+            self.tree[node].flags.invisible = true;
+            self.display_subtree(prim, node);
+            return;
+        }
+        if matches!(self.attr_tok(prim, "purpose").as_deref(), Some("guide" | "proxy")) {
+            self.tree[node].flags.non_render_purpose = true;
+            self.display_subtree(prim, node);
+            return;
+        }
+
+        let (local, reset) = self.local_xform(prim);
+        let world = if reset { self.root * local } else { parent * local };
+
+        let mut inh = inh.clone();
+        if let Some(m) = binding(prim) {
+            inh.material = Some(m);
+        }
+
+        // Native instancing: geometry lives under a shared /__Prototype_N
+        if prim.is_instance().unwrap_or(false) {
+            if let Ok(Some(proto)) = prim.prototype() {
+                self.stats.instances += 1;
+                self.tree[node].flags.instance = true;
+                let data = self.prototype_data(&proto.to_string(), false);
+                let map = self.graft(&data, node, NodeFlags { instance_proxy: true, ..NodeFlags::default() });
+                self.emit_instance(&data, &world, &inh, Some(map.as_slice()), node, out);
+                return;
+            }
+        }
+
+        self.cur_node = node;
+        match ty.as_str() {
+            "Mesh" => self.mesh(prim, &world, &inh, out),
+            "Sphere" | "Cube" | "Cylinder" | "Cylinder_1" | "Cone" | "Capsule" | "Capsule_1" | "Plane" => {
+                self.gprim(prim, &ty, &world, &inh, out)
+            }
+            "Points" => self.points(prim, &world, &inh, out),
+            "PointInstancer" => {
+                self.point_instancer(prim, &world, &inh, node, out);
+                return; // prototypes live below; never draw them directly
+            }
+            "DistantLight" | "SphereLight" | "RectLight" | "DiskLight" | "CylinderLight" => {
+                if self.proto_depth == 0 {
+                    self.light(prim, &ty, &world);
+                }
+            }
+            "DomeLight" | "DomeLight_1" => {
+                if self.proto_depth == 0 {
+                    self.dome(prim, &world);
+                }
+            }
+            "Camera" => {
+                if self.proto_depth == 0 {
+                    self.camera(prim, &world);
+                }
+            }
+            "RenderSettings" => self.render_settings(prim),
+            "Skeleton" | "SkelAnimation" => {
+                if !self.skel_warned {
+                    self.skel_warned = true;
+                    self.warnings.push("UsdSkel skinning isn't applied; skinned meshes render in their authored pose".into());
+                }
+            }
+            "BasisCurves" => self.basis_curves(prim, &world, &inh, out),
+            "NurbsCurves" | "HermiteCurves" | "NurbsPatch" | "TetMesh" | "Volume" | "PortalLight"
+            | "GeometryLight" => {
+                *self.skipped.entry(ty.clone()).or_default() += 1;
+            }
+            _ => {}
+        }
+
+        for c in prim.children().unwrap_or_default() {
+            self.walk(&c, &world, &inh, node, out);
+        }
+    }
+}
