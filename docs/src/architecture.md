@@ -150,15 +150,22 @@ built by `accel::FlatBvh::build_boxes`, a **parallel binned-SAH** builder:
 
 1. Turn each primitive into a 32-byte **build record** (its box plus its original index) and
    release the input boxes.
-2. At each node, compute the bounds of the records and of their centroids (centroids are taken
-   from the boxes on the fly). Nodes with more than 128 K records do this in parallel chunks.
-3. Bin the centroids into 16 bins on **each** axis (in parallel chunks for large nodes), and pick
-   the split with the lowest surface-area-heuristic cost.
-4. Stop at ≤ 4 primitives, or at ≤ 8 when the best split isn't cheaper than a leaf. Nodes whose
+2. Compute the bounds of all records and of their centroids once, at the root (centroids are
+   taken from the boxes on the fly).
+3. At each node, bin the centroids into 16 bins on **each** axis (in parallel chunks for nodes
+   over 128 K records). Each bin tracks its primitives' box bounds, centroid bounds and count.
+   Pick the split with the lowest surface-area-heuristic cost. Both children's exact bounds come
+   straight from the bins, so no node below the root scans its records for bounds.
+4. **Lopsided splits** on nodes of ≥ 64 K records (under 1 % on one side, typically outliers
+   stretching the bin range) are re-binned with each axis' range narrowed to its densest bin.
+   Outliers fall into the edge bins, and the narrowed split is used if it's more balanced.
+5. Stop at ≤ 4 primitives, or at ≤ 8 when the best split isn't cheaper than a leaf. Nodes whose
    centroids all coincide are split in the middle.
-5. **Partition the records themselves** with a two-pointer pass, then recurse. Halves build
-   concurrently with `rayon::join`.
-6. Subtrees of ≤ 4096 records are built sequentially **straight into flat nodes**, with no
+6. **Partition the records themselves** with a two-pointer pass. Large nodes partition in
+   parallel: both halves are partitioned concurrently, then only the smaller out-of-place block
+   between them is swapped, in parallel chunks. Then recurse, with halves built concurrently via
+   `rayon::join`.
+7. Subtrees of ≤ 4096 records are built sequentially **straight into flat nodes**, with no
    temporary tree nodes. The top of the tree is flattened at the end, splicing those subtrees in.
 
 Moving records rather than indices matters for speed. With indices, every level would read boxes

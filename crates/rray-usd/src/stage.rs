@@ -194,12 +194,14 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     {
         let all = chunks.iter().map(|c| &c.blas).chain(prototypes.iter());
         let (mut gen_sum, mut bvh_sum, mut big) = (0.0f32, 0.0f32, (0.0f32, 0.0f32, 0usize));
+        let mut big_stats = rray_render::accel::BuildStats::default();
         for b in all {
             gen_sum += b.gen_ms;
             bvh_sum += b.bvh_ms;
             let n = b.prims.len();
             if n > big.2 {
                 big = (b.gen_ms, b.bvh_ms, n);
+                big_stats = b.bvh_stats;
             }
         }
         let s = |d: std::time::Duration| d.as_secs_f64();
@@ -222,7 +224,23 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             big.1 / 1000.0,
             t0.elapsed().as_secs_f64()
         );
+        let st = &big_stats;
+        let builder = format!(
+            "BVH builder (largest BLAS, {} prims): depth {} · root split {:.1}/{:.1} % · top-level nodes: bounds {:.2} s, \
+             binning {:.2} s, partition {:.2} s (summed over parallel nodes) · lopsided splits {} ({} improved by re-binning)",
+            st.prims,
+            st.depth,
+            100.0 * st.root_balance,
+            100.0 * (1.0 - st.root_balance),
+            st.bounds_ms / 1000.0,
+            st.bin_ms / 1000.0,
+            st.partition_ms / 1000.0,
+            st.lopsided,
+            st.rebinned
+        );
         eprintln!("rray-usd: {line}");
+        eprintln!("rray-usd: {builder}");
+        warnings.insert(0, builder);
         warnings.insert(0, line);
     }
     let instanced: usize = instances.iter().map(|i| prototypes[i.blas as usize].triangles).sum();

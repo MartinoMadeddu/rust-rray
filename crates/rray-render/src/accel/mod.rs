@@ -11,4 +11,4 @@
 
 pub mod bvh;
 
-pub use self::bvh::{Aabb3, Counters, FlatBvh, RtRay};
+pub use self::bvh::{Aabb3, BuildStats, Counters, FlatBvh, RtRay};

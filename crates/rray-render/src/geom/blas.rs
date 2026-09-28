@@ -2,7 +2,7 @@
 
 use rayon::prelude::*;
 
-use crate::accel::{Aabb3, FlatBvh};
+use crate::accel::{Aabb3, BuildStats, FlatBvh};
 use super::curves::{eval_window2, pieces, window_to_bezier, Basis, BezierSeg, CurveSt};
 use super::{Part, P3, V3};
 
@@ -93,6 +93,8 @@ pub struct Blas {
     /// Build timings (ms): primitive generation, BVH
     pub gen_ms: f32,
     pub bvh_ms: f32,
+    /// BVH builder profile
+    pub bvh_stats: BuildStats,
 }
 
 impl Blas {
@@ -216,10 +218,12 @@ impl Blas {
         });
         let gen_ms = t_start.elapsed().as_secs_f32() * 1000.0;
         let t_bvh = std::time::Instant::now();
+        let mut bvh_stats = BuildStats::default();
         let (bvh, prims) = if prims.is_empty() {
             (None, prims)
         } else {
-            let (bvh, order) = FlatBvh::build_boxes(boxes);
+            let (bvh, order, profile) = FlatBvh::build_boxes_profiled(boxes);
+            bvh_stats = profile;
             let reordered: Vec<Prim> = order.par_iter().map(|&i| prims[i as usize]).collect();
             (Some(bvh), reordered)
         };
@@ -251,6 +255,7 @@ impl Blas {
             curves,
             gen_ms,
             bvh_ms,
+            bvh_stats,
         }
     }
 
