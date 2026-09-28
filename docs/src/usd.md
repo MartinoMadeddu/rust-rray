@@ -75,6 +75,7 @@ for the layout.
 | `wrap` nonperiodic, periodic, pinned | ✅ Pinned curves get USD's phantom endpoints. |
 | `widths` | ✅ constant, uniform, vertex (interpolated with the curve basis, as USD specifies), varying. Missing widths default to 0.01. |
 | `normals` | ✅ When authored, curves render as **oriented ribbons** (e.g. grass blades). Otherwise they are **ray-facing ribbons** shaded with a rounded normal, reading as round fibres. |
+| `primvars:st` (or `st0`, `uv`, `UVMap`, `map1`) | ✅ Any interpolation, indexed or not. **uniform** / **constant** are stored per curve (e.g. the scalp UV at each hair's root). **vertex** / **varying** are stored per vertex and interpolated along the curve with its basis. Without authored `st`, textures see (position along the curve 0 → 1, position across the fibre). |
 
 Curves are currently shaded with OpenPBR. A dedicated hair BSDF (MaterialX `chiang_hair_bsdf`)
 is on the [roadmap](limitations.md).

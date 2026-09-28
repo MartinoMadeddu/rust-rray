@@ -133,8 +133,10 @@ Supported:
     segments get up to 3 BVH pieces for tighter bounds, all referencing the same vertices.
   - **Intersection:** the window is converted to a cubic Bézier on the fly, then intersected
     PBRT-v4 style (ray-aligned frame, curvature-driven recursive subdivision).
-  - **Primvars:** widths (vertex widths interpolate with the curve basis, as USD specifies) and
-    normals in any interpolation.
+  - **Primvars:** widths (vertex widths interpolate with the curve basis, as USD specifies),
+    normals and `primvars:st`, in any interpolation. Per-curve UVs (e.g. the scalp UV at each
+    hair's root) cost 8 bytes per curve; per-vertex UVs 8 bytes per vertex, interpolated with
+    the curve basis.
   - **Styles:** curves without normals are ray-facing ribbons shaded with a rounded normal, so
     they read as round fibres. Curves with normals are oriented ribbons.
   - **Memory:** about 16 bytes per control vertex plus 30–100 bytes per segment (record and BVH).

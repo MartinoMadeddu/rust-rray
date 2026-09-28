@@ -31,7 +31,7 @@ use openusd::gf;
 use openusd::sdf::{Value, ValueKind};
 use openusd::usd::{Prim, Stage, TimeCode};
 use rayon::prelude::*;
-use rray_render::geom::curves::{Basis, Wrap};
+use rray_render::geom::curves::{Basis, CurveSt, Wrap};
 use rray_render::geom::{Blas, Geom, InstanceDesc, Part, PartBuilder, P3, V3};
 use rray_render::lights::{self, LightDesc, LightKind, Shape, Shaping};
 use rray_render::shading::network::{Channel, Input, Node, Nv, Param, ShadingNetwork};

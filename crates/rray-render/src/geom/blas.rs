@@ -1,7 +1,7 @@
 //! Bottom-level acceleration structures: indexed geometry stored once in local space plus its BVH.
 
 use crate::accel::{Aabb3, FlatBvh};
-use super::curves::{pieces, window_to_bezier, Basis, BezierSeg};
+use super::curves::{eval_window2, pieces, window_to_bezier, Basis, BezierSeg, CurveSt};
 use super::{Part, P3, V3};
 
 /// 16-byte primitive record.
@@ -60,6 +60,12 @@ pub struct Blas {
     /// Per part: curve basis, and whether its curves are oriented ribbons
     pub part_basis: Vec<Basis>,
     pub part_oriented: Vec<bool>,
+    /// Authored curve UVs: per curve vertex (aligned with `curve_verts`) and per curve
+    /// (aligned with `curve_table`); each only present if some part uses it
+    pub curve_st_vertex: Vec<[f32; 2]>,
+    pub curve_st_curve: Vec<[f32; 2]>,
+    /// Per part: 0 = no authored st, 1 = per curve, 2 = per vertex
+    pub part_st: Vec<u8>,
     /// Primitives in BVH leaf order
     pub prims: Vec<Prim>,
     pub bvh: Option<FlatBvh>,
@@ -78,6 +84,9 @@ impl Blas {
         let with_n = parts.iter().any(|p| !p.normals.is_empty());
         let with_uv = parts.iter().any(|p| !p.uvs.is_empty());
         let with_cn = parts.iter().any(|p| !p.curve_normals.is_empty());
+        let with_st_v = parts.iter().any(|p| matches!(p.curve_st, CurveSt::PerVertex(_)));
+        let with_st_c = parts.iter().any(|p| matches!(p.curve_st, CurveSt::PerCurve(_)));
+        let (mut curve_st_vertex, mut curve_st_curve, mut part_st) = (Vec::new(), Vec::new(), Vec::with_capacity(parts.len()));
         let part_counts: Vec<usize> = parts.iter().map(Part::primitive_count).collect();
         let (mut positions, mut normals, mut uvs, mut sphere_data) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut curve_verts, mut curve_normals, mut curve_table) = (Vec::new(), Vec::new(), Vec::new());
@@ -132,6 +141,25 @@ impl Blas {
                     curve_normals.resize(curve_normals.len() + nverts, [0.0; 3]);
                 }
             }
+            // Authored st, padded so the arrays stay aligned with vertices / curves
+            let ncurves = part.curves.len();
+            match &part.curve_st {
+                CurveSt::PerVertex(st) if st.len() == nverts => {
+                    part_st.push(2);
+                    curve_st_vertex.extend_from_slice(st);
+                }
+                CurveSt::PerCurve(st) if st.len() == ncurves => {
+                    part_st.push(1);
+                    curve_st_curve.extend_from_slice(st);
+                }
+                _ => part_st.push(0),
+            }
+            if with_st_v && curve_st_vertex.len() < curve_verts.len() {
+                curve_st_vertex.resize(curve_verts.len(), [0.0; 2]);
+            }
+            if with_st_c && curve_st_curve.len() < curve_table.len() + ncurves {
+                curve_st_curve.resize(curve_table.len() + ncurves, [0.0; 2]);
+            }
             let (step, window) = (basis.step(), basis.window() as usize);
             for c in &part.curves {
                 let curve_idx = curve_table.len() as u32;
@@ -182,6 +210,9 @@ impl Blas {
             curve_table,
             part_basis,
             part_oriented,
+            curve_st_vertex,
+            curve_st_curve,
+            part_st,
             prims,
             bvh,
             bounds,
@@ -287,11 +318,22 @@ impl Blas {
         if pr.v[0] >= CURVE_BASE && pr.v[0] != SPHERE {
             let (seg, _, _) = self.curve_segment(pr);
             let (n, ng, tangent) = seg.surface(u, v, d);
-            // uv: along the whole curve (root → tip), across the fibre
-            let [vstart, nseg] = self.curve_table[pr.v[2] as usize];
-            let s = (pr.v[1] - vstart) / self.part_basis[pr.part as usize].step();
-            let curve_u = (s as f32 + u) / nseg.max(1) as f32;
-            return Surface { n, ng, tangent, uv: [curve_u, v], uv_density: 0.0 };
+            // uv: the authored st if present, else (along the whole curve root → tip, across the fibre)
+            let part = pr.part as usize;
+            let uv = match self.part_st.get(part).copied().unwrap_or(0) {
+                1 => self.curve_st_curve[pr.v[2] as usize],
+                2 => {
+                    let basis = self.part_basis[part];
+                    let win = pr.v[1] as usize;
+                    eval_window2(basis, &self.curve_st_vertex[win..win + basis.window() as usize], u)
+                }
+                _ => {
+                    let [vstart, nseg] = self.curve_table[pr.v[2] as usize];
+                    let s = (pr.v[1] - vstart) / self.part_basis[part].step();
+                    [(s as f32 + u) / nseg.max(1) as f32, v]
+                }
+            };
+            return Surface { n, ng, tangent, uv, uv_density: 0.0 };
         }
         if pr.v[0] == SPHERE {
             let s = self.sphere_data[pr.v[1] as usize];
@@ -337,6 +379,7 @@ impl Blas {
             + self.curve_verts.capacity() * 16
             + self.curve_normals.capacity() * 12
             + self.curve_table.capacity() * 8
+            + (self.curve_st_vertex.capacity() + self.curve_st_curve.capacity()) * 8
             + self.prims.capacity() * std::mem::size_of::<Prim>();
         (geo, self.bvh.as_ref().map_or(0, FlatBvh::memory))
     }

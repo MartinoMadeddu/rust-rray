@@ -1,7 +1,7 @@
 //! Authoring-side geometry: expanded primitives (`Geom`) and indexed parts.
 
 use bvh::aabb::Aabb;
-use super::curves::Basis;
+use super::curves::{Basis, CurveSt};
 use super::{P3, V3};
 
 // ---------------------------------------------------------------------------
@@ -89,6 +89,8 @@ pub struct Part {
     /// Per curve: (first vertex, segment count)
     pub curves: Vec<[u32; 2]>,
     pub curve_basis: Basis,
+    /// Authored curve texture coordinates (per curve or per vertex)
+    pub curve_st: CurveSt,
 }
 
 impl Part {
@@ -128,6 +130,21 @@ impl Part {
         self.tris.extend(o.tris.into_iter().map(|t| t.map(|i| i + base)));
         self.spheres.extend(o.spheres);
         // Curves: re-base vertex indices (one basis per part; parts come from one prim)
+        let had_curves = !self.curves.is_empty();
+        self.curve_st = match (had_curves, std::mem::take(&mut self.curve_st), std::mem::take(&mut o.curve_st)) {
+            (false, _, st) => st,
+            (true, CurveSt::PerCurve(mut a), CurveSt::PerCurve(b)) => {
+                a.extend(b);
+                CurveSt::PerCurve(a)
+            }
+            (true, CurveSt::PerVertex(mut a), CurveSt::PerVertex(b)) => {
+                a.extend(b);
+                CurveSt::PerVertex(a)
+            }
+            (true, CurveSt::None, CurveSt::None) => CurveSt::None,
+            // Mixed rates in one part (not produced by the importer): drop authored UVs
+            _ => CurveSt::None,
+        };
         let cbase = self.curve_verts.len() as u32;
         if !o.curve_normals.is_empty() && self.curve_normals.is_empty() {
             self.curve_normals.resize(self.curve_verts.len(), [0.0; 3]);

@@ -99,6 +99,8 @@ Curves follow the layout MoonRay and Embree use for production grooms:
 | Control vertices `[x, y, z, radius]` | 16 B per vertex | Native basis (linear, Bézier, B-spline, Catmull-Rom). Pinned phantom points and periodic wrap-around vertices are written out once. |
 | Ribbon normals | 12 B per vertex | Only for curves with authored `normals`. |
 | Curve table (first vertex, segment count) | 8 B per curve | Gives each hit its position along the whole curve. |
+| Texture coordinates, per curve | 8 B per curve | Only when `st` is authored as uniform / constant. |
+| Texture coordinates, per vertex | 8 B per vertex | Only when `st` is authored as vertex / varying; aligned with the vertex buffer, phantom and periodic vertices included, interpolated with the curve basis. |
 | Segment record | 16 B per piece | Points at the segment's first vertex; up to 3 pieces per segment. |
 | BVH | ~16 B per piece | |
 

@@ -64,6 +64,13 @@ types are listed in the import notes, and the parameter keeps its constant value
 In the GUI, **Texture…** on an OBJ/STL object builds a one-node network binding an image to
 `base_color`.
 
+## Texture coordinates on curves
+
+Curves with authored `primvars:st` pass it to texture networks like meshes do. The most common
+case is a groom whose hairs carry the scalp UV at their root (per-curve `st`), so each hair picks
+up the scalp texture's colour at its root. Curves without `st` provide (position along the curve,
+position across the fibre) instead. Curve hits use the finest mip level.
+
 ## Not yet supported
 
 Normal and bump maps, generating mips for images that don't contain them, multiple UV sets,

@@ -413,6 +413,33 @@ pub fn window_to_bezier(basis: Basis, w: &[[f32; 4]]) -> ([V3; 4], [f32; 4]) {
     }
 }
 
+/// Authored curve texture coordinates (`primvars:st`), stored at their native rate.
+#[derive(Clone, Debug, Default)]
+pub enum CurveSt {
+    /// Not authored: hits report (position along the curve, position across the fibre)
+    #[default]
+    None,
+    /// One value per curve (USD `uniform` / `constant`), e.g. the scalp UV at a hair's root
+    PerCurve(Vec<[f32; 2]>),
+    /// One value per stored curve vertex (USD `vertex` / `varying`), aligned with the
+    /// vertex buffer including phantom and periodic vertices
+    PerVertex(Vec<[f32; 2]>),
+}
+
+/// Evaluate a per-vertex 2D primvar over a segment window with the curve basis
+/// (how USD interpolates vertex primvars on cubic curves).
+pub fn eval_window2(basis: Basis, w: &[[f32; 2]], u: f32) -> [f32; 2] {
+    match basis {
+        Basis::Linear => [w[0][0] + (w[1][0] - w[0][0]) * u, w[0][1] + (w[1][1] - w[0][1]) * u],
+        _ => {
+            let v = |i: usize| V3::new(w[i][0], w[i][1], 0.0);
+            let b = to_bezier(basis, [v(0), v(1), v(2), v(3)]);
+            let (p, _) = eval(&b, u);
+            [p.x, p.y]
+        }
+    }
+}
+
 /// Maximum BVH pieces per segment (all pieces reference the same vertices).
 pub const MAX_PIECES: u32 = 3;
 
