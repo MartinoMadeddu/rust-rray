@@ -234,7 +234,7 @@ impl<'a> Tracer<'a> {
                             if !Self::part_visible(map, blas.part_of(j)) {
                                 continue;
                             }
-                            if let Some((tt, u, v)) = blas.intersect(j, &lr.o, &lr.d, *tm) {
+                            if let Some((tt, u, v)) = blas.intersect(j, &lr.o, &lr.d, *tm, self.pixel_spread) {
                                 *tm = tt;
                                 local = Some((j, u, v));
                             }
@@ -350,7 +350,7 @@ impl<'a> Tracer<'a> {
                 let blocked = bbvh.any(&lr, lt, c, |f, n, c2| {
                     (f..f + n).any(|j| {
                         c2.tri_tests += 1;
-                        Self::part_visible(map, blas.part_of(j)) && blas.intersect(j, &lr.o, &lr.d, lt).is_some()
+                        Self::part_visible(map, blas.part_of(j)) && blas.intersect(j, &lr.o, &lr.d, lt, self.pixel_spread).is_some()
                     })
                 });
                 if blocked {

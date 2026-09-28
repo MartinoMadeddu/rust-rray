@@ -132,8 +132,13 @@ Supported:
     consecutive vertices. Nothing is converted or copied at import.
   - **Segments:** each segment is a 16-byte record pointing at its vertex window. Long, thin
     segments get up to 3 BVH pieces for tighter bounds, all referencing the same vertices.
-  - **Intersection:** the window is converted to a cubic Bézier on the fly, then intersected
-    PBRT-v4 style (ray-aligned frame, curvature-driven recursive subdivision).
+  - **Intersection:** the window is converted to a cubic Bézier on the fly (one basis-matrix
+    product), then intersected PBRT-v4 style (ray-aligned frame, recursive subdivision). The
+    recursion stops at 5% of the curve's width or a quarter of the pixel footprint, whichever is
+    coarser, so distant hair is cheap.
+  - **Loading:** vertex expansion at import and primitive generation in the BLAS build both run
+    in parallel. Only attribute reading and a quick O(curves) layout pass use the USD stage's
+    thread.
   - **Primvars:** widths (vertex widths interpolate with the curve basis, as USD specifies),
     normals and `primvars:st`, in any interpolation. Per-curve UVs (e.g. the scalp UV at each
     hair's root) cost 8 bytes per curve; per-vertex UVs 8 bytes per vertex, interpolated with

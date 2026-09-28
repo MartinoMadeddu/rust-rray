@@ -93,8 +93,6 @@ impl<'s> Ctx<'s> {
         };
         let st_per_vertex = matches!(st_rate, Rate::Vertex | Rate::Varying);
         let st_per_curve = matches!(st_rate, Rate::Constant | Rate::Uniform);
-        let mut st_vertex: Vec<[f32; 2]> = Vec::new();
-        let mut st_curve: Vec<[f32; 2]> = Vec::new();
         // Segments of an authored curve with `c` vertices (UsdGeomBasisCurves rules)
         let authored_segments = move |c: usize| -> usize {
             match (basis, wrap) {
@@ -115,112 +113,168 @@ impl<'s> Ctx<'s> {
         let radius_scale = 0.5 * bake.fixed_view::<3, 3>(0, 0).determinant().abs().cbrt() as f32;
         let oriented = nr != Rate::None;
 
-        let mut part = Part { curve_basis: basis, ..Part::default() };
-        part.curve_verts.reserve(total + 2 * n_curves);
-        if oriented {
-            part.curve_normals.reserve(total + 2 * n_curves);
+        // ---- Layout (sequential, O(curves)): where each curve's vertices go ----
+        // Only this pass and the attribute reads above need the stage's thread; the
+        // per-vertex work below runs in parallel.
+        struct Lay {
+            ci: usize,
+            b0: usize,
+            c: usize,
+            vary: usize,
+            nvary: usize,
+            out: usize,
+            n_out: usize,
+            nseg: u32,
         }
-        let (mut base, mut vary_base) = (0usize, 0usize);
+        let pinned = wrap == Wrap::Pinned && matches!(basis, Basis::Bspline | Basis::CatmullRom);
+        let periodic_extra = |c: usize| match basis {
+            Basis::Bspline | Basis::CatmullRom => 3.min(c),
+            _ => 1,
+        };
+        let any_varying = wr == Rate::Varying || nr == Rate::Varying || st_rate == Rate::Varying;
+        let mut lays: Vec<Lay> = Vec::with_capacity(n_curves);
+        let (mut base, mut vary_base, mut out_len) = (0usize, 0usize, 0usize);
         for (ci, &c) in counts.iter().enumerate() {
             let c = c.max(0) as usize;
-            let (b0, curve_vary) = (base, vary_base);
+            let (b0, vary) = (base, vary_base);
             base += c;
             // Varying arrays are laid out with the *authored* curve's segment count
-            let any_varying = wr == Rate::Varying || nr == Rate::Varying || st_rate == Rate::Varying;
-            vary_base += if any_varying { varying_per_curve(c) } else { 0 };
+            let nvary = if any_varying { varying_per_curve(c) } else { 0 };
+            vary_base += nvary;
             if c < 2 {
                 continue;
             }
-            let radius = |i: usize| -> f32 {
-                let w = match wr {
-                    Rate::None => 0.01,
-                    Rate::Constant => widths[0],
-                    Rate::Uniform => widths[ci],
-                    Rate::Vertex => widths[b0 + i],
-                    Rate::Varying => {
-                        let nv = varying_per_curve(c);
-                        let k = if c > 1 { (i * (nv - 1) + (c - 1) / 2) / (c - 1) } else { 0 };
-                        widths.get(curve_vary + k.min(nv - 1)).copied().unwrap_or(0.01)
-                    }
-                };
-                w * radius_scale
+            let extra = if pinned {
+                2
+            } else if wrap == Wrap::Periodic {
+                periodic_extra(c)
+            } else {
+                0
             };
-            let normal = |i: usize| -> [f32; 3] {
-                let n = match nr {
-                    Rate::None => return [0.0; 3],
-                    Rate::Constant => normals[0],
-                    Rate::Uniform => normals[ci],
-                    Rate::Vertex => normals[b0 + i],
-                    Rate::Varying => {
-                        let nv = varying_per_curve(c);
-                        let k = if c > 1 { (i * (nv - 1) + (c - 1) / 2) / (c - 1) } else { 0 };
-                        normals.get(curve_vary + k.min(nv - 1)).copied().unwrap_or([0.0, 0.0, 1.0])
-                    }
-                };
-                let v = xf_normal(&nm, V3::new(n[0], n[1], n[2]));
-                let l = v.norm();
-                if l > 0.0 { [v.x / l, v.y / l, v.z / l] } else { [0.0, 0.0, 1.0] }
-            };
-            let st_at = |i: usize| -> [f32; 2] {
-                match st_rate {
-                    Rate::Vertex => st_vals[b0 + i],
-                    Rate::Varying => {
-                        let nv = varying_per_curve(c);
-                        let k = if c > 1 { (i * (nv - 1) + (c - 1) / 2) / (c - 1) } else { 0 };
-                        st_vals.get(curve_vary + k.min(nv - 1)).copied().unwrap_or([0.0; 2])
-                    }
-                    _ => [0.0; 2],
-                }
-            };
-            // Phantom points extrapolate st the same way as positions
-            let st_phantom = |a: usize, b: usize| {
-                let (p, q) = (st_at(a), st_at(b));
-                [2.0 * p[0] - q[0], 2.0 * p[1] - q[1]]
-            };
-            let pos = |i: usize| xf_point(&bake, points[b0 + i]).coords;
-            let vstart = part.curve_verts.len() as u32;
-            let push = |part: &mut Part, stv: &mut Vec<[f32; 2]>, p: V3, r: f32, n: [f32; 3], st: [f32; 2]| {
-                part.curve_verts.push([p.x, p.y, p.z, r]);
-                if oriented {
-                    part.curve_normals.push(n);
-                }
-                if st_per_vertex {
-                    stv.push(st);
-                }
-            };
-            let pinned = wrap == Wrap::Pinned && matches!(basis, Basis::Bspline | Basis::CatmullRom);
-            // Pinned: phantom P[-1] = 2·P[0] − P[1]
-            if pinned {
-                push(&mut part, &mut st_vertex, pos(0) * 2.0 - pos(1), radius(0), normal(0), st_phantom(0, 1));
-            }
-            for i in 0..c {
-                push(&mut part, &mut st_vertex, pos(i), radius(i), normal(i), st_at(i));
-            }
-            if pinned {
-                push(&mut part, &mut st_vertex, pos(c - 1) * 2.0 - pos(c - 2), radius(c - 1), normal(c - 1), st_phantom(c - 1, c - 2));
-            }
-            // Periodic: repeat leading vertices so the last windows wrap around
-            if wrap == Wrap::Periodic {
-                let extra = match basis {
-                    Basis::Bspline | Basis::CatmullRom => 3.min(c),
-                    _ => 1,
-                };
-                for i in 0..extra {
-                    push(&mut part, &mut st_vertex, pos(i), radius(i), normal(i), st_at(i));
-                }
-            }
-            let expanded = part.curve_verts.len() as u32 - vstart;
+            let n_out = c + extra;
             let nseg = match (basis, wrap) {
                 (Basis::Bezier, Wrap::Periodic) => (c / 3) as u32,
-                _ => basis.segment_count(expanded),
+                _ => basis.segment_count(n_out as u32),
             };
-            if nseg > 0 {
-                part.curves.push([vstart, nseg]);
-                if st_per_curve {
-                    st_curve.push(if st_rate == Rate::Uniform { st_vals[ci] } else { st_vals[0] });
-                }
+            if nseg == 0 {
+                continue;
             }
+            lays.push(Lay { ci, b0, c, vary, nvary, out: out_len, n_out, nseg });
+            out_len += n_out;
         }
+        if lays.is_empty() {
+            return;
+        }
+
+        // ---- Fill (parallel over groups of curves, each writing its own slice) ----
+        let mut verts = vec![[0.0f32; 4]; out_len];
+        let mut nrms: Vec<[f32; 3]> = if oriented { vec![[0.0; 3]; out_len] } else { Vec::new() };
+        let mut stv: Vec<[f32; 2]> = if st_per_vertex { vec![[0.0; 2]; out_len] } else { Vec::new() };
+        {
+            let (points, widths, normals, st_vals, bake, nm) = (&points, &widths, &normals, &st_vals, &bake, &nm);
+            let fill = |l: &Lay, v: &mut [[f32; 4]], n: &mut [[f32; 3]], s: &mut [[f32; 2]]| {
+                let (b0, c) = (l.b0, l.c);
+                // Map a vertex to its varying (per segment end) value
+                let vary_index = |i: usize| {
+                    let nv = l.nvary.max(1);
+                    let k = if c > 1 { (i * (nv - 1) + (c - 1) / 2) / (c - 1) } else { 0 };
+                    l.vary + k.min(nv - 1)
+                };
+                let radius = |i: usize| -> f32 {
+                    let w = match wr {
+                        Rate::None => 0.01,
+                        Rate::Constant => widths[0],
+                        Rate::Uniform => widths[l.ci],
+                        Rate::Vertex => widths[b0 + i],
+                        Rate::Varying => widths.get(vary_index(i)).copied().unwrap_or(0.01),
+                    };
+                    w * radius_scale
+                };
+                let normal = |i: usize| -> [f32; 3] {
+                    let nn = match nr {
+                        Rate::None => return [0.0; 3],
+                        Rate::Constant => normals[0],
+                        Rate::Uniform => normals[l.ci],
+                        Rate::Vertex => normals[b0 + i],
+                        Rate::Varying => normals.get(vary_index(i)).copied().unwrap_or([0.0, 0.0, 1.0]),
+                    };
+                    let q = xf_normal(nm, V3::new(nn[0], nn[1], nn[2]));
+                    let len = q.norm();
+                    if len > 0.0 { [q.x / len, q.y / len, q.z / len] } else { [0.0, 0.0, 1.0] }
+                };
+                let st_at = |i: usize| -> [f32; 2] {
+                    match st_rate {
+                        Rate::Vertex => st_vals[b0 + i],
+                        Rate::Varying => st_vals.get(vary_index(i)).copied().unwrap_or([0.0; 2]),
+                        _ => [0.0; 2],
+                    }
+                };
+                let pos = |i: usize| xf_point(bake, points[b0 + i]).coords;
+                let mut k = 0usize;
+                let mut put = |p: V3, r: f32, nn: [f32; 3], st: [f32; 2]| {
+                    v[k] = [p.x, p.y, p.z, r];
+                    if oriented {
+                        n[k] = nn;
+                    }
+                    if st_per_vertex {
+                        s[k] = st;
+                    }
+                    k += 1;
+                };
+                // Pinned: phantom P[-1] = 2·P[0] − P[1] (st extrapolated the same way)
+                if pinned {
+                    let (s0, s1) = (st_at(0), st_at(1));
+                    put(pos(0) * 2.0 - pos(1), radius(0), normal(0), [2.0 * s0[0] - s1[0], 2.0 * s0[1] - s1[1]]);
+                }
+                for i in 0..c {
+                    put(pos(i), radius(i), normal(i), st_at(i));
+                }
+                if pinned {
+                    let (s0, s1) = (st_at(c - 1), st_at(c - 2));
+                    put(pos(c - 1) * 2.0 - pos(c - 2), radius(c - 1), normal(c - 1), [2.0 * s0[0] - s1[0], 2.0 * s0[1] - s1[1]]);
+                }
+                // Periodic: repeat leading vertices so the last windows wrap around
+                if wrap == Wrap::Periodic {
+                    for i in 0..periodic_extra(c) {
+                        put(pos(i), radius(i), normal(i), st_at(i));
+                    }
+                }
+            };
+            // Split the outputs into disjoint slices, one per group of curves
+            const GROUP: usize = 2048;
+            let mut tasks = Vec::with_capacity(lays.len() / GROUP + 1);
+            let (mut vrest, mut nrest, mut srest) = (&mut verts[..], &mut nrms[..], &mut stv[..]);
+            for group in lays.chunks(GROUP) {
+                let len: usize = group.iter().map(|l| l.n_out).sum();
+                let (gv, rest) = std::mem::take(&mut vrest).split_at_mut(len);
+                vrest = rest;
+                let (gn, rest) = std::mem::take(&mut nrest).split_at_mut(if oriented { len } else { 0 });
+                nrest = rest;
+                let (gs, rest) = std::mem::take(&mut srest).split_at_mut(if st_per_vertex { len } else { 0 });
+                srest = rest;
+                tasks.push((group, gv, gn, gs));
+            }
+            tasks.into_par_iter().for_each(|(group, gv, gn, gs)| {
+                let mut k = 0usize;
+                for l in group {
+                    let e = k + l.n_out;
+                    let ns = if oriented { &mut gn[k..e] } else { &mut gn[..0] };
+                    let ss = if st_per_vertex { &mut gs[k..e] } else { &mut gs[..0] };
+                    fill(l, &mut gv[k..e], ns, ss);
+                    k = e;
+                }
+            });
+        }
+        let mut part = Part { curve_basis: basis, ..Part::default() };
+        part.curves = lays.iter().map(|l| [l.out as u32, l.nseg]).collect();
+        let st_curve: Vec<[f32; 2]> = if st_per_curve {
+            lays.iter().map(|l| if st_rate == Rate::Uniform { st_vals[l.ci] } else { st_vals[0] }).collect()
+        } else {
+            Vec::new()
+        };
+        let st_vertex = stv;
+        part.curve_verts = verts;
+        part.curve_normals = nrms;
         if part.curves.is_empty() {
             return;
         }

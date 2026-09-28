@@ -6,7 +6,7 @@
 |---|---|
 | USD | Materials referenced from `.mtlx` files aren't composed (no MaterialX file-format plugin in `openusd`). Collection-based material bindings, UsdSkel skinning, NURBS, volumes and RenderProduct/RenderVar aren't supported. Textures inside `.usdz` archives aren't extracted. |
 | Geometry | Subdivision is uniform (no adaptive refinement), UVs refine linearly, no displacement. |
-| Curves | Shaded with OpenPBR; no hair BSDF yet. No round-tube mode for thick curves. Curve leaves use axis-aligned boxes (split into up to 3 pieces); oriented bounding boxes, as Embree uses for hair, would traverse faster. |
+| Curves | Shaded with OpenPBR; no hair BSDF yet. No round-tube mode for thick curves. Curve leaves use axis-aligned boxes (split into up to 3 pieces). Oriented bounding boxes, as Embree uses for hair, would traverse faster but build slower; they're planned once load times match other renderers. |
 | Materials | Subsurface renders as diffuse; transmission scattering is ignored; no normal or bump maps; anisotropy direction is arbitrary without tangents. |
 | Lights | No mesh or portal lights, RectLight textures, IES profiles or light linking. Shadow rays treat glass as opaque. |
 | Camera | No depth of field or motion blur; clipping range isn't applied. |

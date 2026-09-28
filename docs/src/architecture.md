@@ -115,9 +115,28 @@ part = BLAS part (basis, oriented flag, material)
 
 Every segment is a window of consecutive vertices: 2 for linear curves, 4 for cubic ones, advancing
 by 1 vertex (by 3 for Bézier). While a ray tests a piece, the window is converted to a cubic Bézier
-(positions and radius with the same basis matrix), restricted to the piece's sub-range, and
-intersected in a ray-aligned frame with recursive subdivision (after PBRT-v4). Hits report the
-parameter over the whole segment, so shading doesn't depend on how it was split.
+with one 4×4 basis-matrix product (positions and radius together), restricted to the piece's
+sub-range, and intersected in a ray-aligned frame with recursive subdivision (after PBRT-v4). Hits
+report the parameter over the whole segment, so shading doesn't depend on how it was split.
+
+The recursion depth depends on how precisely the curve must be approximated. That's 5% of its width
+(PBRT-v4's rule) or a quarter of the ray's footprint at the segment's distance, whichever is larger.
+Distant, sub-pixel hair therefore needs far fewer levels than hair seen close up. The footprint is
+the camera's pixel angle times distance.
+
+### Loading curves fast
+
+Time to first pixel for a groom is dominated by import and primitive generation, so both run in
+parallel:
+
+1. **Import** (`rray-usd/src/curves.rs`): reading attributes and a sequential layout pass (where
+   each curve's vertices go, O(curves)) run on the USD stage's thread. Writing the vertices
+   (transform, radius, phantom points, normals, UVs) then runs in parallel over groups of 2048
+   curves, each writing its own slice of the output.
+2. **Primitive generation** (`Blas::build`): Bézier conversion, piece count and box for every
+   segment run in parallel over curves (triangles likewise). The results move straight into the
+   BLAS without copying when it holds a single part, the usual case for a groom.
+3. **BVH build**: the parallel binned-SAH builder (below).
 
 Pieces trade memory for traversal speed. Long, thin segments (typical for hair) get tighter boxes
 when split, but each piece costs a record and BVH space. The limit is `MAX_PIECES = 3` in

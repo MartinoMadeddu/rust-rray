@@ -126,7 +126,11 @@ impl BezierSeg {
 
     /// Ray/curve intersection. `d` must be normalized. Returns (t, u, v) with `u`
     /// local to this segment (0..1) and `v` across the width (0..1, 0.5 = centre).
-    pub fn intersect(&self, o: &P3, d: &V3, t_max: f32) -> Option<(f32, f32, f32)> {
+    ///
+    /// `spread` is the ray's footprint growth per unit distance (the camera's pixel
+    /// angle). Subdivision stops once the curve is approximated to a fraction of the
+    /// footprint, so distant, sub-pixel hair needs far fewer recursion levels.
+    pub fn intersect(&self, o: &P3, d: &V3, t_max: f32, spread: f32) -> Option<(f32, f32, f32)> {
         let p = &self.cp;
         // Ray-aligned frame: z along the ray, "up" roughly across the segment
         let mut up = d.cross(&(p[3] - p[0]));
@@ -154,7 +158,10 @@ impl BezierSeg {
         }
         let mut depth = 0;
         if l0 > 0.0 && max_w > 0.0 {
-            let eps = max_w * 0.05;
+            // Allowed approximation error: 5% of the width (PBRT-v4), or a quarter of the
+            // ray footprint at the segment's distance, whichever is larger
+            let dist = cp[0].z.min(cp[1].z).min(cp[2].z).min(cp[3].z).max(0.0);
+            let eps = (max_w * 0.05).max(0.25 * spread * dist);
             let x = 1.414_213_6 * 6.0 * l0 / (8.0 * eps);
             if x >= 1.0 {
                 depth = ((x.log2().floor() as i32) / 2).clamp(0, 10);
@@ -391,26 +398,55 @@ impl Basis {
     }
 }
 
-/// Convert a window of `[x, y, z, radius]` vertices to Bézier control values.
-/// Linear windows use their first two vertices.
+/// Basis → Bézier conversion matrices: row `i` gives Bézier control value `i` as a
+/// weighted sum of the four window vertices.
+const BSPLINE_TO_BEZIER: [[f32; 4]; 4] = [
+    [1.0 / 6.0, 4.0 / 6.0, 1.0 / 6.0, 0.0],
+    [0.0, 4.0 / 6.0, 2.0 / 6.0, 0.0],
+    [0.0, 2.0 / 6.0, 4.0 / 6.0, 0.0],
+    [0.0, 1.0 / 6.0, 4.0 / 6.0, 1.0 / 6.0],
+];
+const CATMULL_ROM_TO_BEZIER: [[f32; 4]; 4] = [
+    [0.0, 1.0, 0.0, 0.0],
+    [-1.0 / 6.0, 1.0, 1.0 / 6.0, 0.0],
+    [0.0, 1.0 / 6.0, 1.0, -1.0 / 6.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+const LINEAR_TO_BEZIER: [[f32; 4]; 4] =
+    [[1.0, 0.0, 0.0, 0.0], [2.0 / 3.0, 1.0 / 3.0, 0.0, 0.0], [1.0 / 3.0, 2.0 / 3.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]];
+
+/// Convert a window of `[x, y, z, radius]` vertices to Bézier control points and
+/// radii in one pass (one small matrix product; positions and radius share the
+/// basis). Linear windows use their first two vertices.
+#[inline]
 pub fn window_to_bezier(basis: Basis, w: &[[f32; 4]]) -> ([V3; 4], [f32; 4]) {
-    let v = |i: usize| V3::new(w[i][0], w[i][1], w[i][2]);
-    let r = |i: usize| w[i][3];
-    match basis {
-        Basis::Linear => {
-            let (a, b) = (v(0), v(1));
-            let (ra, rb) = (r(0), r(1));
-            (
-                [a, lerp(1.0 / 3.0, a, b), lerp(2.0 / 3.0, a, b), b],
-                [ra, ra + (rb - ra) / 3.0, ra + 2.0 * (rb - ra) / 3.0, rb],
-            )
+    let m = match basis {
+        Basis::Bezier => {
+            let v = |i: usize| V3::new(w[i][0], w[i][1], w[i][2]);
+            return ([v(0), v(1), v(2), v(3)], [w[0][3], w[1][3], w[2][3], w[3][3]]);
         }
-        _ => {
-            let cp = to_bezier(basis, [v(0), v(1), v(2), v(3)]);
-            let rs = to_bezier(basis, [V3::new(r(0), 0.0, 0.0), V3::new(r(1), 0.0, 0.0), V3::new(r(2), 0.0, 0.0), V3::new(r(3), 0.0, 0.0)]);
-            (cp, [rs[0].x, rs[1].x, rs[2].x, rs[3].x])
+        Basis::Bspline => &BSPLINE_TO_BEZIER,
+        Basis::CatmullRom => &CATMULL_ROM_TO_BEZIER,
+        Basis::Linear => &LINEAR_TO_BEZIER,
+    };
+    let n = w.len().min(4);
+    let mut cp = [V3::zeros(); 4];
+    let mut r = [0.0f32; 4];
+    for i in 0..4 {
+        let (mut x, mut y, mut z, mut rr) = (0.0, 0.0, 0.0, 0.0);
+        for j in 0..n {
+            let k = m[i][j];
+            if k != 0.0 {
+                x += k * w[j][0];
+                y += k * w[j][1];
+                z += k * w[j][2];
+                rr += k * w[j][3];
+            }
         }
+        cp[i] = V3::new(x, y, z);
+        r[i] = rr;
     }
+    (cp, r)
 }
 
 /// Authored curve texture coordinates (`primvars:st`), stored at their native rate.
