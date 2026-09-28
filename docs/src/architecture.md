@@ -146,33 +146,40 @@ tighten bounds without splitting.
 ## BVH construction
 
 All BVHs (mesh and curve BLASes, the top-level instance BVH, the light intersection BVH) are
-built by `accel::FlatBvh::build_boxes`, a **parallel binned-SAH** builder:
+built by `accel::FlatBvh::build_boxes`. Every primitive first becomes a 32-byte **build record**
+(its box plus its original index), and the input boxes are released. The build moves those
+records, so it always streams through memory. Then one of two paths runs:
 
-1. Turn each primitive into a 32-byte **build record** (its box plus its original index) and
-   release the input boxes.
-2. Compute the bounds of all records and of their centroids once, at the root (centroids are
-   taken from the boxes on the fly).
-3. At each node, bin the centroids into 16 bins on **each** axis (in parallel chunks for nodes
-   over 128 K records). Each bin tracks its primitives' box bounds, centroid bounds and count.
-   Pick the split with the lowest surface-area-heuristic cost. Both children's exact bounds come
-   straight from the bins, so no node below the root scans its records for bounds.
-4. **Lopsided splits** on nodes of ≥ 64 K records (under 1 % on one side, typically outliers
-   stretching the bin range) are re-binned with each axis' range narrowed to its densest bin.
-   Outliers fall into the edge bins, and the narrowed split is used if it's more balanced.
-5. Stop at ≤ 4 primitives, or at ≤ 8 when the best split isn't cheaper than a leaf. Nodes whose
-   centroids all coincide are split in the middle.
-6. **Partition the records themselves** with a two-pointer pass. Large nodes partition in
-   parallel: both halves are partitioned concurrently, then only the smaller out-of-place block
-   between them is swapped, in parallel chunks. Then recurse, with halves built concurrently via
-   `rayon::join`.
-7. Subtrees of ≤ 4096 records are built sequentially **straight into flat nodes**, with no
-   temporary tree nodes. The top of the tree is flattened at the end, splicing those subtrees in.
+### Binned SAH (up to 2 million primitives)
 
-Moving records rather than indices matters for speed. With indices, every level would read boxes
-from the original arrays in shuffled order, and nearly every access would miss the cache. With
-records, every level streams through memory sequentially. For a 115-million-piece groom that was
-the difference between ~3.5 M primitives per second and a build that keeps all cores busy.
-Transient memory is about 36 bytes per primitive: the record plus the final order.
+1. Compute the bounds of the records and of their centroids once, at the root.
+2. At each node, bin the centroids into 16 bins on **each** axis (in parallel chunks for nodes
+   over 128 K records), and pick the split with the lowest surface-area-heuristic cost. The
+   children's box bounds come from the bins; their centroid bounds are the parent's, cut at the
+   split plane. So no node below the root scans its records for bounds.
+3. Stop at ≤ 4 primitives, or at ≤ 8 when the best split isn't cheaper than a leaf. Nodes whose
+   centroids all fall in one bin are split in the middle.
+4. Partition the records with a two-pointer pass and recurse, halves in parallel via
+   `rayon::join`. Subtrees of ≤ 4096 records are built sequentially straight into flat nodes.
+
+### Hybrid Morton + SAH (more than 2 million primitives)
+
+Binned SAH touches every record at every level: for a 115 M-piece groom that's about 33 passes
+over 3.7 GB. Very large BLASes therefore use an HLBVH-style build that does most of the work once:
+
+1. **Morton sort:** quantise each centroid to 10 bits per axis, interleave into a 30-bit Morton
+   code, and sort `(code, index)` keys with a parallel LSD radix sort (4 passes). Then gather the
+   records into that order. Nearby primitives are now adjacent.
+2. **Clusters:** cut the sorted array into contiguous clusters of ≤ 4096 records along Morton bit
+   boundaries, with binary searches only.
+3. **Cluster subtrees:** build every cluster with the binned-SAH builder above, all in parallel.
+   The bottom of the tree, where most traversal happens, keeps full SAH quality.
+4. **Top of the tree:** binned SAH over the cluster boxes (tens of thousands of items), each leaf
+   being one cluster's subtree.
+
+The flattening step splices every subtree into the final 32-byte node array. Transient memory
+is the 32-byte records, plus, on the hybrid path, 8-byte sort keys and a second record array
+during the gather.
 
 ## Ray traversal
 

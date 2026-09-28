@@ -2,7 +2,7 @@
 
 use ::bvh::aabb::Bounded;
 use rayon::prelude::*;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 
 use crate::geom::{P3, V3};
 
@@ -116,8 +116,7 @@ impl Aabb3 {
 
 /// One primitive during the build: its box and original index, 32 bytes. Records
 /// are *moved* as nodes are partitioned, so every level of the build reads memory
-/// sequentially (indexing into the original arrays would miss the cache on nearly
-/// every access once the order is shuffled).
+/// sequentially.
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
 struct BuildPrim {
@@ -143,36 +142,15 @@ impl BuildPrim {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BuildStats {
     pub prims: usize,
+    /// "SAH" (binned SAH throughout) or "hybrid" (Morton clusters + SAH)
+    pub method: &'static str,
     /// Tree depth
     pub depth: u32,
-    /// Time in the large (parallel) nodes at the top of the tree, ms, summed over
-    /// concurrent nodes: bounds scans, binning, partitioning
-    pub bounds_ms: f32,
-    pub bin_ms: f32,
-    pub partition_ms: f32,
-    /// Smaller side of the root split, as a fraction of the primitives
-    pub root_balance: f32,
-    /// Lopsided splits (< 1 % on one side) found on large nodes, and how many of
-    /// those re-binning improved
-    pub lopsided: u32,
-    pub rebinned: u32,
-}
-
-/// Shared counters while building.
-#[derive(Default)]
-struct StatsAcc {
-    depth: AtomicU32,
-    bounds_ns: AtomicU64,
-    bin_ns: AtomicU64,
-    part_ns: AtomicU64,
-    root_balance_bits: AtomicU32,
-    lopsided: AtomicU32,
-    rebinned: AtomicU32,
-}
-
-#[inline]
-fn add_ns(a: &AtomicU64, t: std::time::Instant) {
-    a.fetch_add(t.elapsed().as_nanos() as u64, AtomicOrdering::Relaxed);
+    /// Hybrid: radix sort + gather, cluster subtree builds (parallel), SAH over clusters (ms)
+    pub sort_ms: f32,
+    pub cluster_ms: f32,
+    pub top_ms: f32,
+    pub clusters: usize,
 }
 
 /// Build tree above the small-subtree cutoff (transient; flattened into [`Node`]s).
@@ -184,38 +162,29 @@ enum BuildNode {
 }
 
 const BINS: usize = 16;
-/// Subtrees up to this size are built sequentially straight into flat nodes
+/// Subtrees up to this size are built sequentially straight into flat nodes; also
+/// the cluster size of the hybrid builder
 const SMALL: usize = 4096;
-/// Nodes larger than this bin / partition in parallel chunks
+/// Nodes larger than this bin in parallel chunks
 const PARALLEL_SCAN: usize = 1 << 17;
 const CHUNK: usize = 1 << 15;
-/// Nodes at least this large get a second, narrowed binning pass when the best
-/// split is lopsided
-const REBIN_MIN: usize = 1 << 16;
+/// BLASes with more primitives than this use the hybrid (Morton + SAH) builder
+const HYBRID_MIN: usize = 2_000_000;
 
-/// One bin: bounds of the primitives' boxes, bounds of their centroids, count.
+/// One bin: bounds of the primitives' boxes and their count.
 #[derive(Clone, Copy)]
 struct Bin {
     b: Aabb3,
-    c: Aabb3,
     n: u32,
 }
 
 impl Bin {
-    const EMPTY: Bin = Bin { b: Aabb3::EMPTY, c: Aabb3::EMPTY, n: 0 };
-
-    #[inline]
-    fn merge(&mut self, o: &Bin) {
-        self.b.grow(&o.b);
-        self.c.grow(&o.c);
-        self.n += o.n;
-    }
+    const EMPTY: Bin = Bin { b: Aabb3::EMPTY, n: 0 };
 }
 
 type Bins = [[Bin; BINS]; 3];
 
-/// Per-axis binning range: bin = clamp((c − lo) · scale); out-of-range centroids
-/// fall into the edge bins.
+/// Per-axis binning range over the centroid bounds.
 #[derive(Clone, Copy)]
 struct Range {
     lo: [f32; 3],
@@ -238,10 +207,15 @@ impl Range {
         // `as usize` saturates negative values to 0
         (((c - self.lo[a]) * self.scale[a]) as usize).min(BINS - 1)
     }
+
+    /// Centroid coordinate where bin `k + 1` starts on axis `a`.
+    #[inline]
+    fn edge(&self, a: usize, k: usize) -> f32 {
+        self.lo[a] + (k + 1) as f32 / self.scale[a]
+    }
 }
 
-/// Bounds of the records and of their centroids (only needed at the root, and
-/// after the rare arbitrary split).
+/// Bounds of the records and of their centroids.
 fn slice_bounds(recs: &[BuildPrim]) -> (Aabb3, Aabb3) {
     let fold = |rs: &[BuildPrim]| {
         let (mut b, mut c) = (Aabb3::EMPTY, Aabb3::EMPTY);
@@ -270,11 +244,9 @@ fn fill_bins(recs: &[BuildPrim], range: &Range) -> Bins {
         let mut bins = [[Bin::EMPTY; BINS]; 3];
         for r in rs {
             let b = r.aabb();
-            let c = [r.centroid(0), r.centroid(1), r.centroid(2)];
             for a in 0..3 {
-                let bin = &mut bins[a][range.bin(c[a], a)];
+                let bin = &mut bins[a][range.bin(r.centroid(a), a)];
                 bin.b.grow(&b);
-                bin.c.grow_point(&c);
                 bin.n += 1;
             }
         }
@@ -286,7 +258,8 @@ fn fill_bins(recs: &[BuildPrim], range: &Range) -> Bins {
             |mut x, y| {
                 for a in 0..3 {
                     for k in 0..BINS {
-                        x[a][k].merge(&y[a][k]);
+                        x[a][k].b.grow(&y[a][k].b);
+                        x[a][k].n += y[a][k].n;
                     }
                 }
                 x
@@ -297,9 +270,9 @@ fn fill_bins(recs: &[BuildPrim], range: &Range) -> Bins {
     }
 }
 
-/// Best SAH split from bins: (cost, axis, last bin of the left side, left count).
-fn best_split(bins: &Bins, range: &Range) -> Option<(f32, usize, usize, u32)> {
-    let mut best: Option<(f32, usize, usize, u32)> = None;
+/// Best SAH split from bins: (cost, axis, last bin of the left side).
+fn best_split(bins: &Bins, range: &Range) -> Option<(f32, usize, usize)> {
+    let mut best: Option<(f32, usize, usize)> = None;
     for a in 0..3 {
         if range.scale[a] <= 0.0 {
             continue;
@@ -322,44 +295,15 @@ fn best_split(bins: &Bins, range: &Range) -> Option<(f32, usize, usize, u32)> {
             }
             let cost = acc.area() * cnt as f32 + right_area[k + 1] * right_count[k + 1] as f32;
             if best.map_or(true, |b| cost < b.0) {
-                best = Some((cost, a, k, cnt));
+                best = Some((cost, a, k));
             }
         }
     }
     best
 }
 
-/// Narrow each axis' range to its densest bin, so outliers land in the edge bins
-/// and the dense region is spread over the rest.
-fn narrowed(bins: &Bins, range: &Range) -> Range {
-    let mut r = *range;
-    for a in 0..3 {
-        if range.scale[a] <= 0.0 {
-            continue;
-        }
-        let dense = (0..BINS).max_by_key(|&k| bins[a][k].n).unwrap_or(0);
-        let c = &bins[a][dense].c;
-        let ext = c.max[a] - c.min[a];
-        if ext > 0.0 {
-            // Keep one bin of margin on each side for the outliers
-            let w = ext / (BINS as f32 - 2.0);
-            r.lo[a] = c.min[a] - w;
-            r.scale[a] = BINS as f32 / (ext + 2.0 * w);
-        }
-    }
-    r
-}
-
-fn union_bins(bins: &[Bin]) -> (Aabb3, Aabb3) {
-    let mut acc = Bin::EMPTY;
-    for b in bins {
-        acc.merge(b);
-    }
-    (acc.b, acc.c)
-}
-
 /// Sequential two-pointer (Hoare) partition: each misplaced pair is swapped once.
-fn partition_seq(recs: &mut [BuildPrim], left: &(impl Fn(&BuildPrim) -> bool + Sync)) -> usize {
+fn partition_seq(recs: &mut [BuildPrim], left: impl Fn(&BuildPrim) -> bool) -> usize {
     let (mut i, mut j) = (0usize, recs.len());
     loop {
         while i < j && left(&recs[i]) {
@@ -377,135 +321,281 @@ fn partition_seq(recs: &mut [BuildPrim], left: &(impl Fn(&BuildPrim) -> bool + S
     }
 }
 
-/// Parallel partition: partition both halves concurrently, then swap the smaller
-/// out-of-place block between them (order within each side doesn't matter).
-fn partition_par(recs: &mut [BuildPrim], left: &(impl Fn(&BuildPrim) -> bool + Sync)) -> usize {
-    let n = recs.len();
-    if n <= PARALLEL_SCAN {
-        return partition_seq(recs, left);
-    }
-    let mid = n / 2;
-    let (a, b) = recs.split_at_mut(mid);
-    let (la, lb) = rayon::join(|| partition_par(a, left), || partition_par(b, left));
-    // [L1 (la) | R1 (mid − la) | L2 (lb) | R2]: swap R1's head with L2's tail
-    let m = (mid - la).min(lb);
-    if m > 0 {
-        let (x, y) = recs.split_at_mut(mid);
-        let (xs, ys) = (&mut x[la..la + m], &mut y[lb - m..lb]);
-        xs.par_chunks_mut(CHUNK).zip(ys.par_chunks_mut(CHUNK)).for_each(|(p, q)| p.swap_with_slice(q));
-    }
-    la + lb
-}
-
-/// A decided split: where it is, and the exact bounds / centroid bounds of both sides.
+/// A decided split: where it is, and each side's (box bounds, centroid bounds).
 struct Split {
     mid: usize,
     left: (Aabb3, Aabb3),
     right: (Aabb3, Aabb3),
 }
 
-/// Decide a node: `None` = leaf; otherwise the records are partitioned.
-fn split(recs: &mut [BuildPrim], bounds: &Aabb3, cb: &Aabb3, stats: &StatsAcc, top: bool) -> Option<Split> {
+/// Decide a node: `None` = leaf; otherwise the records are partitioned. Children's
+/// box bounds come from the bins; their centroid bounds are the parent's, cut at
+/// the split plane (conservative, which is all binning needs).
+fn split(recs: &mut [BuildPrim], bounds: &Aabb3, cb: &Aabb3) -> Option<Split> {
     let n = recs.len();
     if n <= MAX_LEAF as usize {
         return None;
     }
-    let t = std::time::Instant::now();
-    let mut range = Range::from_bounds(cb);
-    let mut bins = fill_bins(recs, &range);
-    let mut best = best_split(&bins, &range);
-    // Lopsided split on a large node (outliers stretching the bins): re-bin narrowed
-    if n >= REBIN_MIN {
-        if let Some((_, _, _, lc)) = best {
-            let small = (lc as usize).min(n - lc as usize);
-            if small * 100 < n {
-                stats.lopsided.fetch_add(1, AtomicOrdering::Relaxed);
-                let r2 = narrowed(&bins, &range);
-                let bins2 = fill_bins(recs, &r2);
-                if let Some(b2) = best_split(&bins2, &r2) {
-                    let small2 = (b2.3 as usize).min(n - b2.3 as usize);
-                    if small2 > small {
-                        stats.rebinned.fetch_add(1, AtomicOrdering::Relaxed);
-                        range = r2;
-                        bins = bins2;
-                        best = Some(b2);
-                    }
-                }
-            }
-        }
-    }
-    if top {
-        add_ns(&stats.bin_ns, t);
-    }
+    let range = Range::from_bounds(cb);
+    let bins = fill_bins(recs, &range);
+    let best = best_split(&bins, &range);
     // Small nodes that don't benefit from splitting become leaves
-    let leafish = n <= 2 * MAX_LEAF as usize && best.map_or(true, |b| b.0 >= bounds.area() * n as f32);
-    if leafish {
+    if n <= 2 * MAX_LEAF as usize && best.map_or(true, |b| b.0 >= bounds.area() * n as f32) {
         return None;
     }
-    let Some((_, a, k, _)) = best else {
-        // All centroids coincide: split arbitrarily in the middle
+    let arbitrary = |recs: &mut [BuildPrim]| {
         let mid = n / 2;
         let (l, r) = recs.split_at(mid);
-        return Some(Split { mid, left: slice_bounds(l), right: slice_bounds(r) });
+        Some(Split { mid, left: slice_bounds(l), right: slice_bounds(r) })
     };
-    let t = std::time::Instant::now();
-    let left = |r: &BuildPrim| range.bin(r.centroid(a), a) <= k;
-    let mid = if n > PARALLEL_SCAN { partition_par(recs, &left) } else { partition_seq(recs, &left) };
-    if top {
-        add_ns(&stats.part_ns, t);
-    }
+    let Some((_, a, k)) = best else {
+        return arbitrary(recs); // all centroids in one bin
+    };
+    let mid = partition_seq(recs, |r| range.bin(r.centroid(a), a) <= k);
     if mid == 0 || mid == n {
-        // Can't happen with a valid bin split; stay safe
-        let mid = n / 2;
-        let (l, r) = recs.split_at(mid);
-        return Some(Split { mid, left: slice_bounds(l), right: slice_bounds(r) });
+        return arbitrary(recs);
     }
-    // Children's exact bounds come straight from the bins: no extra pass
-    Some(Split { mid, left: union_bins(&bins[a][..=k]), right: union_bins(&bins[a][k + 1..]) })
+    let mut lb = Bin::EMPTY;
+    for bin in &bins[a][..=k] {
+        lb.b.grow(&bin.b);
+    }
+    let mut rb = Bin::EMPTY;
+    for bin in &bins[a][k + 1..] {
+        rb.b.grow(&bin.b);
+    }
+    let plane = range.edge(a, k);
+    let (mut lc, mut rc) = (*cb, *cb);
+    lc.max[a] = plane.min(cb.max[a]);
+    rc.min[a] = plane.max(cb.min[a]);
+    Some(Split { mid, left: (lb.b, lc), right: (rb.b, rc) })
 }
 
 /// Build a small subtree sequentially into `nodes` (node `at` already reserved).
-#[allow(clippy::too_many_arguments)]
-fn build_small(recs: &mut [BuildPrim], start: u32, bounds: Aabb3, cb: Aabb3, nodes: &mut Vec<Node>, at: usize, depth: u32, stats: &StatsAcc) {
-    stats.depth.fetch_max(depth, AtomicOrdering::Relaxed);
-    match split(recs, &bounds, &cb, stats, false) {
-        None => nodes[at] = Node { min: bounds.min, first: start, max: bounds.max, count: recs.len() as u32 },
+/// Returns the subtree's depth.
+fn build_small(recs: &mut [BuildPrim], start: u32, bounds: Aabb3, cb: Aabb3, nodes: &mut Vec<Node>, at: usize) -> u32 {
+    match split(recs, &bounds, &cb) {
+        None => {
+            nodes[at] = Node { min: bounds.min, first: start, max: bounds.max, count: recs.len() as u32 };
+            0
+        }
         Some(sp) => {
             let li = nodes.len();
             nodes.push(Node::EMPTY);
             nodes.push(Node::EMPTY);
             nodes[at] = Node { min: bounds.min, first: li as u32, max: bounds.max, count: 0 };
             let (l, r) = recs.split_at_mut(sp.mid);
-            build_small(l, start, sp.left.0, sp.left.1, nodes, li, depth + 1, stats);
-            build_small(r, start + sp.mid as u32, sp.right.0, sp.right.1, nodes, li + 1, depth + 1, stats);
+            let dl = build_small(l, start, sp.left.0, sp.left.1, nodes, li);
+            let dr = build_small(r, start + sp.mid as u32, sp.right.0, sp.right.1, nodes, li + 1);
+            1 + dl.max(dr)
         }
     }
 }
 
-fn build_rec(recs: &mut [BuildPrim], start: u32, bounds: Aabb3, cb: Aabb3, depth: u32, stats: &StatsAcc) -> BuildNode {
+/// Binned-SAH build of the whole range (used for BLASes up to `HYBRID_MIN`).
+fn build_rec(recs: &mut [BuildPrim], start: u32, bounds: Aabb3, cb: Aabb3, depth: u32, max_depth: &AtomicU32) -> BuildNode {
     let n = recs.len();
     if n <= SMALL {
         let mut nodes = Vec::with_capacity(n.div_ceil(2) + 1);
         nodes.push(Node::EMPTY);
-        build_small(recs, start, bounds, cb, &mut nodes, 0, depth, stats);
+        let d = build_small(recs, start, bounds, cb, &mut nodes, 0);
+        max_depth.fetch_max(depth + d, AtomicOrdering::Relaxed);
         return BuildNode::Flat { nodes };
     }
-    stats.depth.fetch_max(depth, AtomicOrdering::Relaxed);
-    let sp = split(recs, &bounds, &cb, stats, n > PARALLEL_SCAN).unwrap_or_else(|| {
+    let sp = split(recs, &bounds, &cb).unwrap_or_else(|| {
         let mid = n / 2;
         let (l, r) = recs.split_at(mid);
         Split { mid, left: slice_bounds(l), right: slice_bounds(r) }
     });
-    if depth == 0 {
-        let small = sp.mid.min(n - sp.mid) as f32 / n as f32;
-        stats.root_balance_bits.store(small.to_bits(), AtomicOrdering::Relaxed);
-    }
     let (l, r) = recs.split_at_mut(sp.mid);
     let (left, right) = rayon::join(
-        || build_rec(l, start, sp.left.0, sp.left.1, depth + 1, stats),
-        || build_rec(r, start + sp.mid as u32, sp.right.0, sp.right.1, depth + 1, stats),
+        || build_rec(l, start, sp.left.0, sp.left.1, depth + 1, max_depth),
+        || build_rec(r, start + sp.mid as u32, sp.right.0, sp.right.1, depth + 1, max_depth),
     );
     BuildNode::Inner { bounds, children: Box::new([left, right]) }
+}
+
+// ---------------------------------------------------------------------------
+// Hybrid builder for very large BLASes (HLBVH-style)
+// ---------------------------------------------------------------------------
+
+/// Spread the low 10 bits of `v` so there are two zero bits between each.
+#[inline]
+fn expand_bits(v: u32) -> u32 {
+    let mut v = v & 0x3ff;
+    v = (v | (v << 16)) & 0x0300_00ff;
+    v = (v | (v << 8)) & 0x0300_f00f;
+    v = (v | (v << 4)) & 0x030c_30c3;
+    v = (v | (v << 2)) & 0x0924_9249;
+    v
+}
+
+/// Raw pointer that may be shared across rayon tasks writing *disjoint* indices.
+struct SharedOut(*mut u64);
+unsafe impl Sync for SharedOut {}
+unsafe impl Send for SharedOut {}
+impl SharedOut {
+    #[inline]
+    fn ptr(&self) -> *mut u64 {
+        self.0
+    }
+}
+
+/// Parallel LSD radix sort of `(morton << 32 | index)` keys by their high 32 bits.
+fn radix_sort_keys(keys: &mut Vec<u64>) {
+    let n = keys.len();
+    let mut tmp = vec![0u64; n];
+    let chunk = (n / (rayon::current_num_threads() * 4).max(1)).max(1 << 16);
+    for pass in 0..4 {
+        let shift = 32 + 8 * pass;
+        let src: &[u64] = &keys[..];
+        let hists: Vec<[usize; 256]> = src
+            .par_chunks(chunk)
+            .map(|c| {
+                let mut h = [0usize; 256];
+                for &x in c {
+                    h[((x >> shift) & 0xff) as usize] += 1;
+                }
+                h
+            })
+            .collect();
+        // Each chunk's write offset per bucket: all smaller buckets, then earlier chunks
+        let mut offsets = vec![[0usize; 256]; hists.len()];
+        let mut sum = 0usize;
+        for b in 0..256 {
+            for (i, h) in hists.iter().enumerate() {
+                offsets[i][b] = sum;
+                sum += h[b];
+            }
+        }
+        let out = SharedOut(tmp.as_mut_ptr());
+        src.par_chunks(chunk).zip(offsets.par_iter_mut()).for_each(|(c, off)| {
+            for &x in c {
+                let b = ((x >> shift) & 0xff) as usize;
+                // SAFETY: offsets give every chunk its own disjoint output range per
+                // bucket, all within `tmp` (the histograms sum to `n`)
+                unsafe { *out.ptr().add(off[b]) = x };
+                off[b] += 1;
+            }
+        });
+        std::mem::swap(keys, &mut tmp);
+    }
+}
+
+/// Split the Morton-sorted range into clusters of at most `SMALL` records, along
+/// code bit boundaries (binary searches, no scanning).
+fn make_clusters(keys: &[u64], lo: usize, hi: usize, bit: i32, out: &mut Vec<(usize, usize)>) {
+    if hi - lo <= SMALL {
+        out.push((lo, hi));
+        return;
+    }
+    if bit < 0 {
+        // Many identical codes: cut into fixed-size runs
+        let mut s = lo;
+        while s < hi {
+            let e = (s + SMALL).min(hi);
+            out.push((s, e));
+            s = e;
+        }
+        return;
+    }
+    let mask = 1u64 << (32 + bit);
+    let split = lo + keys[lo..hi].partition_point(|&k| k & mask == 0);
+    if split == lo || split == hi {
+        make_clusters(keys, lo, hi, bit - 1, out);
+    } else {
+        make_clusters(keys, lo, split, bit - 1, out);
+        make_clusters(keys, split, hi, bit - 1, out);
+    }
+}
+
+/// SAH tree over cluster boxes; every leaf is one cluster's subtree.
+fn top_rec(crs: &mut [BuildPrim], subs: &mut [Option<BuildNode>], depth: u32, max_depth: &mut u32) -> BuildNode {
+    if crs.len() == 1 {
+        *max_depth = (*max_depth).max(depth);
+        return subs[crs[0].idx as usize].take().expect("each cluster is placed once");
+    }
+    let (bounds, cb) = slice_bounds(crs);
+    let range = Range::from_bounds(&cb);
+    let bins = fill_bins(crs, &range);
+    let n = crs.len();
+    let mid = match best_split(&bins, &range) {
+        Some((_, a, k)) => {
+            let m = partition_seq(crs, |r| range.bin(r.centroid(a), a) <= k);
+            if m == 0 || m == n { n / 2 } else { m }
+        }
+        None => n / 2,
+    };
+    let (l, r) = crs.split_at_mut(mid);
+    let left = top_rec(l, subs, depth + 1, max_depth);
+    let right = top_rec(r, subs, depth + 1, max_depth);
+    BuildNode::Inner { bounds, children: Box::new([left, right]) }
+}
+
+/// Morton-sort the records, cut them into clusters, build each cluster with SAH in
+/// parallel, then SAH over the cluster boxes. Returns the tree and the records in
+/// leaf order.
+fn build_hybrid(recs: Vec<BuildPrim>, cb: &Aabb3, stats: &mut BuildStats) -> (BuildNode, Vec<BuildPrim>) {
+    let t = std::time::Instant::now();
+    let inv: [f32; 3] = std::array::from_fn(|a| {
+        let ext = cb.max[a] - cb.min[a];
+        if ext > 0.0 { 1023.0 / ext } else { 0.0 }
+    });
+    let mut keys: Vec<u64> = recs
+        .par_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let q = |a: usize| ((r.centroid(a) - cb.min[a]) * inv[a]).clamp(0.0, 1023.0) as u32;
+            let code = (expand_bits(q(0)) << 2) | (expand_bits(q(1)) << 1) | expand_bits(q(2));
+            ((code as u64) << 32) | i as u64
+        })
+        .collect();
+    radix_sort_keys(&mut keys);
+    let mut sorted: Vec<BuildPrim> = keys.par_iter().map(|&k| recs[(k & 0xffff_ffff) as usize]).collect();
+    drop(recs);
+    let mut ranges = Vec::new();
+    make_clusters(&keys, 0, keys.len(), 29, &mut ranges);
+    drop(keys);
+    stats.sort_ms = t.elapsed().as_secs_f32() * 1000.0;
+
+    // Cluster subtrees: full binned SAH, in parallel, each on its own slice
+    let t = std::time::Instant::now();
+    let mut slices: Vec<(usize, &mut [BuildPrim])> = Vec::with_capacity(ranges.len());
+    let mut rest: &mut [BuildPrim] = &mut sorted;
+    let mut at = 0usize;
+    for &(lo, hi) in &ranges {
+        let (s, r) = std::mem::take(&mut rest).split_at_mut(hi - lo);
+        debug_assert_eq!(at, lo);
+        slices.push((lo, s));
+        rest = r;
+        at = hi;
+    }
+    let built: Vec<(BuildNode, Aabb3, u32)> = slices
+        .into_par_iter()
+        .map(|(lo, s)| {
+            let (b, c) = slice_bounds(s);
+            let mut nodes = Vec::with_capacity(s.len().div_ceil(2) + 1);
+            nodes.push(Node::EMPTY);
+            let d = build_small(s, lo as u32, b, c, &mut nodes, 0);
+            (BuildNode::Flat { nodes }, b, d)
+        })
+        .collect();
+    stats.cluster_ms = t.elapsed().as_secs_f32() * 1000.0;
+
+    // Top of the tree: SAH over the cluster boxes
+    let t = std::time::Instant::now();
+    let sub_depth = built.iter().map(|x| x.2).max().unwrap_or(0);
+    let mut crs: Vec<BuildPrim> = built
+        .iter()
+        .enumerate()
+        .map(|(i, (_, b, _))| BuildPrim { min: b.min, idx: i as u32, max: b.max, _pad: 0 })
+        .collect();
+    let mut subs: Vec<Option<BuildNode>> = built.into_iter().map(|(n, _, _)| Some(n)).collect();
+    stats.clusters = subs.len();
+    let mut top_depth = 0u32;
+    let tree = top_rec(&mut crs, &mut subs, 0, &mut top_depth);
+    stats.top_ms = t.elapsed().as_secs_f32() * 1000.0;
+    stats.depth = top_depth + sub_depth;
+    (tree, sorted)
 }
 
 impl Node {
@@ -530,28 +620,38 @@ impl FlatBvh {
         Some(bvh)
     }
 
-    /// Parallel binned-SAH build over plain boxes (consumed, so their memory is
-    /// released as soon as the build records exist). Returns the BVH and the
-    /// primitive order it expects (leaf `first..first+count` index this order).
+    /// Build over plain boxes (consumed, so their memory is released as soon as the
+    /// build records exist). Returns the BVH and the primitive order it expects
+    /// (leaf `first..first+count` index this order).
     pub fn build_boxes(boxes: Vec<Aabb3>) -> (FlatBvh, Vec<u32>) {
         let (bvh, order, _) = FlatBvh::build_boxes_profiled(boxes);
         (bvh, order)
     }
 
-    /// [`FlatBvh::build_boxes`] plus a build profile.
+    /// [`FlatBvh::build_boxes`] plus a build profile. Binned SAH throughout for up to
+    /// `HYBRID_MIN` primitives; above that, Morton clusters built with SAH plus SAH
+    /// over the clusters.
     pub fn build_boxes_profiled(boxes: Vec<Aabb3>) -> (FlatBvh, Vec<u32>, BuildStats) {
         let n = boxes.len();
-        let mut recs: Vec<BuildPrim> = boxes
+        let recs: Vec<BuildPrim> = boxes
             .par_iter()
             .enumerate()
             .map(|(i, b)| BuildPrim { min: b.min, idx: i as u32, max: b.max, _pad: 0 })
             .collect();
         drop(boxes);
-        let stats = StatsAcc::default();
-        let t = std::time::Instant::now();
+        let mut stats = BuildStats { prims: n, ..BuildStats::default() };
         let (bounds, cb) = slice_bounds(&recs);
-        add_ns(&stats.bounds_ns, t);
-        let tree = build_rec(&mut recs, 0, bounds, cb, 0, &stats);
+        let (tree, recs) = if n > HYBRID_MIN {
+            stats.method = "hybrid";
+            build_hybrid(recs, &cb, &mut stats)
+        } else {
+            stats.method = "SAH";
+            let mut recs = recs;
+            let max_depth = AtomicU32::new(0);
+            let tree = build_rec(&mut recs, 0, bounds, cb, 0, &max_depth);
+            stats.depth = max_depth.load(AtomicOrdering::Relaxed);
+            (tree, recs)
+        };
         let order: Vec<u32> = recs.par_iter().map(|r| r.idx).collect();
         drop(recs);
         // Flatten: children adjacent; small subtrees are spliced in with offsets
@@ -585,18 +685,7 @@ impl FlatBvh {
             }
         }
         nodes.shrink_to_fit();
-        let ms = |a: &AtomicU64| a.load(AtomicOrdering::Relaxed) as f32 / 1e6;
-        let profile = BuildStats {
-            prims: n,
-            depth: stats.depth.load(AtomicOrdering::Relaxed),
-            bounds_ms: ms(&stats.bounds_ns),
-            bin_ms: ms(&stats.bin_ns),
-            partition_ms: ms(&stats.part_ns),
-            root_balance: f32::from_bits(stats.root_balance_bits.load(AtomicOrdering::Relaxed)),
-            lopsided: stats.lopsided.load(AtomicOrdering::Relaxed),
-            rebinned: stats.rebinned.load(AtomicOrdering::Relaxed),
-        };
-        (FlatBvh { nodes }, order, profile)
+        (FlatBvh { nodes }, order, stats)
     }
 
     pub fn memory(&self) -> usize {

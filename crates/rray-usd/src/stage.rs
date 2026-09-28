@@ -225,19 +225,20 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             t0.elapsed().as_secs_f64()
         );
         let st = &big_stats;
-        let builder = format!(
-            "BVH builder (largest BLAS, {} prims): depth {} · root split {:.1}/{:.1} % · top-level nodes: bounds {:.2} s, \
-             binning {:.2} s, partition {:.2} s (summed over parallel nodes) · lopsided splits {} ({} improved by re-binning)",
-            st.prims,
-            st.depth,
-            100.0 * st.root_balance,
-            100.0 * (1.0 - st.root_balance),
-            st.bounds_ms / 1000.0,
-            st.bin_ms / 1000.0,
-            st.partition_ms / 1000.0,
-            st.lopsided,
-            st.rebinned
-        );
+        let builder = if st.method == "hybrid" {
+            format!(
+                "BVH builder (largest BLAS, {} prims): hybrid · Morton sort {:.2} s · {} clusters built with SAH {:.2} s · \
+                 SAH over clusters {:.2} s · depth {}",
+                st.prims,
+                st.sort_ms / 1000.0,
+                st.clusters,
+                st.cluster_ms / 1000.0,
+                st.top_ms / 1000.0,
+                st.depth
+            )
+        } else {
+            format!("BVH builder (largest BLAS, {} prims): binned SAH · depth {}", st.prims, st.depth)
+        };
         eprintln!("rray-usd: {line}");
         eprintln!("rray-usd: {builder}");
         warnings.insert(0, builder);

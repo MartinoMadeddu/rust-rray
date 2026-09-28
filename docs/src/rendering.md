@@ -107,10 +107,10 @@ curves read 8.02 s + expand 0.61 s) · BLAS builds 2.20 s wall (…) · import t
 | translate | the prim walk. *Attribute reads* is the time spent in `openusd` returning values (decoding arrays); *meshes* and *curves* are the per-type translators (curves split into reading/converting attributes and expanding vertices) |
 | BLAS builds | building every chunk and prototype (in parallel): primitive generation and BVH, summed, plus the largest BLAS on its own |
 
-A second line profiles the BVH builder on the largest BLAS: tree depth, how balanced the root
-split is, time spent binning and partitioning the large nodes at the top of the tree (summed
-over nodes that run in parallel), and how many lopsided splits were found and improved by
-re-binning.
+A second line profiles the BVH builder on the largest BLAS: which path it took (binned SAH, or
+the hybrid Morton + SAH builder for BLASes over 2 M primitives), and for the hybrid, the time to
+Morton-sort, to build the clusters with SAH, and to build the SAH tree over the clusters, plus the
+tree depth. See [Architecture › BVH construction](architecture.md#bvh-construction).
 
 The GUI adds the rest of the chain once the first image appears:
 

@@ -323,6 +323,9 @@ This is the layer MoonRay hands off to Embree.
   - **Cache-friendly:** the build moves 32-byte records (box plus index) rather than indexing
     into the original arrays, so every level streams through memory. Small subtrees are built
     straight into flat nodes.
+  - **Huge BLASes** (over 2 M primitives, e.g. grooms) use a hybrid HLBVH-style build: a
+    parallel radix sort by Morton code, clusters of ≤ 4096 primitives each built with SAH in
+    parallel, and SAH over the cluster boxes for the top of the tree.
   - **Memory:** about 36 B of transient memory per primitive (the `bvh` crate's builder needed
     about 190 B).
   - **Output:** compact 32-byte nodes, leaves of up to 4 primitives (a few more when a split
