@@ -104,6 +104,9 @@ pub struct UsdChunk {
 
 #[derive(Default, Clone, Debug)]
 pub struct UsdStats {
+    /// Curve prims imported and their stored segments (each prototype counted once)
+    pub curve_prims: usize,
+    pub curve_segments: usize,
     /// Meshes refined as subdivision surfaces
     pub subdivided: usize,
     pub prims: usize,
@@ -166,7 +169,7 @@ pub enum DomePole {
     Z,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct UsdOptions {
     /// Time code to evaluate at. `None` = stage start time (or default values).
     pub time: Option<f64>,
@@ -179,4 +182,19 @@ pub struct UsdOptions {
     pub subdiv_level: u32,
     /// DomeLight pole handling (default: follow the USD spec)
     pub dome_pole: DomePole,
+    /// Import BasisCurves (off = skip them, e.g. to compare load / render cost)
+    pub import_curves: bool,
+}
+
+impl Default for UsdOptions {
+    fn default() -> Self {
+        Self {
+            time: None,
+            load_textures: false,
+            max_triangles: 0,
+            subdiv_level: 2,
+            dome_pole: DomePole::Y,
+            import_curves: true,
+        }
+    }
 }

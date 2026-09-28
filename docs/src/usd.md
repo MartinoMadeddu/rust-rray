@@ -150,5 +150,10 @@ first camera on the stage.
 ## Memory guard
 
 **USD: max triangles** / `-max-triangles` stops importing geometry once the number of *stored*
-triangles exceeds the limit (instanced geometry counts once per prototype). It prevents a huge
-stage from exhausting RAM; the import notes say when it triggered.
+primitives (triangles plus curve segments) exceeds the limit. Instanced geometry counts once per
+prototype. It prevents a huge stage from exhausting RAM; the import notes say when it triggered.
+
+Curves are imported by default. The import notes report how many curve segments a stage stored.
+Curves cost more per ray than triangles, so curve-heavy environments (grass, foliage, grooms)
+render noticeably slower than the same scene without them. **USD: import curves** (GUI) /
+`-no-curves` (CLI) skips them, for comparison or for faster layout work.

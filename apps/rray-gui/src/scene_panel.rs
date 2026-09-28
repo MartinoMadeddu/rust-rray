@@ -48,6 +48,8 @@ impl App {
             ui.add(egui::DragValue::new(&mut self.usd_subd_level).range(0..=5))
                 .on_hover_text("Catmull-Clark refinement for subdivisionScheme meshes (0 = render the control cage).\nEach level multiplies faces by 4. Applies on next load / reload.");
         });
+        ui.checkbox(&mut self.usd_import_curves, "USD: import curves")
+            .on_hover_text("Import BasisCurves (hair, fur, grass). Off skips them, e.g. to compare load and render cost.\nApplies on next load / reload.");
         ui.horizontal(|ui| {
             ui.label("USD: dome pole");
             for (pole, label) in [(usd::DomePole::Auto, "Auto"), (usd::DomePole::Y, "+Y"), (usd::DomePole::Z, "+Z")] {

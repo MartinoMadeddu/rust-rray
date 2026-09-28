@@ -52,6 +52,7 @@ Options use MoonRay's single-dash style (`--long` also works; `_` and `-` are in
 | `-sampler zsobol\|random` | sample generator |
 | `-bucket n` / `-threads n` | bucket size / thread count |
 | `-max-triangles m` | import guard in millions (0 = unlimited) |
+| `-no-curves` | skip BasisCurves (hair, fur, grass) at import |
 | `-no-dome` | ignore the stage's DomeLight |
 | `-info` | verbose progress and statistics |
 

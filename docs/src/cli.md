@@ -53,7 +53,8 @@ cargo install --path apps/rray
 | Option | Description | Default |
 |---|---|---|
 | `-subd-level n` | Catmull-Clark refinement for subdivision meshes; `0` renders the control cage. | `2` |
-| `-max-triangles m` | Memory guard in millions of *stored* triangles; `0` = unlimited. | `0` |
+| `-max-triangles m` | Memory guard in millions of *stored* primitives (triangles + curve segments, each prototype once); `0` = unlimited. | `0` |
+| `-no-curves` | Skip BasisCurves (hair, fur, grass) at import. | off |
 | `-no-dome` | Ignore the stage's DomeLight. | off |
 | `-dome-rotate deg` | Extra rotation of the DomeLight around the up axis. | `0` |
 | `-dome-pole auto\|y\|z` | Where the latlong map's pole points in dome space. | `y` |

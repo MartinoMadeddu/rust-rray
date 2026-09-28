@@ -167,6 +167,7 @@ struct Ctx<'s> {
     max_triangles: usize,
     subdiv_level: u32,
     dome_pole: DomePole,
+    import_curves: bool,
     aborted: bool,
     warnings: Vec<String>,
 }

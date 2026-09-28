@@ -69,6 +69,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         emitted: 0,
         max_triangles: opts.max_triangles,
         subdiv_level: opts.subdiv_level.min(6),
+        import_curves: opts.import_curves,
         dome_pole: opts.dome_pole,
         aborted: false,
         warnings: Vec::new(),
@@ -201,6 +202,13 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             ctx.textured_inputs
         ));
     }
+    if ctx.stats.curve_segments > 0 {
+        warnings.push(format!(
+            "Curves: {} segments in {} BasisCurves prims (stored once per prototype). \
+             Curves cost more per ray than triangles; disable them with Scene → USD: import curves / -no-curves to compare.",
+            ctx.stats.curve_segments, ctx.stats.curve_prims
+        ));
+    }
     let mut unsupported: Vec<_> = ctx.unsupported_nodes.iter().collect();
     unsupported.sort();
     for (id, n) in unsupported {
@@ -295,8 +303,8 @@ impl<'s> Ctx<'s> {
         if self.max_triangles > 0 && self.emitted > self.max_triangles && !self.aborted {
             self.aborted = true;
             self.warnings.push(format!(
-                "Triangle limit reached ({} M, set under Scene → Max triangles); the rest of the stage's geometry \
-                 was not imported. Instanced geometry is currently expanded per instance, which multiplies triangle counts.",
+                "Primitive limit reached ({} M stored triangles + curve segments, set under Scene → Max triangles); \
+                 the rest of the stage's geometry was not imported. Instanced geometry counts once per prototype.",
                 self.max_triangles / 1_000_000
             ));
         }
@@ -417,7 +425,13 @@ impl<'s> Ctx<'s> {
                     self.warnings.push("UsdSkel skinning isn't applied; skinned meshes render in their authored pose".into());
                 }
             }
-            "BasisCurves" => self.basis_curves(prim, &world, &inh, out),
+            "BasisCurves" => {
+                if self.import_curves {
+                    self.basis_curves(prim, &world, &inh, out)
+                } else {
+                    *self.skipped.entry("BasisCurves (import disabled)".into()).or_default() += 1;
+                }
+            }
             "NurbsCurves" | "HermiteCurves" | "NurbsPatch" | "TetMesh" | "Volume" | "PortalLight"
             | "GeometryLight" => {
                 *self.skipped.entry(ty.clone()).or_default() += 1;

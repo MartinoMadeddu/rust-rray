@@ -144,6 +144,8 @@ struct App {
     usd_subd_level: u32,
     /// DomeLight pole handling for USD imports
     usd_dome_pole: usd::DomePole,
+    /// Import BasisCurves
+    usd_import_curves: bool,
     demo_ids: Vec<u32>,
 
     // Environment (HDRI)

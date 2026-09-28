@@ -35,6 +35,7 @@ Options:
     -threads n              Number of threads (all by default).
     -max-triangles m        Import guard in millions of triangles (0 = unlimited, default).
     -subd-level n           Catmull-Clark level for subdivision meshes (default 2, 0 = cage).
+    -no-curves              Skip BasisCurves (hair, fur, grass) at import.
     -no-dome                Don't use the stage's DomeLight as environment.
     -dome-rotate deg        Extra rotation of the DomeLight around the up axis (degrees).
     -dome-pole auto|y|z     DomeLight pole axis: y (dome's +Y, default), auto (USD spec) or z.
@@ -56,6 +57,7 @@ struct Args {
     threads: Option<usize>,
     max_triangles_m: usize,
     subd_level: u32,
+    import_curves: bool,
     dome_pole: rray_usd::DomePole,
     use_dome: bool,
     dome_rotate: f32,
@@ -77,6 +79,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         threads: None,
         max_triangles_m: 0,
         subd_level: 2,
+        import_curves: true,
         dome_pole: rray_usd::DomePole::Y,
         use_dome: true,
         dome_rotate: 0.0,
@@ -125,6 +128,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "-subd-level" => a.subd_level = num(value(&mut it, "-subd-level")?, "-subd-level")?,
             "-no-dome" => a.use_dome = false,
+            "-no-curves" => a.import_curves = false,
             "-dome-rotate" => a.dome_rotate = num(value(&mut it, "-dome-rotate")?, "-dome-rotate")?,
             "-info" => a.info = true,
             f if f.starts_with('-') => return Err(format!("unknown option `{arg}` (see -help)")),
@@ -181,6 +185,7 @@ fn main() -> ExitCode {
         max_triangles: args.max_triangles_m * 1_000_000,
         subdiv_level: args.subd_level,
         dome_pole: args.dome_pole,
+        import_curves: args.import_curves,
         use_dome: args.use_dome,
     };
     let session = match Session::load_usd(&input, &opts, &mut log) {

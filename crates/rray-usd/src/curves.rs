@@ -233,6 +233,8 @@ impl<'s> Ctx<'s> {
         };
         part.curve_verts.shrink_to_fit();
         part.curve_normals.shrink_to_fit();
+        self.stats.curve_prims += 1;
+        self.stats.curve_segments += part.curve_segments();
         self.count(part.primitive_count());
         let key = self.surface_key(prim, inh);
         out.batches.push(Batch { key, part, node: self.cur_node, xform: place });
