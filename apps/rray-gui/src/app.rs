@@ -21,6 +21,7 @@ impl App {
             usd_subd_max: 3,
             usd_dome_pole: usd::DomePole::Y,
             usd_import_curves: true,
+            load_timer: None,
             demo_ids: Vec::new(),
             env: None,
             env_texture: None,
@@ -193,6 +194,7 @@ impl App {
 
     pub(crate) fn load_usd(&mut self, ctx: &egui::Context, path: PathBuf, time: Option<f64>) {
         self.loading += 1;
+        self.load_timer = Some(LoadTimer { start: Instant::now(), imported: None, apply: None, scene: None });
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let apply_dome = self.usd_apply_dome;
@@ -620,6 +622,23 @@ impl App {
                         continue; // stale
                     }
                     self.rendering = false;
+                    // First image after a USD load: report the time-to-first-pixel profile
+                    if let Some(lt) = &self.load_timer {
+                        if let (Some(imported), Some(apply), Some(scene)) = (lt.imported, lt.apply, lt.scene) {
+                            let total = lt.start.elapsed().as_secs_f64();
+                            let line = format!(
+                                "First pixel {total:.2} s after Open: import {imported:.2} s → apply on UI thread {apply:.2} s → \
+                                 scene build done at {scene:.2} s → first frame {:.2} s",
+                                total - scene
+                            );
+                            eprintln!("rray-gui: {line}");
+                            if let Some(u) = &mut self.usd {
+                                u.warnings.insert(0, line.clone());
+                            }
+                            self.status = line;
+                            self.load_timer = None;
+                        }
+                    }
                     self.shown = Some((out.width, out.height, Arc::new(out.linear.clone()), out.raw));
                     self.upload_shown(ctx);
                     let secs = out.elapsed.as_secs_f64().max(1e-9);
@@ -661,6 +680,11 @@ impl App {
                         continue; // superseded
                     }
                     self.building = false;
+                    if let Some(lt) = &mut self.load_timer {
+                        if lt.apply.is_some() && lt.scene.is_none() {
+                            lt.scene = Some(lt.start.elapsed().as_secs_f64());
+                        }
+                    }
                     self.scene = scene;
                     if self.frame_on_build {
                         self.frame_on_build = false;
@@ -718,8 +742,20 @@ impl App {
                 WorkerMsg::UsdLoaded { path, result } => {
                     self.loading = self.loading.saturating_sub(1);
                     match result {
-                        Ok(imp) => self.apply_usd(ctx, imp),
-                        Err(e) => self.status = format!("{}: {e}", path.display()),
+                        Ok(imp) => {
+                            let t = Instant::now();
+                            if let Some(lt) = &mut self.load_timer {
+                                lt.imported = Some(lt.start.elapsed().as_secs_f64());
+                            }
+                            self.apply_usd(ctx, imp);
+                            if let Some(lt) = &mut self.load_timer {
+                                lt.apply = Some(t.elapsed().as_secs_f64());
+                            }
+                        }
+                        Err(e) => {
+                            self.status = format!("{}: {e}", path.display());
+                            self.load_timer = None;
+                        }
                     }
                 }
                 WorkerMsg::EnvLoaded { path, result } => {

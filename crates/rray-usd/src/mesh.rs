@@ -16,6 +16,12 @@ impl<'s> Ctx<'s> {
     // ----- geometry --------------------------------------------------------
 
     pub(crate) fn mesh(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
+        let t = Instant::now();
+        self.mesh_untimed(prim, world, inh, out);
+        self.t_mesh += t.elapsed();
+    }
+
+    fn mesh_untimed(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
         self.stats.meshes += 1;
         let Some(points) = self.attr(prim, "points").and_then(vec3_array) else { return };
         let counts = self.attr(prim, "faceVertexCounts").and_then(int_array).unwrap_or_default();

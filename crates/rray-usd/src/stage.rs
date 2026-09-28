@@ -11,6 +11,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let t0 = Instant::now();
     let path_str = path.to_str().ok_or("USD path is not valid UTF-8")?;
     let stage = Stage::open(path_str).map_err(|e| format!("Failed to open stage: {e}"))?;
+    let t_open = t0.elapsed();
 
     let mut warnings: Vec<String> = stage
         .composition_errors()
@@ -36,6 +37,10 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
 
     let mut ctx = Ctx {
         stage: &stage,
+        t_attr: std::cell::Cell::new(std::time::Duration::ZERO),
+        t_mesh: std::time::Duration::ZERO,
+        t_curve_read: std::time::Duration::ZERO,
+        t_curve_fill: std::time::Duration::ZERO,
         time,
         root,
         base_dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
@@ -76,6 +81,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     };
 
     let mut emit = Emit::default();
+    let t_walk0 = Instant::now();
     let roots = stage.root_prims().map_err(|e| format!("Can't list root prims: {e}"))?;
     for name in roots {
         let p = format!("/{}", name.as_str());
@@ -83,6 +89,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             ctx.walk(&prim, &root, &Inherit::default(), 0, &mut emit);
         }
     }
+    let t_walk = t_walk0.elapsed();
 
     // Load every texture the networks reference, once each, in parallel
     let mut keys: Vec<TextureKey> = Vec::new();
@@ -171,6 +178,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     drop(inst_refs);
 
     // Every non-instanced prim/material chunk becomes its own BLAS (placed as an identity instance)
+    let t_blas0 = Instant::now();
     let chunks: Vec<UsdChunk> = chunk_parts
         .into_par_iter()
         .map(|(node, material, part, xform)| UsdChunk { node, material, blas: Arc::new(Blas::build(vec![part])), xform })
@@ -181,6 +189,42 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let prototypes: Vec<Arc<Blas>> =
         std::mem::take(&mut ctx.proto_geoms).into_par_iter().map(|parts| Arc::new(Blas::build(parts))).collect();
 
+    let t_blas = t_blas0.elapsed();
+    // Load profile: where the time went (also printed to the terminal)
+    {
+        let all = chunks.iter().map(|c| &c.blas).chain(prototypes.iter());
+        let (mut gen_sum, mut bvh_sum, mut big) = (0.0f32, 0.0f32, (0.0f32, 0.0f32, 0usize));
+        for b in all {
+            gen_sum += b.gen_ms;
+            bvh_sum += b.bvh_ms;
+            let n = b.prims.len();
+            if n > big.2 {
+                big = (b.gen_ms, b.bvh_ms, n);
+            }
+        }
+        let s = |d: std::time::Duration| d.as_secs_f64();
+        let line = format!(
+            "Load timing: open stage {:.2} s · translate {:.2} s (attribute reads {:.2} s, meshes {:.2} s, \
+             curves read {:.2} s + expand {:.2} s) · BLAS builds {:.2} s wall ({} BLASes; summed: primitives {:.2} s, \
+             BVH {:.2} s; largest {} prims: primitives {:.2} s, BVH {:.2} s) · import total {:.2} s",
+            s(t_open),
+            s(t_walk),
+            s(ctx.t_attr.get()),
+            s(ctx.t_mesh),
+            s(ctx.t_curve_read),
+            s(ctx.t_curve_fill),
+            s(t_blas),
+            chunks.len() + prototypes.len(),
+            gen_sum / 1000.0,
+            bvh_sum / 1000.0,
+            big.2,
+            big.0 / 1000.0,
+            big.1 / 1000.0,
+            t0.elapsed().as_secs_f64()
+        );
+        eprintln!("rray-usd: {line}");
+        warnings.insert(0, line);
+    }
     let instanced: usize = instances.iter().map(|i| prototypes[i.blas as usize].triangles).sum();
     stats.triangles = flat_triangles + instanced;
     stats.unique_triangles = flat_triangles + prototypes.iter().map(|b| b.triangles).sum::<usize>();
@@ -272,6 +316,13 @@ impl<'s> Ctx<'s> {
     /// Resolve an attribute at the import time code (falls back to the default
     /// value, then to the earliest sample).
     pub(crate) fn attr(&self, prim: &Prim, name: &str) -> Option<Value> {
+        let t = Instant::now();
+        let v = self.attr_untimed(prim, name);
+        self.t_attr.set(self.t_attr.get() + t.elapsed());
+        v
+    }
+
+    fn attr_untimed(&self, prim: &Prim, name: &str) -> Option<Value> {
         let a = prim.attribute(name);
         let v = match self.time {
             Some(t) => a

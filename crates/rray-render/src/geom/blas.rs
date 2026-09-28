@@ -90,11 +90,15 @@ pub struct Blas {
     pub spheres: usize,
     /// Curve segments (not counting BVH pieces)
     pub curves: usize,
+    /// Build timings (ms): primitive generation, BVH
+    pub gen_ms: f32,
+    pub bvh_ms: f32,
 }
 
 impl Blas {
     /// Build from parts (each part = the geometry of one prim/material pair).
     pub fn build(parts: Vec<Part>) -> Blas {
+        let t_start = std::time::Instant::now();
         let with_n = parts.iter().any(|p| !p.normals.is_empty());
         let with_uv = parts.iter().any(|p| !p.uvs.is_empty());
         let with_cn = parts.iter().any(|p| !p.curve_normals.is_empty());
@@ -210,6 +214,8 @@ impl Blas {
                 Some((a, c)) => (a.inf(&mn), c.sup(&mx)),
             })
         });
+        let gen_ms = t_start.elapsed().as_secs_f32() * 1000.0;
+        let t_bvh = std::time::Instant::now();
         let (bvh, prims) = if prims.is_empty() {
             (None, prims)
         } else {
@@ -218,6 +224,7 @@ impl Blas {
             let reordered: Vec<Prim> = order.iter().map(|&i| prims[i as usize]).collect();
             (Some(bvh), reordered)
         };
+        let bvh_ms = t_bvh.elapsed().as_secs_f32() * 1000.0;
         let spheres = sphere_data.len();
         let curves = curve_table.iter().map(|c: &[u32; 2]| c[1] as usize).sum();
         let triangles = prims.iter().filter(|p| p.v[0] < CURVE_BASE).count();
@@ -243,6 +250,8 @@ impl Blas {
             triangles,
             spheres,
             curves,
+            gen_ms,
+            bvh_ms,
         }
     }
 

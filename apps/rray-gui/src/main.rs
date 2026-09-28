@@ -46,6 +46,17 @@ fn main() -> Result<(), eframe::Error> {
 }
 
 /// Messages from background workers back to the UI thread.
+/// Phases of a USD load, from Open to the first image shown.
+struct LoadTimer {
+    start: Instant,
+    /// Import finished and arrived on the UI thread
+    imported: Option<f64>,
+    /// `apply_usd` (hierarchy, materials, lights) on the UI thread
+    apply: Option<f64>,
+    /// Top-level scene built
+    scene: Option<f64>,
+}
+
 enum WorkerMsg {
     Rendered(RenderOutput),
     Loaded { path: PathBuf, result: Result<LoadedMesh, String> },
@@ -146,6 +157,8 @@ struct App {
     usd_dome_pole: usd::DomePole,
     /// Import BasisCurves
     usd_import_curves: bool,
+    /// Time-to-first-pixel profile of the current USD load
+    load_timer: Option<LoadTimer>,
     demo_ids: Vec<u32>,
 
     // Environment (HDRI)

@@ -91,3 +91,25 @@ plus estimates for:
 | textures | Loaded textures, shared ones counted once. |
 | env map | The environment map and its sampling tables. |
 | image | The framebuffer and the last full render kept for saving. |
+
+## Load profiling
+
+Every USD load reports where its time went, on the terminal and at the top of **Import notes**:
+
+```text
+Load timing: open stage 3.10 s · translate 9.84 s (attribute reads 7.95 s, meshes 0.40 s,
+curves read 8.02 s + expand 0.61 s) · BLAS builds 2.20 s wall (…) · import total 15.30 s
+```
+
+| Phase | What it covers |
+|---|---|
+| open stage | `openusd` parsing the files and composing layers |
+| translate | the prim walk. *Attribute reads* is the time spent in `openusd` returning values (decoding arrays); *meshes* and *curves* are the per-type translators (curves split into reading/converting attributes and expanding vertices) |
+| BLAS builds | building every chunk and prototype (in parallel): primitive generation and BVH, summed, plus the largest BLAS on its own |
+
+The GUI adds the rest of the chain once the first image appears:
+
+```text
+First pixel 17.9 s after Open: import 15.4 s → apply on UI thread 0.3 s → scene build done at 16.6 s → first frame 1.3 s
+```
+

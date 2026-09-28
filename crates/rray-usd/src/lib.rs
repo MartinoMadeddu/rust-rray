@@ -131,6 +131,12 @@ struct ProtoData {
 
 struct Ctx<'s> {
     stage: &'s Stage,
+    /// Load profiling: time in attribute reads (openusd value decoding), and in
+    /// mesh / curve translation
+    t_attr: std::cell::Cell<std::time::Duration>,
+    t_mesh: std::time::Duration,
+    t_curve_read: std::time::Duration,
+    t_curve_fill: std::time::Duration,
     time: Option<f64>,
     root: M4,
     base_dir: PathBuf,

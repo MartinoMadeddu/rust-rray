@@ -10,6 +10,7 @@ impl<'s> Ctx<'s> {
     /// of consecutive vertices. Nothing is converted or split here.
     pub(crate) fn basis_curves(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
         self.stats.gprims += 1;
+        let t_read = Instant::now();
         let Some(points) = self.attr(prim, "points").and_then(vec3_array) else { return };
         let counts = self.attr(prim, "curveVertexCounts").and_then(int_array).unwrap_or_default();
         if points.is_empty() || counts.is_empty() {
@@ -113,6 +114,8 @@ impl<'s> Ctx<'s> {
         let radius_scale = 0.5 * bake.fixed_view::<3, 3>(0, 0).determinant().abs().cbrt() as f32;
         let oriented = nr != Rate::None;
 
+        self.t_curve_read += t_read.elapsed();
+        let t_fill = Instant::now();
         // ---- Layout (sequential, O(curves)): where each curve's vertices go ----
         // Only this pass and the attribute reads above need the stage's thread; the
         // per-vertex work below runs in parallel.
@@ -275,6 +278,7 @@ impl<'s> Ctx<'s> {
         let st_vertex = stv;
         part.curve_verts = verts;
         part.curve_normals = nrms;
+        self.t_curve_fill += t_fill.elapsed();
         if part.curves.is_empty() {
             return;
         }
