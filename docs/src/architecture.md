@@ -148,19 +148,24 @@ tighten bounds without splitting.
 All BVHs (mesh and curve BLASes, the top-level instance BVH, the light intersection BVH) are
 built by `accel::FlatBvh::build_boxes`, a **parallel binned-SAH** builder:
 
-1. Compute primitive centroids (in parallel).
-2. At each node, compute the bounds of the primitives and of their centroids. Nodes with more
-   than 128 K primitives do this in parallel chunks.
-3. Bin the centroids into 16 bins on **each** axis (again in parallel chunks for large nodes),
-   and pick the split with the lowest surface-area-heuristic cost.
+1. Turn each primitive into a 32-byte **build record** (its box plus its original index) and
+   release the input boxes.
+2. At each node, compute the bounds of the records and of their centroids (centroids are taken
+   from the boxes on the fly). Nodes with more than 128 K records do this in parallel chunks.
+3. Bin the centroids into 16 bins on **each** axis (in parallel chunks for large nodes), and pick
+   the split with the lowest surface-area-heuristic cost.
 4. Stop at ≤ 4 primitives, or at ≤ 8 when the best split isn't cheaper than a leaf. Nodes whose
    centroids all coincide are split in the middle.
-5. Partition the index array in place and recurse. Halves with more than 4096 primitives build
+5. **Partition the records themselves** with a two-pointer pass, then recurse. Halves build
    concurrently with `rayon::join`.
-6. Flatten into 32-byte nodes with children adjacent, and reorder primitives into leaf order.
+6. Subtrees of ≤ 4096 records are built sequentially **straight into flat nodes**, with no
+   temporary tree nodes. The top of the tree is flattened at the end, splicing those subtrees in.
 
-Transient memory is about 60 bytes per primitive: a box, a centroid, an index and the temporary
-build tree. That's roughly a third of what the `bvh` crate's builder needed.
+Moving records rather than indices matters for speed. With indices, every level would read boxes
+from the original arrays in shuffled order, and nearly every access would miss the cache. With
+records, every level streams through memory sequentially. For a 115-million-piece groom that was
+the difference between ~3.5 M primitives per second and a build that keeps all cores busy.
+Transient memory is about 36 bytes per primitive: the record plus the final order.
 
 ## Ray traversal
 

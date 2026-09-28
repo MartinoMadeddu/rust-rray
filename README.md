@@ -320,7 +320,10 @@ This is the layer MoonRay hands off to Embree.
   - **Splits:** 16 bins on all three axes.
   - **Parallel:** subtrees build concurrently, and large nodes compute bounds and bins in
     parallel chunks.
-  - **Memory:** about 60 B of transient memory per primitive (the `bvh` crate's builder needed
+  - **Cache-friendly:** the build moves 32-byte records (box plus index) rather than indexing
+    into the original arrays, so every level streams through memory. Small subtrees are built
+    straight into flat nodes.
+  - **Memory:** about 36 B of transient memory per primitive (the `bvh` crate's builder needed
     about 190 B).
   - **Output:** compact 32-byte nodes, leaves of up to 4 primitives (a few more when a split
     wouldn't pay off), primitives reordered into leaf order.

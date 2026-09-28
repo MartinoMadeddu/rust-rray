@@ -113,17 +113,45 @@ impl Aabb3 {
     }
 }
 
-/// Binned-SAH build tree (transient; flattened into [`Node`]s).
+/// One primitive during the build: its box and original index, 32 bytes. Records
+/// are *moved* as nodes are partitioned, so every level of the build reads memory
+/// sequentially (indexing into the original arrays would miss the cache on nearly
+/// every access once the order is shuffled).
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+struct BuildPrim {
+    min: [f32; 3],
+    idx: u32,
+    max: [f32; 3],
+    _pad: u32,
+}
+
+impl BuildPrim {
+    #[inline]
+    fn centroid(&self, a: usize) -> f32 {
+        0.5 * (self.min[a] + self.max[a])
+    }
+
+    #[inline]
+    fn aabb(&self) -> Aabb3 {
+        Aabb3 { min: self.min, max: self.max }
+    }
+}
+
+/// Build tree above the small-subtree cutoff (transient; flattened into [`Node`]s).
 enum BuildNode {
-    Leaf { bounds: Aabb3, start: u32, count: u32 },
+    /// A subtree built sequentially, already in flat layout: root at 0, child
+    /// indices relative to this vector, leaf `first` absolute
+    Flat { nodes: Vec<Node> },
     Inner { bounds: Aabb3, children: Box<[BuildNode; 2]> },
 }
 
 const BINS: usize = 16;
-/// Subtrees larger than this build their halves in parallel
-const PARALLEL_SPLIT: usize = 4096;
+/// Subtrees up to this size are built sequentially straight into flat nodes
+const SMALL: usize = 4096;
 /// Slices larger than this compute bounds / bins in parallel chunks
 const PARALLEL_SCAN: usize = 1 << 17;
+const CHUNK: usize = 1 << 15;
 
 type Bins = [[(Aabb3, u32); BINS]; 3];
 
@@ -131,18 +159,18 @@ fn empty_bins() -> Bins {
     [[(Aabb3::EMPTY, 0u32); BINS]; 3]
 }
 
-/// Bounds of the primitives and of their centroids.
-fn slice_bounds(boxes: &[Aabb3], cents: &[[f32; 3]], idx: &[u32]) -> (Aabb3, Aabb3) {
-    let fold = |ids: &[u32]| {
+/// Bounds of the records and of their centroids.
+fn slice_bounds(recs: &[BuildPrim]) -> (Aabb3, Aabb3) {
+    let fold = |rs: &[BuildPrim]| {
         let (mut b, mut c) = (Aabb3::EMPTY, Aabb3::EMPTY);
-        for &i in ids {
-            b.grow(&boxes[i as usize]);
-            c.grow_point(&cents[i as usize]);
+        for r in rs {
+            b.grow(&r.aabb());
+            c.grow_point(&[r.centroid(0), r.centroid(1), r.centroid(2)]);
         }
         (b, c)
     };
-    if idx.len() > PARALLEL_SCAN {
-        idx.par_chunks(1 << 15).map(fold).reduce(
+    if recs.len() > PARALLEL_SCAN {
+        recs.par_chunks(CHUNK).map(fold).reduce(
             || (Aabb3::EMPTY, Aabb3::EMPTY),
             |(mut b1, mut c1), (b2, c2)| {
                 b1.grow(&b2);
@@ -151,7 +179,7 @@ fn slice_bounds(boxes: &[Aabb3], cents: &[[f32; 3]], idx: &[u32]) -> (Aabb3, Aab
             },
         )
     } else {
-        fold(idx)
+        fold(recs)
     }
 }
 
@@ -160,25 +188,30 @@ fn bin_of(c: f32, lo: f32, scale: f32) -> usize {
     (((c - lo) * scale) as usize).min(BINS - 1)
 }
 
-fn fill_bins(boxes: &[Aabb3], cents: &[[f32; 3]], idx: &[u32], cb: &Aabb3) -> Bins {
-    let scale: [f32; 3] = std::array::from_fn(|a| {
+#[inline]
+fn bin_scales(cb: &Aabb3) -> [f32; 3] {
+    std::array::from_fn(|a| {
         let ext = cb.max[a] - cb.min[a];
         if ext > 0.0 { BINS as f32 / ext } else { 0.0 }
-    });
-    let fold = |ids: &[u32]| {
+    })
+}
+
+fn fill_bins(recs: &[BuildPrim], cb: &Aabb3) -> Bins {
+    let scale = bin_scales(cb);
+    let fold = |rs: &[BuildPrim]| {
         let mut bins = empty_bins();
-        for &i in ids {
-            let c = &cents[i as usize];
+        for r in rs {
+            let b = r.aabb();
             for a in 0..3 {
-                let k = bin_of(c[a], cb.min[a], scale[a]);
-                bins[a][k].0.grow(&boxes[i as usize]);
+                let k = bin_of(r.centroid(a), cb.min[a], scale[a]);
+                bins[a][k].0.grow(&b);
                 bins[a][k].1 += 1;
             }
         }
         bins
     };
-    if idx.len() > PARALLEL_SCAN {
-        idx.par_chunks(1 << 15).map(fold).reduce(empty_bins, |mut x, y| {
+    if recs.len() > PARALLEL_SCAN {
+        recs.par_chunks(CHUNK).map(fold).reduce(empty_bins, |mut x, y| {
             for a in 0..3 {
                 for k in 0..BINS {
                     x[a][k].0.grow(&y[a][k].0);
@@ -188,18 +221,19 @@ fn fill_bins(boxes: &[Aabb3], cents: &[[f32; 3]], idx: &[u32], cb: &Aabb3) -> Bi
             x
         })
     } else {
-        fold(idx)
+        fold(recs)
     }
 }
 
-fn build_rec(boxes: &[Aabb3], cents: &[[f32; 3]], idx: &mut [u32], start: u32) -> BuildNode {
-    let n = idx.len();
-    let (bounds, cb) = slice_bounds(boxes, cents, idx);
+/// Decide a node: `None` = make a leaf, else partition the records and return the
+/// split point.
+fn split(recs: &mut [BuildPrim], bounds: &Aabb3, cb: &Aabb3) -> Option<usize> {
+    let n = recs.len();
     if n <= MAX_LEAF as usize {
-        return BuildNode::Leaf { bounds, start, count: n as u32 };
+        return None;
     }
     // Binned SAH over all three axes
-    let bins = fill_bins(boxes, cents, idx, &cb);
+    let bins = fill_bins(recs, cb);
     let mut best = (f32::INFINITY, usize::MAX, 0usize);
     for a in 0..3 {
         if cb.max[a] - cb.min[a] <= 0.0 {
@@ -228,82 +262,134 @@ fn build_rec(boxes: &[Aabb3], cents: &[[f32; 3]], idx: &mut [u32], start: u32) -
         }
     }
     // Small nodes that don't benefit from splitting become leaves
-    let leaf_cost = bounds.area() * n as f32;
-    if n <= 2 * MAX_LEAF as usize && best.0 >= leaf_cost {
-        return BuildNode::Leaf { bounds, start, count: n as u32 };
+    if n <= 2 * MAX_LEAF as usize && best.0 >= bounds.area() * n as f32 {
+        return None;
     }
-    let mid = if best.1 != usize::MAX {
-        let (a, k) = (best.1, best.2);
-        let scale = BINS as f32 / (cb.max[a] - cb.min[a]);
-        let mut j = 0;
-        for i in 0..n {
-            if bin_of(cents[idx[i] as usize][a], cb.min[a], scale) <= k {
-                idx.swap(i, j);
-                j += 1;
-            }
+    if best.1 == usize::MAX {
+        return Some(n / 2); // all centroids coincide
+    }
+    let (a, k) = (best.1, best.2);
+    let (lo, scale) = (cb.min[a], BINS as f32 / (cb.max[a] - cb.min[a]));
+    let left = |r: &BuildPrim| bin_of(r.centroid(a), lo, scale) <= k;
+    // Two-pointer (Hoare) partition: each misplaced pair is swapped once
+    let (mut i, mut j) = (0usize, n);
+    loop {
+        while i < j && left(&recs[i]) {
+            i += 1;
         }
-        if j == 0 || j == n { n / 2 } else { j }
-    } else {
-        n / 2 // all centroids coincide
-    };
-    let (l, r) = idx.split_at_mut(mid);
-    let (left, right) = if n > PARALLEL_SPLIT {
-        rayon::join(|| build_rec(boxes, cents, l, start), || build_rec(boxes, cents, r, start + mid as u32))
-    } else {
-        (build_rec(boxes, cents, l, start), build_rec(boxes, cents, r, start + mid as u32))
-    };
+        while i < j && !left(&recs[j - 1]) {
+            j -= 1;
+        }
+        if i >= j {
+            break;
+        }
+        recs.swap(i, j - 1);
+        i += 1;
+        j -= 1;
+    }
+    Some(if i == 0 || i == n { n / 2 } else { i })
+}
+
+/// Build a small subtree sequentially into `nodes` (node `at` already reserved).
+fn build_small(recs: &mut [BuildPrim], start: u32, nodes: &mut Vec<Node>, at: usize) {
+    let (bounds, cb) = slice_bounds(recs);
+    match split(recs, &bounds, &cb) {
+        None => nodes[at] = Node { min: bounds.min, first: start, max: bounds.max, count: recs.len() as u32 },
+        Some(mid) => {
+            let li = nodes.len();
+            nodes.push(Node::EMPTY);
+            nodes.push(Node::EMPTY);
+            nodes[at] = Node { min: bounds.min, first: li as u32, max: bounds.max, count: 0 };
+            let (l, r) = recs.split_at_mut(mid);
+            build_small(l, start, nodes, li);
+            build_small(r, start + mid as u32, nodes, li + 1);
+        }
+    }
+}
+
+fn build_rec(recs: &mut [BuildPrim], start: u32) -> BuildNode {
+    let n = recs.len();
+    if n <= SMALL {
+        let mut nodes = Vec::with_capacity(n.div_ceil(2) + 1);
+        nodes.push(Node::EMPTY);
+        build_small(recs, start, &mut nodes, 0);
+        return BuildNode::Flat { nodes };
+    }
+    let (bounds, cb) = slice_bounds(recs);
+    let mid = split(recs, &bounds, &cb).unwrap_or(n / 2);
+    let (l, r) = recs.split_at_mut(mid);
+    let (left, right) = rayon::join(|| build_rec(l, start), || build_rec(r, start + mid as u32));
     BuildNode::Inner { bounds, children: Box::new([left, right]) }
+}
+
+impl Node {
+    const EMPTY: Node = Node { min: [0.0; 3], first: 0, max: [0.0; 3], count: 0 };
 }
 
 impl FlatBvh {
     /// Build over `prims` and reorder them into leaf order.
-    pub fn build<S: Bounded<f32, 3> + Send>(prims: &mut Vec<S>) -> Option<FlatBvh> {
+    pub fn build<S: Bounded<f32, 3> + Send + Sync>(prims: &mut Vec<S>) -> Option<FlatBvh> {
         if prims.is_empty() {
             return None;
         }
         let boxes: Vec<Aabb3> = prims
-            .iter()
+            .par_iter()
             .map(|p| {
                 let b = p.aabb();
                 Aabb3 { min: [b.min[0], b.min[1], b.min[2]], max: [b.max[0], b.max[1], b.max[2]] }
             })
             .collect();
-        let (bvh, order) = FlatBvh::build_boxes(&boxes);
-        drop(boxes);
+        let (bvh, order) = FlatBvh::build_boxes(boxes);
         permute(prims, &order);
         Some(bvh)
     }
 
-    /// Parallel binned-SAH build over plain boxes. Returns the BVH and the
+    /// Parallel binned-SAH build over plain boxes (consumed, so their memory is
+    /// released as soon as the build records exist). Returns the BVH and the
     /// primitive order it expects (leaf `first..first+count` index this order).
-    pub fn build_boxes(boxes: &[Aabb3]) -> (FlatBvh, Vec<u32>) {
-        let cents: Vec<[f32; 3]> = boxes.par_iter().map(Aabb3::centroid).collect();
-        let mut idx: Vec<u32> = (0..boxes.len() as u32).collect();
-        let tree = build_rec(boxes, &cents, &mut idx, 0);
-        drop(cents);
-        // Flatten: children always adjacent, iterative to avoid deep recursion
-        let mut nodes: Vec<Node> = Vec::with_capacity(boxes.len() / 2 + 2);
-        nodes.push(Node { min: [0.0; 3], first: 0, max: [0.0; 3], count: 0 });
-        let mut stack: Vec<(&BuildNode, usize)> = vec![(&tree, 0)];
+    pub fn build_boxes(boxes: Vec<Aabb3>) -> (FlatBvh, Vec<u32>) {
+        let n = boxes.len();
+        let mut recs: Vec<BuildPrim> = boxes
+            .par_iter()
+            .enumerate()
+            .map(|(i, b)| BuildPrim { min: b.min, idx: i as u32, max: b.max, _pad: 0 })
+            .collect();
+        drop(boxes);
+        let tree = build_rec(&mut recs, 0);
+        let order: Vec<u32> = recs.par_iter().map(|r| r.idx).collect();
+        drop(recs);
+        // Flatten: children adjacent; small subtrees are spliced in with offsets
+        let mut nodes: Vec<Node> = Vec::with_capacity(n / 2 + 2);
+        nodes.push(Node::EMPTY);
+        let mut stack: Vec<(BuildNode, usize)> = vec![(tree, 0)];
         while let Some((bn, at)) = stack.pop() {
             match bn {
-                BuildNode::Leaf { bounds, start, count } => {
-                    nodes[at] = Node { min: bounds.min, first: *start, max: bounds.max, count: *count };
+                BuildNode::Flat { nodes: sub } => {
+                    // Sub-node k (k ≥ 1) goes to base + k − 1; the root replaces `at`
+                    let base = nodes.len();
+                    let remap = |nd: &Node| {
+                        if nd.count == 0 {
+                            Node { first: (base + nd.first as usize - 1) as u32, ..*nd }
+                        } else {
+                            *nd
+                        }
+                    };
+                    nodes[at] = remap(&sub[0]);
+                    nodes.extend(sub[1..].iter().map(remap));
                 }
                 BuildNode::Inner { bounds, children } => {
                     let li = nodes.len();
-                    nodes.push(Node { min: [0.0; 3], first: 0, max: [0.0; 3], count: 0 });
-                    nodes.push(Node { min: [0.0; 3], first: 0, max: [0.0; 3], count: 0 });
+                    nodes.push(Node::EMPTY);
+                    nodes.push(Node::EMPTY);
                     nodes[at] = Node { min: bounds.min, first: li as u32, max: bounds.max, count: 0 };
-                    stack.push((&children[1], li + 1));
-                    stack.push((&children[0], li));
+                    let [c0, c1] = *children;
+                    stack.push((c1, li + 1));
+                    stack.push((c0, li));
                 }
             }
         }
-        drop(stack);
-        drop(tree);
         nodes.shrink_to_fit();
-        (FlatBvh { nodes }, idx)
+        (FlatBvh { nodes }, order)
     }
 
     pub fn memory(&self) -> usize {

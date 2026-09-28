@@ -219,9 +219,8 @@ impl Blas {
         let (bvh, prims) = if prims.is_empty() {
             (None, prims)
         } else {
-            let (bvh, order) = FlatBvh::build_boxes(&boxes);
-            drop(boxes);
-            let reordered: Vec<Prim> = order.iter().map(|&i| prims[i as usize]).collect();
+            let (bvh, order) = FlatBvh::build_boxes(boxes);
+            let reordered: Vec<Prim> = order.par_iter().map(|&i| prims[i as usize]).collect();
             (Some(bvh), reordered)
         };
         let bvh_ms = t_bvh.elapsed().as_secs_f32() * 1000.0;
