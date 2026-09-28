@@ -107,8 +107,10 @@ pub struct UsdStats {
     /// Curve prims imported and their stored segments (each prototype counted once)
     pub curve_prims: usize,
     pub curve_segments: usize,
-    /// Meshes refined as subdivision surfaces
+    /// Meshes refined as subdivision surfaces, how many at each level, and faces produced
     pub subdivided: usize,
+    pub subdiv_levels: [usize; 7],
+    pub subdiv_faces: usize,
     pub prims: usize,
     pub meshes: usize,
     pub gprims: usize,
@@ -178,8 +180,9 @@ pub struct UsdOptions {
     pub load_textures: bool,
     /// Stop importing geometry after this many triangles (memory guard). 0 = unlimited.
     pub max_triangles: usize,
-    /// Catmull-Clark refinement level for subdivision meshes (0 = render the cage)
-    pub subdiv_level: u32,
+    /// Cap on the per-mesh Catmull-Clark level (0 = never subdivide). Each tagged mesh
+    /// gets its own level (authored, else adaptive); this only limits it.
+    pub subdiv_max_level: u32,
     /// DomeLight pole handling (default: follow the USD spec)
     pub dome_pole: DomePole,
     /// Import BasisCurves (off = skip them, e.g. to compare load / render cost)
@@ -192,7 +195,7 @@ impl Default for UsdOptions {
             time: None,
             load_textures: false,
             max_triangles: 0,
-            subdiv_level: 2,
+            subdiv_max_level: 3,
             dome_pole: DomePole::Y,
             import_curves: true,
         }

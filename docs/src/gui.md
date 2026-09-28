@@ -113,7 +113,7 @@ the built-in demo, **Clear** removes everything. Import options:
 | **USD: use DomeLight as environment** | Use a stage's DomeLight as the environment map. |
 | **USD: max triangles** | Memory guard in millions of stored primitives: triangles plus curve segments, each prototype once (0 = unlimited). |
 | **USD: import curves** | Import BasisCurves (hair, fur, grass). Off skips them, e.g. to compare load and render cost. |
-| **USD: subdivision level** | Catmull-Clark level for subdivision meshes (0 = control cage). |
+| **USD: max subdivision level** | Cap on per-mesh subdivision (0 = never subdivide). Only tagged meshes are subdivided, each at its own level; see [Subdivision level](usd.md#subdivision-level). |
 | **USD: dome pole** | Where the dome's latlong pole points; see [DomeLight](lights.md#domelight-and-environment-maps). |
 
 The USD options apply on the next load or **Reload at frame**.

@@ -29,7 +29,7 @@ transform, like an instance. Nothing is baked into world space.
 | Prim | Support |
 |---|---|
 | **Mesh** | ✅ N-gons (fan-triangulated), `holeIndices`, `orientation = leftHanded`, normals of any interpolation (vertex, faceVarying, uniform, constant, indexed), UVs from `primvars:st` (or `st0`, `UVMap`, `uv`, `map1`). Vertices are shared unless their attributes differ. |
-| **Subdivision** (`subdivisionScheme` catmullClark / loop) | ✅ Catmull-Clark refinement with limit-surface projection, `interpolateBoundary`, creases and corners. See [Subdivision surfaces](#subdivision-surfaces). |
+| **Subdivision** (authored `subdivisionScheme` catmullClark / loop) | ✅ Catmull-Clark refinement with limit-surface projection, a level per mesh, `interpolateBoundary`, creases and corners. See [Subdivision surfaces](#subdivision-surfaces). |
 | **GeomSubset** (`familyName` materialBind) | ✅ Per-face material assignments. |
 | **Sphere** | ✅ Analytic (exact ellipsoids under non-uniform scale). |
 | **Cube, Cylinder, Cone, Capsule, Plane** | ✅ Tessellated. |
@@ -40,10 +40,35 @@ transform, like an instance. Nothing is baked into world space.
 
 ### Subdivision surfaces
 
-Meshes with `subdivisionScheme = "catmullClark"` (the USD default) are refined with uniform
-Catmull-Clark subdivision, and the final vertices are projected onto the limit surface, so level
-2 already gives the smooth shape. `loop` is refined with Catmull-Clark too. `bilinear` and `none`
-render as authored.
+Only meshes that **author** `subdivisionScheme = "catmullClark"` are subdivided. `loop` is refined
+with Catmull-Clark too; `bilinear`, `none` and an **unauthored** scheme render as polygons. USD's
+schema fallback is catmullClark, but exporters commonly leave the attribute unset on plain polygon
+meshes, and production renderers only subdivide what is tagged. Unauthored meshes without normals
+still get smooth normals; an explicit `none` gives faceted ones.
+
+Tagged meshes are refined with uniform Catmull-Clark subdivision, and the final vertices are
+projected onto the limit surface, so low levels already give the smooth shape.
+
+### Subdivision level
+
+Each tagged mesh gets its own level. There is no scene-wide level:
+
+1. **Authored:** `primvars:rray:subdivLevel`, or Arnold's `primvars:arnold:subdiv_iterations`,
+   which production files often already carry.
+2. **Adaptive**, when nothing is authored: the level that brings the mesh closest to about 20,000
+   refined faces (each level multiplies faces by about 4), clamped to 1–3.
+
+   | Base faces | Level | Refined faces |
+   |---|---|---|
+   | 12 (a backdrop) | 3 | 768 |
+   | 1,000 | 2 | 16,000 |
+   | 5,000 | 1 | 20,000 |
+   | 200,000 | 1 | 800,000 |
+
+3. **Capped** by **USD: max subdivision level** (GUI) / `-subd-max` (CLI), default 3. The cap
+   guards memory; 0 disables subdivision entirely, e.g. for fast layout work.
+
+The import notes report how many meshes were subdivided, at which levels, and the faces produced.
 
 | Attribute | Support |
 |---|---|
@@ -52,9 +77,6 @@ render as authored.
 | `cornerIndices`, `cornerSharpnesses` | ✅ |
 | `faceVaryingLinearInterpolation` | UVs are always refined linearly. |
 | Normals | Computed from the refined surface. Authored normals are ignored, as USD specifies. |
-
-The level is set with **USD: subdivision level** in the GUI or `-subd-level` on the command line
-(default 2; each level multiplies the face count by about 4; 0 renders the control cage).
 
 ### Curves
 

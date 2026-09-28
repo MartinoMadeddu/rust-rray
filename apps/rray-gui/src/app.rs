@@ -18,7 +18,7 @@ impl App {
             usd_frame: 0.0,
             usd_apply_dome: true,
             usd_max_tris_m: 200,
-            usd_subd_level: 2,
+            usd_subd_max: 3,
             usd_dome_pole: usd::DomePole::Y,
             usd_import_curves: true,
             demo_ids: Vec::new(),
@@ -197,13 +197,13 @@ impl App {
         let ctx = ctx.clone();
         let apply_dome = self.usd_apply_dome;
         let max_triangles = self.usd_max_tris_m as usize * 1_000_000;
-        let subdiv_level = self.usd_subd_level;
+        let subdiv_max_level = self.usd_subd_max;
         let dome_pole = self.usd_dome_pole;
         let import_curves = self.usd_import_curves;
         self.pool.spawn(move || {
             // The openusd Stage is !Send: open, traverse and drop it all on this worker
             // Textures are deferred: the viewport doesn't need them, Render loads them on demand
-            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles, subdiv_level, dome_pole, import_curves });
+            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles, subdiv_max_level, dome_pole, import_curves });
             let dome = result.as_ref().ok().and_then(|r| r.dome.clone());
             let _ = tx.send(WorkerMsg::UsdLoaded { path, result });
             ctx.request_repaint();

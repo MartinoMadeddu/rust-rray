@@ -44,9 +44,9 @@ impl App {
                 .on_hover_text("Memory guard for huge stages: import stops after this many stored triangles (0 = unlimited).\nInstanced geometry is stored once per prototype.");
         });
         ui.horizontal(|ui| {
-            ui.label("USD: subdivision level");
-            ui.add(egui::DragValue::new(&mut self.usd_subd_level).range(0..=5))
-                .on_hover_text("Catmull-Clark refinement for subdivisionScheme meshes (0 = render the control cage).\nEach level multiplies faces by 4. Applies on next load / reload.");
+            ui.label("USD: max subdivision level");
+            ui.add(egui::DragValue::new(&mut self.usd_subd_max).range(0..=5))
+                .on_hover_text("Cap on per-mesh subdivision (0 = never subdivide).\nOnly meshes that author subdivisionScheme catmullClark / loop are subdivided,\neach at its authored level (primvars:rray:subdivLevel, primvars:arnold:subdiv_iterations)\nor an adaptive one (about 20k faces, levels 1–3). Applies on next load / reload.");
         });
         ui.checkbox(&mut self.usd_import_curves, "USD: import curves")
             .on_hover_text("Import BasisCurves (hair, fur, grass). Off skips them, e.g. to compare load and render cost.\nApplies on next load / reload.");

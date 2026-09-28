@@ -34,7 +34,9 @@ Options:
     -bucket n               Bucket size in pixels (default 32).
     -threads n              Number of threads (all by default).
     -max-triangles m        Import guard in millions of triangles (0 = unlimited, default).
-    -subd-level n           Catmull-Clark level for subdivision meshes (default 2, 0 = cage).
+    -subd-max n             Cap on per-mesh subdivision levels (default 3, 0 = never subdivide).
+                            Only meshes that author subdivisionScheme catmullClark/loop are
+                            subdivided; each gets its authored or adaptive level.
     -no-curves              Skip BasisCurves (hair, fur, grass) at import.
     -no-dome                Don't use the stage's DomeLight as environment.
     -dome-rotate deg        Extra rotation of the DomeLight around the up axis (degrees).
@@ -56,7 +58,7 @@ struct Args {
     bucket: u32,
     threads: Option<usize>,
     max_triangles_m: usize,
-    subd_level: u32,
+    subd_max: u32,
     import_curves: bool,
     dome_pole: rray_usd::DomePole,
     use_dome: bool,
@@ -78,7 +80,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         bucket: 32,
         threads: None,
         max_triangles_m: 0,
-        subd_level: 2,
+        subd_max: 3,
         import_curves: true,
         dome_pole: rray_usd::DomePole::Y,
         use_dome: true,
@@ -126,7 +128,7 @@ fn parse_args() -> Result<Option<Args>, String> {
                     other => return Err(format!("-dome-pole: expected auto, y or z, got `{other}`")),
                 }
             }
-            "-subd-level" => a.subd_level = num(value(&mut it, "-subd-level")?, "-subd-level")?,
+            "-subd-max" | "-subd-level" => a.subd_max = num(value(&mut it, "-subd-max")?, "-subd-max")?,
             "-no-dome" => a.use_dome = false,
             "-no-curves" => a.import_curves = false,
             "-dome-rotate" => a.dome_rotate = num(value(&mut it, "-dome-rotate")?, "-dome-rotate")?,
@@ -183,7 +185,7 @@ fn main() -> ExitCode {
     let opts = SessionOptions {
         time: frame,
         max_triangles: args.max_triangles_m * 1_000_000,
-        subdiv_level: args.subd_level,
+        subdiv_max_level: args.subd_max,
         dome_pole: args.dome_pole,
         import_curves: args.import_curves,
         use_dome: args.use_dome,

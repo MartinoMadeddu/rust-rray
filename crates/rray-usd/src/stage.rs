@@ -68,7 +68,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         skel_warned: false,
         emitted: 0,
         max_triangles: opts.max_triangles,
-        subdiv_level: opts.subdiv_level.min(6),
+        subdiv_max: opts.subdiv_max_level.min(6),
         import_curves: opts.import_curves,
         dome_pole: opts.dome_pole,
         aborted: false,
@@ -200,6 +200,22 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         warnings.push(format!(
             "{} shader input connection(s) couldn't be translated to nodes; their constant values are used",
             ctx.textured_inputs
+        ));
+    }
+    if ctx.stats.subdivided > 0 {
+        let levels: Vec<String> = ctx
+            .stats
+            .subdiv_levels
+            .iter()
+            .enumerate()
+            .filter(|(_, &n)| n > 0)
+            .map(|(l, n)| format!("{n}× level {l}"))
+            .collect();
+        warnings.push(format!(
+            "Subdivision: {} tagged meshes refined ({}), {} faces",
+            ctx.stats.subdivided,
+            levels.join(", "),
+            ctx.stats.subdiv_faces
         ));
     }
     if ctx.stats.curve_segments > 0 {

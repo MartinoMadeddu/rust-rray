@@ -141,7 +141,7 @@ struct App {
     /// Import memory guard, in millions of triangles (0 = unlimited)
     usd_max_tris_m: u32,
     /// Catmull-Clark level for subdivision meshes (0 = cage)
-    usd_subd_level: u32,
+    usd_subd_max: u32,
     /// DomeLight pole handling for USD imports
     usd_dome_pole: usd::DomePole,
     /// Import BasisCurves

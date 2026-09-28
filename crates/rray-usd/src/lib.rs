@@ -165,7 +165,8 @@ struct Ctx<'s> {
     skel_warned: bool,
     emitted: usize,
     max_triangles: usize,
-    subdiv_level: u32,
+    /// Cap on per-mesh subdivision levels (0 = never subdivide)
+    subdiv_max: u32,
     dome_pole: DomePole,
     import_curves: bool,
     aborted: bool,

@@ -52,7 +52,7 @@ cargo install --path apps/rray
 
 | Option | Description | Default |
 |---|---|---|
-| `-subd-level n` | Catmull-Clark refinement for subdivision meshes; `0` renders the control cage. | `2` |
+| `-subd-max n` | Cap on per-mesh subdivision levels; `0` never subdivides. Only meshes that author `subdivisionScheme` catmullClark / loop are subdivided, each at its authored or adaptive level (see [Subdivision level](usd.md#subdivision-level)). `-subd-level` is accepted as an alias. | `3` |
 | `-max-triangles m` | Memory guard in millions of *stored* primitives (triangles + curve segments, each prototype once); `0` = unlimited. | `0` |
 | `-no-curves` | Skip BasisCurves (hair, fur, grass) at import. | off |
 | `-no-dome` | Ignore the stage's DomeLight. | off |

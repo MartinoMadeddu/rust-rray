@@ -35,14 +35,20 @@ impl<'s> Ctx<'s> {
         // Normals and UVs as authored (any interpolation)
         let mut authored = self.normals(prim, points.len(), indices.len(), counts.len());
         let mut uvs = self.texcoords(prim, points.len(), indices.len(), counts.len());
-        let scheme = self.attr_tok(prim, "subdivisionScheme").unwrap_or_else(|| "catmullClark".into());
+        // Only an *authored* catmullClark / loop scheme makes a subdivision surface. USD's
+        // schema fallback is catmullClark, but exporters commonly leave it unauthored on
+        // plain polygon meshes, and production renderers only subdivide what is tagged.
+        let scheme = self.attr_tok(prim, "subdivisionScheme");
+        let tagged = matches!(scheme.as_deref(), Some("catmullClark" | "loop"));
+        // Without authored normals, smooth normals unless the mesh says "none" (faceted)
+        let smooth_normals = scheme.as_deref() != Some("none");
 
-        // Subdivision surfaces: uniform Catmull-Clark + limit projection. USD says authored
-        // normals are ignored for subdivided meshes; normals come from the limit surface.
-        // `base_face` maps each refined face back to its base face (holes, GeomSubsets).
+        // Subdivision surfaces: uniform Catmull-Clark + limit projection, at a level chosen
+        // per mesh. USD says authored normals are ignored for subdivided meshes; normals
+        // come from the limit surface. `base_face` maps refined faces to base faces.
         let mut base_face: Option<Vec<u32>> = None;
-        let subdivide = self.subdiv_level > 0
-            && matches!(scheme.as_str(), "catmullClark" | "loop")
+        let level = if tagged { self.subd_level_for(prim, counts.len()) } else { 0 };
+        let subdivide = level > 0
             && counts.iter().all(|&c| c >= 3)
             && indices.iter().all(|&i| i >= 0 && (i as usize) < points.len());
         let (points, counts, indices) = if subdivide {
@@ -76,8 +82,10 @@ impl<'s> Ctx<'s> {
                 uvs: fv_uvs,
                 base_face: Vec::new(),
             };
-            let refined = catmull_clark(&base, &self.subd_tags(prim), boundary, self.subdiv_level);
+            let refined = catmull_clark(&base, &self.subd_tags(prim), boundary, level);
             self.stats.subdivided += 1;
+            self.stats.subdiv_levels[level.min(6) as usize] += 1;
+            self.stats.subdiv_faces += refined.counts.len();
             authored = None;
             uvs = refined.uvs.map(|u| (u, Interp::FaceVarying));
             base_face = Some(refined.base_face);
@@ -89,7 +97,7 @@ impl<'s> Ctx<'s> {
         } else {
             (points, counts, indices)
         };
-        let computed = (authored.is_none() && scheme != "none")
+        let computed = (authored.is_none() && smooth_normals)
             .then(|| vertex_normals(&points, &counts, &indices));
 
         // Per-face materials via GeomSubsets
@@ -174,6 +182,27 @@ impl<'s> Ctx<'s> {
             let key = if i == base_bucket { base_key.clone() } else { Some(subsets[i].1.clone()) };
             out.batches.push(Batch { key, part, node: self.cur_node, xform: place });
         }
+    }
+
+    /// Refinement level for one subdivision mesh:
+    /// 1. an authored level: `primvars:rray:subdivLevel` or Arnold's `primvars:arnold:subdiv_iterations`
+    /// 2. otherwise adaptive: aim for ~20k refined faces (each level ×4), levels 1–3
+    ///
+    /// then capped by the import option (0 disables subdivision).
+    pub(crate) fn subd_level_for(&self, prim: &Prim, base_faces: usize) -> u32 {
+        if self.subdiv_max == 0 {
+            return 0;
+        }
+        let authored = ["primvars:rray:subdivLevel", "rray:subdivLevel", "primvars:arnold:subdiv_iterations"]
+            .iter()
+            .find_map(|&n| self.attr(prim, n).and_then(scalar))
+            .map(|v| v.max(0.0).round() as u32);
+        let level = authored.unwrap_or_else(|| {
+            const TARGET_FACES: f64 = 20_000.0;
+            let ratio = TARGET_FACES / base_faces.max(1) as f64;
+            (ratio.log(4.0).round().max(1.0) as u32).min(3)
+        });
+        level.min(self.subdiv_max)
     }
 
     /// Subdivision creases and corners (USD sharpness 10 ≈ infinitely sharp).

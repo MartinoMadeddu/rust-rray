@@ -24,8 +24,8 @@ pub struct SessionOptions {
     pub time: Option<f64>,
     /// Import memory guard (0 = unlimited)
     pub max_triangles: usize,
-    /// Catmull-Clark refinement level for subdivision meshes
-    pub subdiv_level: u32,
+    /// Cap on per-mesh subdivision levels (0 = never subdivide)
+    pub subdiv_max_level: u32,
     pub dome_pole: crate::DomePole,
     /// Import BasisCurves
     pub import_curves: bool,
@@ -35,7 +35,7 @@ pub struct SessionOptions {
 
 impl Default for SessionOptions {
     fn default() -> Self {
-        Self { time: None, max_triangles: 0, subdiv_level: 2, dome_pole: crate::DomePole::Y, import_curves: true, use_dome: true }
+        Self { time: None, max_triangles: 0, subdiv_max_level: 3, dome_pole: crate::DomePole::Y, import_curves: true, use_dome: true }
     }
 }
 
@@ -60,7 +60,7 @@ impl Session {
     pub fn load_usd(path: &Path, opts: &SessionOptions, log: &mut dyn FnMut(&str)) -> Result<Session, String> {
         let t0 = Instant::now();
         render::warm_up();
-        let imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_level: opts.subdiv_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves })?;
+        let imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves })?;
         log(&format!(
             "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
             imp.nodes.len().saturating_sub(1),

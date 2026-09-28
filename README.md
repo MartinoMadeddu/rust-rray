@@ -143,15 +143,19 @@ Supported:
   - **Memory:** about 16 bytes per control vertex plus 30–100 bytes per segment (record and BVH).
   - **Placement:** curves live in BLASes like any geometry (instancing, visibility, local-space
     placement), and hits carry the fibre tangent.
-- **Subdivision surfaces:** meshes with `subdivisionScheme` catmullClark (and loop, treated the
-  same) are refined with Catmull-Clark (`rray-render/src/geom/subdiv.rs`) and projected onto the
-  limit surface.
+- **Subdivision surfaces:** only meshes that **author** `subdivisionScheme` catmullClark (or loop,
+  treated the same) are refined, with Catmull-Clark (`rray-render/src/geom/subdiv.rs`), and
+  projected onto the limit surface. Unauthored means polygons: USD's schema fallback is
+  catmullClark, but exporters commonly leave it unset on polygon meshes.
   - **Rules:** `interpolateBoundary` (edgeAndCorner / edgeOnly), semi-sharp creases and corners
     (`crease*`, `corner*`), linear face-varying UVs.
   - **Faces:** holes and GeomSubsets follow the original faces.
   - **Normals:** come from the limit surface; authored normals are ignored, as USD specifies.
-  - **Level:** **USD: subdivision level** in the GUI, `-subd-level` in `rray`. Default 2; 0
-    renders the control cage.
+  - **Level, per mesh:** `primvars:rray:subdivLevel` or Arnold's
+    `primvars:arnold:subdiv_iterations` if authored. Otherwise adaptive: about 20k refined faces,
+    levels 1–3, so a 12-face backdrop gets level 3 and a dense asset gets level 1.
+  - **Cap:** **USD: max subdivision level** in the GUI, `-subd-max` in `rray`. Default 3; 0
+    disables subdivision. It limits levels but never sets one for the whole scene.
 - **Time samples:** evaluated at the stage start frame. Pick another frame and hit
   **Reload at frame**.
 
