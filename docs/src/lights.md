@@ -70,7 +70,8 @@ reflections of lights and soft lighting from large lights clean.
 ## DomeLight and environment maps
 
 A DomeLight becomes the environment light. Its texture (or constant colour) is importance
-sampled in proportion to luminance, and combined with BSDF sampling by MIS.
+sampled with an MIS-compensated distribution (the part brighter than the map's average), and
+combined with BSDF sampling by MIS (see [Noise reduction](rendering.md#noise-reduction)).
 
 | Aspect | Behaviour |
 |---|---|

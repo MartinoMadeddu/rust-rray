@@ -41,6 +41,11 @@ Options:
     -no-dome                Don't use the stage's DomeLight as environment.
     -dome-rotate deg        Extra rotation of the DomeLight around the up axis (degrees).
     -dome-pole auto|y|z     DomeLight pole axis: y (dome's +Y, default), auto (USD spec) or z.
+    -no-regularize          Disable path regularization (roughening glossy lobes after a
+                            non-specular bounce; on by default, reduces fireflies).
+    -clamp v                Firefly clamp on indirect light (default 20, 0 = off).
+    -compare ref.exr        After rendering, print the error (RMSE, relMSE) against a reference.
+    -diff a.exr ref.exr     Only compare two images and exit (no scene needed).
     -info                   Verbose progress and statistics.
     -help, -h               Print this message.
 ";
@@ -63,6 +68,10 @@ struct Args {
     dome_pole: rray_usd::DomePole,
     use_dome: bool,
     dome_rotate: f32,
+    regularize: bool,
+    clamp: Option<f32>,
+    compare: Option<PathBuf>,
+    diff: Option<(PathBuf, PathBuf)>,
     info: bool,
 }
 
@@ -85,6 +94,10 @@ fn parse_args() -> Result<Option<Args>, String> {
         dome_pole: rray_usd::DomePole::Y,
         use_dome: true,
         dome_rotate: 0.0,
+        regularize: true,
+        clamp: None,
+        compare: None,
+        diff: None,
         info: false,
     };
     let mut it = std::env::args().skip(1);
@@ -131,6 +144,14 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-subd-max" | "-subd-level" => a.subd_max = num(value(&mut it, "-subd-max")?, "-subd-max")?,
             "-no-dome" => a.use_dome = false,
             "-no-curves" => a.import_curves = false,
+            "-no-regularize" => a.regularize = false,
+            "-clamp" => a.clamp = Some(num(value(&mut it, "-clamp")?, "-clamp")?),
+            "-compare" => a.compare = Some(value(&mut it, "-compare")?.into()),
+            "-diff" => {
+                let x: PathBuf = value(&mut it, "-diff")?.into();
+                let y: PathBuf = value(&mut it, "-diff")?.into();
+                a.diff = Some((x, y));
+            }
             "-dome-rotate" => a.dome_rotate = num(value(&mut it, "-dome-rotate")?, "-dome-rotate")?,
             "-info" => a.info = true,
             f if f.starts_with('-') => return Err(format!("unknown option `{arg}` (see -help)")),
@@ -164,6 +185,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some((a_path, b_path)) = &args.diff {
+        return match diff_images(a_path, b_path) {
+            Ok(line) => {
+                println!("{line}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("rray: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let Some(input) = args.input.clone() else {
         eprint!("rray: no input scene\n\n{USAGE}");
         return ExitCode::from(2);
@@ -244,6 +277,10 @@ fn main() -> ExitCode {
     };
     let mut settings = session.settings_for(base);
     settings.env_rotation += args.dome_rotate;
+    settings.regularize = args.regularize;
+    if let Some(c) = args.clamp {
+        settings.clamp = c.max(0.0);
+    }
     log(&format!(
         "Rendering {w}×{h}, {} spp, depth {}, {} sampler",
         settings.spp,
@@ -285,6 +322,17 @@ fn main() -> ExitCode {
         out.rays as f64 / render_s.max(1e-9) / 1e6,
         t0.elapsed().as_secs_f64()
     );
+    if let Some(reference) = &args.compare {
+        match output::read_linear(reference).and_then(|(rw, rh, r)| {
+            if (rw, rh) != (out.width, out.height) {
+                return Err(format!("reference is {rw}×{rh}, render is {}×{}", out.width, out.height));
+            }
+            output::compare(&out.linear, &r)
+        }) {
+            Ok(e) => println!("{}", format_error(&e, render_s)),
+            Err(e) => eprintln!("rray: -compare: {e}"),
+        }
+    }
     if info {
         let c = &out.counters;
         let per = |x: u64| x as f64 / c.total().max(1) as f64;
@@ -299,4 +347,26 @@ fn main() -> ExitCode {
         );
     }
     ExitCode::SUCCESS
+}
+
+fn format_error(e: &output::ImageError, seconds: f64) -> String {
+    let mut line = format!(
+        "Error vs reference: RMSE {:.6} · relMSE {:.6} · mean {:.6} (reference {:.6})",
+        e.rmse, e.rel_mse, e.mean, e.mean_ref
+    );
+    if seconds > 0.0 {
+        // Error × time: lower is better at equal time; comparable across settings
+        line += &format!(" · relMSE × time {:.4}", e.rel_mse * seconds);
+    }
+    line
+}
+
+/// `-diff a.exr ref.exr`: compare two images without rendering.
+fn diff_images(a: &std::path::Path, b: &std::path::Path) -> Result<String, String> {
+    let (aw, ah, ai) = output::read_linear(a)?;
+    let (bw, bh, bi) = output::read_linear(b)?;
+    if (aw, ah) != (bw, bh) {
+        return Err(format!("sizes differ: {aw}×{ah} vs {bw}×{bh}"));
+    }
+    Ok(format_error(&output::compare(&ai, &bi)?, 0.0))
 }

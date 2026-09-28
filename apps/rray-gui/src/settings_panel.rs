@@ -123,6 +123,11 @@ impl App {
         ui.add(egui::Slider::new(&mut self.settings.max_bounces, 0..=8).text("Max bounces"));
         ui.checkbox(&mut self.settings.shadows, "Shadows");
         ui.checkbox(&mut self.settings.ground, "Ground plane");
+        ui.checkbox(&mut self.settings.regularize, "Path regularization").on_hover_text(
+            "After a diffuse or rough bounce, roughen near-specular lobes (PBRT-v4 §13.4.1).\n\
+             Removes caustic fireflies (diffuse → glossy → bright light) at the cost of slightly\n\
+             blurrier indirect reflections. Direct reflections are unchanged.",
+        );
         ui.horizontal(|ui| {
             ui.label("Sampler");
             for kind in [SamplerKind::ZSobol, SamplerKind::Random] {
@@ -226,7 +231,8 @@ impl App {
         }
 
         ui.add_space(4.0);
-        ui.add(egui::Slider::new(&mut self.settings.clamp, 0.0..=100.0).text("Firefly clamp (0 = off)"));
+        ui.add(egui::Slider::new(&mut self.settings.clamp, 0.0..=100.0).text("Indirect clamp (0 = off)"))
+            .on_hover_text("Firefly clamp on light arriving after at least one bounce.\nDirect lighting and highlights are never clamped.");
 
         if self.settings != before {
             self.dirty = true;

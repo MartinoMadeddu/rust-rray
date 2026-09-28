@@ -7,20 +7,77 @@ Full renders use a **unidirectional path tracer**:
 - **Next-event estimation** at every hit: one or more local lights chosen through the
   [light BVH](lights.md#choosing-a-light-the-light-bvh), every distant light, and environment
   samples.
-- **Multiple importance sampling** (power heuristic for lights, balance heuristic for the
-  environment) combines light sampling with BSDF sampling.
+- **Multiple importance sampling** combines light sampling with BSDF sampling: the power
+  heuristic for lights, the balance heuristic for the environment. The environment is sampled
+  from an **MIS-compensated** distribution (see [Noise reduction](#noise-reduction)).
 - **BSDF sampling** of the OpenPBR lobe stack to continue the path; lobes are picked by estimated
   albedo and MIS-combined.
 - **Russian roulette** after three bounces; **Max bounces** / `-max-depth` caps path length.
 - **Media**: glass interiors absorb by Beer's law; dispersive materials lock a path to one RGB
   channel.
-- **Firefly clamp**: per-sample radiance is clamped to the **Firefly clamp** value (0 = off).
+- **Path regularization** and an **indirect firefly clamp** keep caustic paths from turning into
+  fireflies (see [Noise reduction](#noise-reduction)).
 
 The **viewport** integrator (GUI Viewport mode, and interaction previews) is much cheaper. It
 uses one camera ray, direct light from light centres with optional shadows, the prefiltered
 irradiance map plus one blurred mirror lookup for the environment, and straight-through glass.
 Materials use the same OpenPBR model reduced to diffuse / specular / transmission terms, so
 colours match.
+
+## Noise reduction
+
+Three techniques target the noise that remains at moderate sample counts. They're applied in
+the full path tracer (not the viewport integrator).
+
+### Environment MIS compensation
+
+The environment's sampling distribution is built from `max(L − L̄, 0)` rather than from `L`,
+where `L̄` is the map's average over the sphere (Karlík et al. 2019, *MIS Compensation*). Light
+sampling then concentrates on the parts brighter than average (windows, lamps, the sun). The
+flat remainder, which cosine / BSDF sampling already handles well, is left to BSDF sampling
+through MIS.
+
+This is **unbiased**: every direction stays reachable, because BSDF sampling covers what
+the light distribution no longer samples. In tests with one light and one BSDF sample on a diffuse
+surface, variance fell 6× (a large soft light) to 28× (a small bright sun). With compensation the
+**balance heuristic** measured better than the power heuristic, so the environment uses it.
+A near-constant map, with nothing above its average, falls back to plain luminance sampling.
+
+### Path regularization
+
+Paths that bounce off a diffuse or rough surface and then hit a near-specular one are hard to
+sample. They show up as isolated bright sparkles, the classic caustic fireflies. After the first
+non-specular bounce, rray therefore roughens near-specular lobes (PBRT-v4 §13.4.1): GGX α = r²
+below 0.3 is doubled and clamped to [0.1, 0.3], for specular and coat roughness.
+
+It's **biased**: reflections seen through a diffuse bounce look slightly blurrier. Direct
+reflections, and chains of specular bounces from the camera (glass, mirrors), are unchanged.
+**Path regularization** in the GUI (on by default); `-no-regularize` in `rray`.
+
+### Indirect clamp
+
+Light arriving after **at least one bounce** is clamped to **Indirect clamp** / `-clamp`
+(default 20; 0 = off), per contribution, before it's accumulated. Direct lighting, emission seen
+by the camera and highlights are never clamped. The previous clamp applied to whole camera
+samples, which also dimmed legitimate direct highlights. Clamping is biased (energy is lost in
+the brightest indirect paths), so keep the value well above the scene's normal brightness.
+
+### Measuring noise
+
+To judge a change, compare against a high-sample reference rather than by eye:
+
+```sh
+rray scene.usda -spp 4096 -o ref.exr                   # reference, once
+rray scene.usda -spp 64 -o test.exr -compare ref.exr   # error vs reference
+rray -diff a.exr ref.exr                               # compare two existing images
+```
+
+| Metric | Meaning |
+|---|---|
+| RMSE | Root-mean-square error (linear RGB). |
+| relMSE | Mean of (a − b)² / (b² + 0.01): relative error, robust for HDR values; the usual metric in rendering papers. |
+| relMSE × time | Error at equal cost: compare settings by this, lower is better. |
+| mean | Average value of the render and the reference; a mismatch reveals bias. |
 
 ## Sampling
 

@@ -62,8 +62,11 @@ pub struct RenderSettings {
     pub usd_light_scale: f32,
 
     // Film (render-side; the display transform lives in `display::ViewTransform`)
-    /// Max per-sample value (firefly suppression), 0 = off
+    /// Firefly clamp on *indirect* light (0 = off): contributions arriving after at
+    /// least one bounce are limited to this value, direct lighting is untouched
     pub clamp: f32,
+    /// Path regularization: roughen near-specular lobes after a non-specular bounce
+    pub regularize: bool,
 
     pub heatmap_max: u32,
     /// Sample generator
@@ -98,6 +101,7 @@ impl Default for RenderSettings {
             lights_camera_visible: false,
             usd_light_scale: 1.0,
             clamp: 20.0,
+            regularize: true,
             heatmap_max: 64,
             sampler: SamplerKind::ZSobol,
             bucket_size: 32,

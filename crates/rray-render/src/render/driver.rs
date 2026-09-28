@@ -61,7 +61,8 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     progress.store(0, Ordering::Relaxed);
     let cancelled = || current_gen.load(Ordering::Relaxed) != job.generation;
 
-    // One pixel: spp camera paths, firefly clamp, average. Linear RGBA out.
+    // One pixel: spp camera paths, average. Linear RGBA out. (The firefly clamp is
+    // applied to indirect light inside the path tracer.)
     let pixel = |x: usize, y: usize, stats: &mut Stats| -> [f32; 4] {
         let mut acc = V3::zeros();
         let mut coverage = 0.0f32;
@@ -75,12 +76,6 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
             coverage += hit;
             if !c.iter().all(|v| v.is_finite()) {
                 c = V3::zeros();
-            }
-            if shaded && s.clamp > 0.0 {
-                let m = c.max();
-                if m > s.clamp {
-                    c *= s.clamp / m;
-                }
             }
             acc += c;
         }

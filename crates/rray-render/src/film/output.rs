@@ -41,3 +41,47 @@ pub fn write_image(path: &Path, width: usize, height: usize, linear: &[f32], dis
         other => Err(format!("Unsupported output format `.{other}` (use .exr, .png, .tif or .jpg)")),
     }
 }
+
+/// Read an image as linear RGBA f32 (EXR/HDR stay linear; 8-bit formats are
+/// returned as stored, so compare EXRs for meaningful numbers).
+pub fn read_linear(path: &Path) -> Result<(usize, usize, Vec<f32>), String> {
+    let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    Ok((w, h, img.into_rgba32f().into_raw()))
+}
+
+/// Error of a render against a reference (linear RGB, alpha ignored).
+#[derive(Clone, Copy, Debug)]
+pub struct ImageError {
+    /// Root-mean-square error
+    pub rmse: f64,
+    /// Relative MSE: mean of (a − b)² / (b² + 0.01), robust for HDR values
+    pub rel_mse: f64,
+    /// Mean of the render and of the reference
+    pub mean: f64,
+    pub mean_ref: f64,
+}
+
+/// Compare two linear RGBA images of the same size.
+pub fn compare(img: &[f32], reference: &[f32]) -> Result<ImageError, String> {
+    if img.len() != reference.len() || img.is_empty() {
+        return Err(format!("image sizes differ ({} vs {} values)", img.len() / 4, reference.len() / 4));
+    }
+    let (mut se, mut rel, mut sa, mut sb, mut n) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0usize);
+    for (a, b) in img.chunks_exact(4).zip(reference.chunks_exact(4)) {
+        for c in 0..3 {
+            let (x, y) = (a[c] as f64, b[c] as f64);
+            if !(x.is_finite() && y.is_finite()) {
+                continue;
+            }
+            let d = x - y;
+            se += d * d;
+            rel += d * d / (y * y + 0.01);
+            sa += x;
+            sb += y;
+            n += 1;
+        }
+    }
+    let n = n.max(1) as f64;
+    Ok(ImageError { rmse: (se / n).sqrt(), rel_mse: rel / n, mean: sa / n, mean_ref: sb / n })
+}

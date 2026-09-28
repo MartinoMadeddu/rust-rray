@@ -92,6 +92,9 @@ pub struct BsdfSample {
     pub pdf: f32,
     /// The direction went through the surface
     pub transmitted: bool,
+    /// Sampled from a near-specular lobe (GGX α < 0.01, i.e. roughness < 0.1);
+    /// path regularization only starts after a non-specular bounce
+    pub specular: bool,
 }
 
 pub struct OpenPbrBsdf {
@@ -405,7 +408,13 @@ impl OpenPbrBsdf {
         if !(pdf > 0.0) || !f.iter().all(|x| x.is_finite()) || f.max() <= 0.0 {
             return None;
         }
-        Some(BsdfSample { wi: self.frame.to_world(&wi).normalize(), weight: f / pdf, pdf, transmitted: wi.z < 0.0 })
+        let kind = self.lobes[chosen].kind;
+        let specular = match kind {
+            Kind::Coat => self.coat.ax.max(self.coat.ay) < 0.01,
+            Kind::Metal | Kind::Gloss | Kind::Translucent => self.spec.ax.max(self.spec.ay) < 0.01,
+            Kind::Fuzz | Kind::Diffuse => false,
+        };
+        Some(BsdfSample { wi: self.frame.to_world(&wi).normalize(), weight: f / pdf, pdf, transmitted: wi.z < 0.0, specular })
     }
 
     // ------------------------------------------------------------------

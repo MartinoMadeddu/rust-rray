@@ -64,6 +64,7 @@ Viewport options, shown in Viewport mode:
 | **Max bounces** | Maximum path depth. |
 | **Shadows** | Shadow rays for lights. |
 | **Ground plane** | A helper checkerboard ground under the scene (switched off automatically for USD stages). |
+| **Path regularization** | Roughen near-specular lobes after a diffuse or rough bounce, removing caustic fireflies (on by default). See [Noise reduction](rendering.md#noise-reduction). |
 | **Sampler** | **Z-Sobol** (default) or **Random**; see [Sampling](rendering.md#sampling). |
 | **Bucket size** | 16 / 32 / 64 / 128 pixels. |
 
@@ -80,7 +81,7 @@ Viewport options, shown in Viewport mode:
 | **USD lights**, **USD light scale** | Toggle and scale the stage's UsdLux lights. |
 | **Light samples / hit** | Lights picked per shading point through the [light BVH](lights.md#choosing-a-light-the-light-bvh). |
 | **Area lights visible to camera** | Also show area lights to camera rays (they're always visible in reflections). |
-| **Firefly clamp** | Clamp per-sample radiance to suppress fireflies (0 = off). |
+| **Indirect clamp** | Firefly clamp on light arriving after at least one bounce (0 = off). Direct lighting and highlights are never clamped. |
 
 ## Viewer
 

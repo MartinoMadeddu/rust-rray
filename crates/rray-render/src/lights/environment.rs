@@ -234,16 +234,30 @@ impl Environment {
         let factor = w.div_ceil(1024).max(1);
         let (dw, dh) = ((w / factor).max(1), (h / factor).max(1));
         let small = downsample(&pixels, w, h, dw, dh);
-        let mean_lum = small.iter().map(|&c| luminance(c) as f64).sum::<f64>() as f32 / small.len() as f32;
-        let func: Vec<f32> = (0..dw * dh)
+        // MIS compensation (Karlík et al. 2019): sample ∝ max(L − L̄, 0), where L̄ is the
+        // map's average over the sphere. Light sampling then concentrates on the bright
+        // parts; the flat remainder is covered by BSDF sampling through MIS (which
+        // stays unbiased: every direction a BSDF can sample is still reachable).
+        let sin_row = |j: usize| ((j as f32 + 0.5) / dh as f32 * PI).sin();
+        let (sum_l, sum_w) = (0..dw * dh)
             .into_par_iter()
             .map(|k| {
-                let j = k / dw;
-                let sin_theta = ((j as f32 + 0.5) / dh as f32 * PI).sin();
-                // small floor keeps pdf > 0 everywhere (unbiased MIS)
-                (luminance(small[k]) + 0.01 * mean_lum + 1e-8) * sin_theta
+                let w = sin_row(k / dw) as f64;
+                (luminance(small[k]) as f64 * w, w)
             })
+            .reduce(|| (0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        let mean_lum = (sum_l / sum_w.max(1e-12)) as f32;
+        let compensated: Vec<f32> = (0..dw * dh)
+            .into_par_iter()
+            .map(|k| ((luminance(small[k]) - mean_lum).max(0.0) + 1e-6 * mean_lum + 1e-12) * sin_row(k / dw))
             .collect();
+        // A near-constant map has nothing above its average: sample by luminance instead
+        let bright: f64 = compensated.par_iter().map(|&v| v as f64).sum();
+        let func = if bright > 1e-3 * sum_l.max(1e-12) {
+            compensated
+        } else {
+            (0..dw * dh).into_par_iter().map(|k| (luminance(small[k]) + 1e-8) * sin_row(k / dw)).collect()
+        };
         let dist = Distribution2D::new(func, dw, dh);
 
         // --- Diffuse irradiance map (brute-force cosine convolution) ---

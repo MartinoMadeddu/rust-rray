@@ -53,6 +53,8 @@ Options use MoonRay's single-dash style (`--long` also works; `_` and `-` are in
 | `-bucket n` / `-threads n` | bucket size / thread count |
 | `-max-triangles m` | import guard in millions (0 = unlimited) |
 | `-no-curves` | skip BasisCurves (hair, fur, grass) at import |
+| `-clamp v` / `-no-regularize` | indirect firefly clamp (default 20) / disable path regularization |
+| `-compare ref.exr` / `-diff a.exr ref.exr` | print RMSE / relMSE against a reference |
 | `-no-dome` | ignore the stage's DomeLight |
 | `-info` | verbose progress and statistics |
 
@@ -184,7 +186,8 @@ file's contents, so a `.hdri` file works whether it's actually EXR or Radiance.
   the map from camera rays, so reflections still show it.
 - Loading an HDRI turns the procedural sun off, since most maps already contain one. You can
   turn it back on.
-- Exposure, the ACES filmic tonemap, and the firefly clamp are in the same section.
+- Exposure and the ACES look are viewer settings; the indirect firefly clamp and path
+  regularization are render settings.
 
 ## Where the parallelism is
 

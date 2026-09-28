@@ -64,6 +64,17 @@ cargo install --path apps/rray
 > references this project is validated against. `auto` follows the USD spec: a `DomeLight_1` on a
 > Z-up stage gets its pole on +Z. See [Lights › DomeLight](lights.md#domelight-and-environment-maps).
 
+### Noise and comparison
+
+| Option | Description | Default |
+|---|---|---|
+| `-clamp v` | Firefly clamp on indirect light; `0` = off. | `20` |
+| `-no-regularize` | Disable path regularization. | on |
+| `-compare ref.exr` | After rendering, print RMSE, relMSE, relMSE × time and means against a reference. | — |
+| `-diff a.exr ref.exr` | Compare two images and exit (no scene needed). | — |
+
+See [Rendering › Noise reduction](rendering.md#noise-reduction).
+
 ### Diagnostics
 
 | Option | Description |

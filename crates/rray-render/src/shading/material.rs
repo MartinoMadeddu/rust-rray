@@ -52,6 +52,25 @@ pub struct Material {
     pub geometry_thin_walled: bool,
 }
 
+impl Material {
+    /// Path regularization (PBRT-v4 §13.4.1): roughen near-specular lobes on
+    /// paths that have already bounced off a non-specular surface. GGX α = r²; α
+    /// below 0.3 is doubled and clamped to [0.1, 0.3]. Blurs caustic paths
+    /// (diffuse → glossy → bright light) that otherwise show up as fireflies.
+    pub fn regularize(&mut self) {
+        let fix = |r: f32| {
+            let a = r * r;
+            if a < 0.3 {
+                (2.0 * a).clamp(0.1, 0.3).sqrt()
+            } else {
+                r
+            }
+        };
+        self.specular_roughness = fix(self.specular_roughness);
+        self.coat_roughness = fix(self.coat_roughness);
+    }
+}
+
 impl Default for Material {
     /// OpenPBR specification defaults.
     fn default() -> Self {
