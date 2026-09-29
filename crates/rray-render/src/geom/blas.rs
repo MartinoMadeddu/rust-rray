@@ -47,6 +47,7 @@ fn pad3(min: P3, max: P3) -> Aabb3 {
 
 
 /// Shading data at a hit, in the BLAS's local space.
+#[derive(Clone, Copy, Debug)]
 pub struct Surface {
     pub n: V3,
     pub ng: V3,
@@ -55,6 +56,9 @@ pub struct Surface {
     pub tangent: V3,
     /// ∂P/∂v for UV-mapped triangles (normal maps' y axis); otherwise n × tangent
     pub bitangent: V3,
+    /// Unnormalized ∂P/∂u, ∂P/∂v of the UV parameterization (zero without UVs)
+    pub dpdu: V3,
+    pub dpdv: V3,
     pub uv: [f32; 2],
     /// UV units per (local) length unit
     pub uv_density: f32,
@@ -375,7 +379,7 @@ impl Blas {
                     [(s as f32 + u) / nseg.max(1) as f32, v]
                 }
             };
-            return Surface { n, ng, tangent, bitangent: n.cross(&tangent), uv, uv_density: 0.0, curve: true };
+            return Surface { n, ng, tangent, bitangent: n.cross(&tangent), dpdu: V3::zeros(), dpdv: V3::zeros(), uv, uv_density: 0.0, curve: true };
         }
         if pr.v[0] == SPHERE {
             let s = self.sphere_data[pr.v[1] as usize];
@@ -383,7 +387,17 @@ impl Blas {
             let uv = [0.5 + n.z.atan2(n.x) / std::f32::consts::TAU, 0.5 + n.y.clamp(-1.0, 1.0).asin() / std::f32::consts::PI];
             let tangent = V3::y().cross(&n);
             let tangent = if tangent.norm_squared() > 1e-12 { tangent.normalize() } else { V3::x() };
-            return Surface { n, ng: n, tangent, bitangent: n.cross(&tangent), uv, uv_density: 1.0 / (4.44 * s[3].max(1e-6)), curve: false };
+            return Surface {
+                n,
+                ng: n,
+                tangent,
+                bitangent: n.cross(&tangent),
+                dpdu: V3::zeros(),
+                dpdv: V3::zeros(),
+                uv,
+                uv_density: 1.0 / (4.44 * s[3].max(1e-6)),
+                curve: false,
+            };
         }
         let [i0, i1, i2] = pr.v;
         let a = self.pos(i0);
@@ -403,6 +417,7 @@ impl Blas {
         // Fallback frame: along the first edge
         let edge_t = if e1.norm_squared() > 0.0 { e1.normalize() } else { V3::x() };
         let (mut tangent, mut bitangent) = (edge_t, n.cross(&edge_t));
+        let (mut dpdu, mut dpdv) = (V3::zeros(), V3::zeros());
         let (uv, uv_density) = if self.uvs.is_empty() {
             ([0.0, 0.0], 0.0)
         } else {
@@ -413,15 +428,17 @@ impl Blas {
             // UV-aligned tangent frame: ∂P/∂u and ∂P/∂v (normal maps are authored in it)
             if det.abs() > 1e-12 {
                 let r = 1.0 / det;
-                let (dpdu, dpdv) = ((e1 * dv2 - e2 * dv1) * r, (e2 * du1 - e1 * du2) * r);
-                if dpdu.norm_squared() > 1e-20 && dpdv.norm_squared() > 1e-20 {
-                    tangent = dpdu.normalize();
-                    bitangent = dpdv.normalize();
+                let (du, dv) = ((e1 * dv2 - e2 * dv1) * r, (e2 * du1 - e1 * du2) * r);
+                if du.norm_squared() > 1e-20 && dv.norm_squared() > 1e-20 {
+                    tangent = du.normalize();
+                    bitangent = dv.normalize();
+                    dpdu = du;
+                    dpdv = dv;
                 }
             }
             (st, if world_area > 0.0 { (det.abs() / world_area).sqrt() } else { 0.0 })
         };
-        Surface { n, ng, tangent, bitangent, uv, uv_density, curve: false }
+        Surface { n, ng, tangent, bitangent, dpdu, dpdv, uv, uv_density, curve: false }
     }
 
     /// (geometry bytes, BVH node bytes)

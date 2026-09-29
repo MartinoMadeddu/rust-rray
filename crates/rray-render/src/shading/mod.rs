@@ -18,7 +18,8 @@
 //! | [`fuzz`]      | sheen/fuzz lobe                                                 |
 //! | [`tables`]    | directional-albedo lookup tables for energy compensation         |
 //! | [`frame`]     | shading frame                                                   |
-//! | [`state`]     | shading-point data (MoonRay `shading::State`)                   |
+//! | [`point`]     | `ShadingPoint` (all hit / shading data) and `PathState`         |
+//! | [`state`]     | the BSDF's view of a shading point (position, normal, ωo)      |
 //! | [`maps`]      | procedural patterns (MoonRay "Maps")                            |
 //! | [`network`]   | shader-node graphs (MaterialX-named nodes) bound to parameters  |
 
@@ -32,10 +33,12 @@ pub mod material;
 pub mod microfacet;
 pub mod network;
 pub mod openpbr;
+pub mod point;
 pub mod state;
 pub mod tables;
 
 pub use frame::Frame;
 pub use material::Material;
 pub use openpbr::OpenPbrBsdf;
+pub use point::{LobeClass, PathState, RayType, ShadingPoint, Surf};
 pub use state::State;

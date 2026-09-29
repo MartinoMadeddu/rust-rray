@@ -20,22 +20,18 @@ impl<'a> Tracer<'a> {
         let mut ray = Ray::new(primary.origin, primary.direction);
         let mut throughput = V3::repeat(1.0);
         let mut radiance = V3::zeros();
-        let mut depth = 0u32;
         let mut last_pdf = 0.0f32; // pdf of the BSDF sample that produced `ray` (0 = camera)
         let mut medium: Option<V3> = None;
         let mut channel: Option<usize> = None;
         let mut cutouts = 0;
-        // Ray cone: width at the current origin and angular spread (grows after bounces)
-        let mut cone_width = 0.0f32;
-        let mut cone_spread = self.pixel_spread;
+        // Path state: ray type, depths by lobe class, ray cone, non-specular bounce seen
+        let mut path = PathState::camera(self.pixel_spread);
         // Alpha: did the camera ray land on a (non-cutout) surface?
         let mut covered = false;
 
         // Previous shading point (for light-selection pdfs when a BSDF ray hits a light)
         let mut prev: Option<(P3, V3)> = None;
         let n_ls = self.s.light_samples.max(1) as f32;
-        // Has the path bounced off a non-specular surface yet? (regularization)
-        let mut any_non_specular = false;
         // Past the last shading vertex: this ray only collects what it sees directly
         // (environment, area lights, emission), completing the MIS of the previous
         // vertex's light sampling, then the path ends
@@ -43,7 +39,7 @@ impl<'a> Tracer<'a> {
         // Add light arriving at shading vertex `vertex` (0 = the camera hit). Light at
         // vertex ≥ 1 has already bounced once before reaching the camera: clamp it.
         // Light sampling at vertex k passes k; light found by the ray leaving vertex k
-        // (environment, area lights, emission) also belongs to vertex k, i.e. depth − 1.
+        // (environment, area lights, emission) also belongs to vertex k, i.e. path.depth − 1.
         let clamp = self.s.clamp;
         let add = |radiance: &mut V3, c: V3, vertex: u32| {
             if vertex >= 1 && clamp > 0.0 {
@@ -62,7 +58,7 @@ impl<'a> Tracer<'a> {
                 let t_scene = hit.as_ref().map_or(f32::INFINITY, |h| h.t);
                 if let Some(lh) = self.lights.intersect(&ray.origin, &ray.direction, t_scene) {
                     let le = self.lights.hit_radiance(&lh, &ray.direction) * self.s.usd_light_scale;
-                    if depth == 0 && cutouts == 0 {
+                    if path.depth == 0 && cutouts == 0 {
                         if lh.camera_visible || self.s.lights_camera_visible {
                             radiance += throughput.component_mul(&le);
                         }
@@ -75,19 +71,19 @@ impl<'a> Tracer<'a> {
                             }
                             _ => 1.0,
                         };
-                        add(&mut radiance, throughput.component_mul(&le) * w, depth.saturating_sub(1));
+                        add(&mut radiance, throughput.component_mul(&le) * w, path.depth.saturating_sub(1));
                     }
                 }
             }
             let Some(mut h) = hit else {
                 let d = ray.direction;
-                if depth == 0 {
+                if path.depth == 0 {
                     radiance += throughput.component_mul(&self.camera_background(&d));
                 } else {
                     // MIS against environment sampling (balance heuristic)
                     let env_pdf = self.env.pdf(&self.to_env(&d)) * n_env as f32;
                     let w = if last_pdf > 0.0 { last_pdf / (last_pdf + env_pdf) } else { 1.0 };
-                    add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, depth.saturating_sub(1));
+                    add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, path.depth.saturating_sub(1));
                 }
                 break;
             };
@@ -97,14 +93,14 @@ impl<'a> Tracer<'a> {
                 throughput = throughput.component_mul(&mu.map(|m| (-m * h.t).exp()));
             }
 
-            cone_width += cone_spread * h.t;
-            let (mut mat, closure) = self.shade(&mut h, cone_width, &ray.direction);
-            if self.s.regularize && any_non_specular {
+            path.cone_width += path.cone_spread * h.t;
+            let (mut mat, closure) = self.shade(&mut h, path.cone_width);
+            if self.s.regularize && path.non_specular {
                 mat.regularize();
             }
 
             // Fixed dimension block per path vertex (cutout pass-throughs get their own)
-            ps.set_bounce(depth + 1000 * cutouts);
+            ps.set_bounce(path.depth + 1000 * cutouts);
             // geometry_opacity: stochastic cutout
             if mat.geometry_opacity < 1.0 && ps.get1(dim::CUTOUT) >= mat.geometry_opacity {
                 cutouts += 1;
@@ -115,7 +111,7 @@ impl<'a> Tracer<'a> {
                 continue;
             }
 
-            if depth == 0 {
+            if path.depth == 0 {
                 covered = true;
             }
             // Keep the shading normal consistent with the view and the real surface
@@ -124,7 +120,7 @@ impl<'a> Tracer<'a> {
             let bsdf = match &closure {
                 // Closure material: the closure tree flattened into a layered lobe list
                 Some((net, outs)) => match net.surface() {
-                    Some(surface) => OpenPbrBsdf::prepare_layered(surface, outs, &state, self.s.regularize && any_non_specular),
+                    Some(surface) => OpenPbrBsdf::prepare_layered(surface, outs, &state, self.s.regularize && path.non_specular),
                     None => OpenPbrBsdf::prepare(&mat, &state, channel, ps.get1(dim::CHANNEL)),
                 },
                 None => OpenPbrBsdf::prepare(&mat, &state, channel, ps.get1(dim::CHANNEL)),
@@ -135,16 +131,16 @@ impl<'a> Tracer<'a> {
             channel = bsdf.selected_channel;
 
             // Emissive surfaces are not light-sampled, so no MIS weight here
-            add(&mut radiance, throughput.component_mul(&bsdf.emission), depth.saturating_sub(1));
+            add(&mut radiance, throughput.component_mul(&bsdf.emission), path.depth.saturating_sub(1));
             if terminal {
                 break;
             }
 
-            add(&mut radiance, throughput.component_mul(&self.direct_light(&bsdf, &h, n_env, ps, stats)), depth);
+            add(&mut radiance, throughput.component_mul(&self.direct_light(&bsdf, &h, n_env, ps, stats)), path.depth);
             // Last vertex: still sample the BSDF and trace that ray, so light sampling's
             // MIS partner (BSDF sampling) contributes; without it the MIS-weighted light
             // samples here would be missing their other half (energy loss + noise)
-            if depth >= max_depth {
+            if path.depth >= max_depth {
                 terminal = true;
             }
 
@@ -156,19 +152,18 @@ impl<'a> Tracer<'a> {
                 break;
             }
             prev = Some((h.p, h.n));
-            any_non_specular |= !sample.specular;
             throughput = throughput.component_mul(&sample.weight);
             last_pdf = sample.pdf;
             // Secondary rays see textures through wider cones (cheap ray-cone heuristic)
-            cone_spread += if sample.pdf < 50.0 { 0.2 } else { self.pixel_spread };
+            path.cone_spread += if sample.pdf < 50.0 { 0.2 } else { self.pixel_spread };
             if sample.transmitted && !bsdf.thin_walled() {
                 medium = if h.front { bsdf.interior_absorption } else { None };
             }
             ray = Ray::new(self.offset(&h, &sample.wi), sample.wi);
-            depth += 1;
+            path.bounce(sample.lobe, sample.specular);
 
             // Russian roulette (not needed for the final, emission-only ray)
-            if depth >= 3 && !terminal {
+            if path.depth >= 3 && !terminal {
                 let q = throughput.max().clamp(0.05, 0.95);
                 if ps.get1(dim::RR) > q {
                     break;

@@ -15,7 +15,7 @@ pub mod subdiv;
 
 pub use blas::{Blas, Prim, Surface};
 pub use demo::demo_objects;
-pub use instance::{transform_bounds, Affine, Instance, InstanceDesc, InstancingInput, HIDDEN};
+pub use instance::{transform_bounds, Affine, Instance, InstanceDesc, InstancingInput, HIDDEN, INSTANCED};
 pub use loaders::{load_mesh, LoadedMesh};
 pub use mesh::{Geom, Part, PartBuilder};
 pub use scene::{fmt_count, Scene, SceneObject};

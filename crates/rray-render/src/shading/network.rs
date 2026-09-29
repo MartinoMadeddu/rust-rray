@@ -11,39 +11,22 @@ use std::sync::Arc;
 
 use rray_shade::{Address, Context, Op, Program, Surface, TextureSampler, TextureSlot};
 
-use super::Material;
+use super::{Material, ShadingPoint};
 use crate::texturing::{AddressMode, Texture, TextureKey};
 
 pub type Nv = [f32; 4];
 
-/// Per-hit data a network can read (vectors in world space).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EvalContext {
-    /// Primary texture coordinates (USD `primvars:st`, OBJ `vt`)
-    pub uv: [f32; 2],
-    /// Width of the ray cone at the hit, in UV units (selects texture mip levels)
-    pub footprint: f32,
-    pub position: [f32; 3],
-    /// Shading normal, facing the viewer
-    pub normal: [f32; 3],
-    /// Unit tangent / bitangent along the texture's u / v, orthogonal to `normal`
-    pub tangent: [f32; 3],
-    pub bitangent: [f32; 3],
-    /// Incoming ray direction (toward the surface)
-    pub view: [f32; 3],
-}
-
-impl EvalContext {
-    fn program_context(&self) -> Context {
-        Context {
-            uv: self.uv,
-            footprint: self.footprint,
-            position: self.position,
-            normal: self.normal,
-            tangent: self.tangent,
-            bitangent: self.bitangent,
-            view: self.view,
-        }
+/// The program's view of a shading point.
+fn program_context(sp: &ShadingPoint) -> Context {
+    let v = |x: &crate::geom::V3| [x.x, x.y, x.z];
+    Context {
+        uv: sp.uv,
+        footprint: sp.uv_footprint,
+        position: [sp.p.x, sp.p.y, sp.p.z],
+        normal: v(&sp.n),
+        tangent: v(&sp.tangent),
+        bitangent: v(&sp.bitangent),
+        view: v(&sp.rd),
     }
 }
 
@@ -171,10 +154,10 @@ impl ShadingNetwork {
 
     /// Run the program and return every output value (a closure material's
     /// parameters at this hit).
-    pub fn run_outputs(&self, ctx: &EvalContext) -> Vec<Nv> {
+    pub fn run_outputs(&self, sp: &ShadingPoint) -> Vec<Nv> {
         let slots = Slots { slots: &self.program.textures, textures: &self.textures };
         let mut outs = vec![[0.0f32; 4]; self.program.outputs.len()];
-        self.program.run(&ctx.program_context(), &slots, |i, v| {
+        self.program.run(&program_context(sp), &slots, |i, v| {
             if let Some(o) = outs.get_mut(i) {
                 *o = v;
             }
@@ -184,11 +167,11 @@ impl ShadingNetwork {
 
     /// Overwrite the bound parameters of `m` with the network's values at this hit.
     /// Returns the shading normal the network computes (normal map), if it drives one.
-    pub fn apply(&self, m: &mut Material, ctx: &EvalContext) -> Option<[f32; 3]> {
+    pub fn apply(&self, m: &mut Material, sp: &ShadingPoint) -> Option<[f32; 3]> {
         let slots = Slots { slots: &self.program.textures, textures: &self.textures };
         let (params, normal_out) = (&self.params, self.normal_out);
         let mut normal = None;
-        self.program.run(&ctx.program_context(), &slots, |i, v| {
+        self.program.run(&program_context(sp), &slots, |i, v| {
             if let Some(Some(p)) = params.get(i) {
                 p.apply(m, v);
             }

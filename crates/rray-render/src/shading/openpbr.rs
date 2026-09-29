@@ -35,6 +35,7 @@ use super::fresnel::{self, FilmBase};
 use super::microfacet::{self, Ggx};
 use super::tables::tables;
 use super::layered::Layered;
+use super::point::LobeClass;
 use super::{diffuse, fuzz, Frame, Material, State};
 use crate::geom::V3;
 use std::f32::consts::PI;
@@ -96,6 +97,8 @@ pub struct BsdfSample {
     /// Sampled from a near-specular lobe (GGX α < 0.01, i.e. roughness < 0.1);
     /// path regularization only starts after a non-specular bounce
     pub specular: bool,
+    /// Class of the lobe the direction was sampled from (ray type, path depths)
+    pub lobe: LobeClass,
 }
 
 pub struct OpenPbrBsdf {
@@ -416,12 +419,12 @@ impl OpenPbrBsdf {
     /// Importance-sample an incident direction. `u` = four uniform random numbers.
     pub fn sample(&self, u: [f32; 4]) -> Option<BsdfSample> {
         if let Some(l) = &self.layered {
-            let (wi, specular) = l.sample(u)?;
+            let (wi, specular, lobe) = l.sample(u)?;
             let (f, pdf) = (l.eval(&wi), l.pdf(&wi));
             if !(pdf > 0.0) || !f.iter().all(|x| x.is_finite()) || f.max() <= 0.0 {
                 return None;
             }
-            return Some(BsdfSample { wi: self.frame.to_world(&wi).normalize(), weight: f / pdf, pdf, transmitted: wi.z < 0.0, specular });
+            return Some(BsdfSample { wi: self.frame.to_world(&wi).normalize(), weight: f / pdf, pdf, transmitted: wi.z < 0.0, specular, lobe });
         }
         if self.n_lobes == 0 {
             return None;
@@ -447,7 +450,12 @@ impl OpenPbrBsdf {
             Kind::Metal | Kind::Gloss | Kind::Translucent => self.spec.ax.max(self.spec.ay) < 0.01,
             Kind::Fuzz | Kind::Diffuse => false,
         };
-        Some(BsdfSample { wi: self.frame.to_world(&wi).normalize(), weight: f / pdf, pdf, transmitted: wi.z < 0.0, specular })
+        let lobe = match kind {
+            Kind::Fuzz | Kind::Diffuse => LobeClass::Diffuse,
+            Kind::Translucent if wi.z < 0.0 => LobeClass::Transmission,
+            _ => LobeClass::Glossy,
+        };
+        Some(BsdfSample { wi: self.frame.to_world(&wi).normalize(), weight: f / pdf, pdf, transmitted: wi.z < 0.0, specular, lobe })
     }
 
     // ------------------------------------------------------------------

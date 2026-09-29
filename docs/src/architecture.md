@@ -27,7 +27,7 @@ same way. Another scene format (Alembic, MaterialX documents) would be a sibling
 | `geom/` | `Geom` / `Part` (authoring geometry), `curves`, `subdiv`, `Blas`, instances, the render `Scene`, OBJ/STL loaders, demo scene | `geom` |
 | `accel/` | Compact BVH (32-byte nodes, multi-primitive leaves) and allocation-free traversal | `rt` (Embree) |
 | `camera.rs` | `View` (renderer camera) and the orbit `Camera` controller | `rndr` camera |
-| `shading/` | OpenPBR `Material`, the lobe stack (`openpbr.rs`), the general layered BSDF for MaterialX closure trees (`layered.rs`), lobes (`microfacet`, `fresnel`, `diffuse`, `fuzz`), albedo `tables`, `network` (a compiled `rray-shade` program bound to OpenPBR parameters, plus its textures), procedural `maps` | `shading` + material shaders |
+| `shading/` | `ShadingPoint` and `PathState` (`point.rs`), OpenPBR `Material`, the lobe stack (`openpbr.rs`), the general layered BSDF for MaterialX closure trees (`layered.rs`), lobes (`microfacet`, `fresnel`, `diffuse`, `fuzz`), albedo `tables`, `network` (a compiled `rray-shade` program bound to OpenPBR parameters, plus its textures), procedural `maps` | `shading` + material shaders |
 | `texturing/` | Image decoding, textures (UDIM, mips), parallel loading | `texturing` |
 | `lights/` | `LightSet`, light `shapes`, the light `bvh`, `environment` maps | `pbr/light` |
 | `sampling/` | `PathSampler` with fixed dimensions; Random and Z-Sobol | `pbr` samplers |
@@ -203,6 +203,48 @@ during the gather.
 - **Any hit** (shadow rays): early exit at the first blocker.
 
 The same code serves the top level and every BLAS; callers supply the leaf test as a closure.
+
+## Shading points and path state
+
+Everything known about a shaded hit is collected once, in a **`ShadingPoint`**
+(`rray-render/src/shading/point.rs`), built by the integrator at the closest hit. BSDF
+preparation, shading programs, lights and (soon) AOVs all read it; programs get a read-only view.
+The naming follows OSL and Arnold's `AtShaderGlobals`; the split between traversal and shading
+data follows MoonRay's `Intersection` → `shading::State`.
+
+| Field | Arnold | Meaning |
+|---|---|---|
+| `p`, `po` | `P`, `Po` | hit position in world and object space |
+| `n` | `N` | final shading normal (after normal maps and adaptation), facing the viewer |
+| `ns` | `Ns` | smooth interpolated normal, before normal maps |
+| `ng` | `Ng` | geometric normal, facing the viewer |
+| `tangent`, `bitangent` | — | unit UV frame, orthonormal to `n` (mirrored UVs keep their handedness) |
+| `dpdu`, `dpdv` | `dPdu`, `dPdv` | unnormalized UV derivatives |
+| `uv` | `u`, `v` | primary texture coordinates |
+| `bu`, `bv` | `bu`, `bv` | barycentrics in the primitive |
+| `uv_density`, `uv_footprint` | — | UV units per world unit; ray-cone width in UV units |
+| `ro`, `rd`, `t` | `Ro`, `Rd`, `Rl` | ray origin, unit direction, hit distance |
+| `front` | — | the ray hit the outside (MoonRay `isEntering`) |
+| `instance` | `Op` | stable instance id: a plain object's id, or `INSTANCED \| n` for the n-th USD instance (unaffected by BVH reordering) |
+| `geometry`, `part`, `primitive` | `fi` | BLAS index, part within it (prim / material chunk), primitive within it |
+| `surf` | — | material slot, or the helper ground plane |
+| `object_to_world`, `world_to_object` | `M`, `Minv` | the instance's transforms |
+
+Path-level data lives in **`PathState`**, carried from bounce to bounce:
+
+| Field | Meaning |
+|---|---|
+| `ray_type` | camera, diffuse, glossy or transmission |
+| `depth`, `diffuse_depth`, `glossy_depth`, `transmission_depth` | bounces so far, in total and by the class of lobe sampled |
+| `non_specular` | the path has bounced off a non-specular surface (path regularization) |
+| `cone_width`, `cone_spread` | the ray cone used for texture filtering |
+
+BSDF samples report the class of the lobe they came from (`LobeClass`), which drives the ray type
+and depth counters.
+
+Planned next: exposing more of these to shading programs (object-space position and normals,
+barycentrics, ids), derivatives with respect to the image (`dPdx`, `dNdx`, `dudx`, …),
+named-primvar lookup, and AOVs, all read from these two records.
 
 ## Threading
 

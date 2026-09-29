@@ -70,6 +70,9 @@ pub struct InstancingInput {
 pub struct Instance {
     pub blas: u32,
     pub map: u32,
+    /// Stable id (unaffected by the TLAS reordering instances): a plain object's
+    /// id, or `INSTANCED | n` for the n-th USD instance
+    pub id: u32,
     /// Identity transform (plain objects): rays are used as-is
     pub identity: bool,
     pub xf: Affine,
@@ -116,13 +119,16 @@ pub fn transform_bounds((mn, mx): (P3, P3), xform: &[f32; 12]) -> (P3, P3) {
     (wmin, wmax)
 }
 
-pub(crate) fn make_instance(blas: &[Arc<Blas>], maps: &[Vec<u32>], b: u32, map: u32, xf: Option<Affine>) -> Option<Instance> {
+/// Flag bit marking ids of USD instances (as opposed to plain objects).
+pub const INSTANCED: u32 = 1 << 31;
+
+pub(crate) fn make_instance(blas: &[Arc<Blas>], maps: &[Vec<u32>], b: u32, map: u32, id: u32, xf: Option<Affine>) -> Option<Instance> {
     let (mn, mx) = blas.get(b as usize)?.bounds?;
     if maps.get(map as usize)?.iter().all(|&x| x == HIDDEN) {
         return None; // fully hidden: not in the TLAS at all
     }
     let Some(xf) = xf else {
-        return Some(Instance { blas: b, map, identity: true, xf: Affine::identity(), inv: Affine::identity(), aabb: Aabb::with_bounds(mn, mx), node_index: 0 });
+        return Some(Instance { blas: b, map, id, identity: true, xf: Affine::identity(), inv: Affine::identity(), aabb: Aabb::with_bounds(mn, mx), node_index: 0 });
     };
     let inv = xf.inverse()?;
     let mut wmin = P3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
@@ -137,5 +143,5 @@ pub(crate) fn make_instance(blas: &[Arc<Blas>], maps: &[Vec<u32>], b: u32, map: 
         wmin = wmin.inf(&w);
         wmax = wmax.sup(&w);
     }
-    Some(Instance { blas: b, map, identity: false, xf, inv, aabb: Aabb::with_bounds(wmin, wmax), node_index: 0 })
+    Some(Instance { blas: b, map, id, identity: false, xf, inv, aabb: Aabb::with_bounds(wmin, wmax), node_index: 0 })
 }

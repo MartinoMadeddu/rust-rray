@@ -12,13 +12,13 @@ use bvh::ray::Ray;
 use nalgebra::Matrix3;
 
 use crate::accel::{Counters, RtRay};
-use crate::geom::{Instance, Scene, HIDDEN, P3, V3};
+use crate::geom::{Affine, Instance, Scene, HIDDEN, P3, V3};
 use crate::lights::environment::Environment;
 use crate::lights::LightSet;
 use crate::render::{RenderMode, RenderSettings};
 use crate::sampling::{dim, PathSampler};
-use crate::shading::network::{EvalContext, ShadingNetwork};
-use crate::shading::{maps, Frame, Material, OpenPbrBsdf, State};
+use crate::shading::network::ShadingNetwork;
+use crate::shading::{maps, Frame, Material, OpenPbrBsdf, PathState, ShadingPoint, State, Surf};
 
 mod path;
 mod viewport;
@@ -36,32 +36,8 @@ pub(crate) struct Stats {
     pub(crate) rt: Counters,
 }
 
-enum Surf {
-    Mat(u32),
-    Ground,
-}
-
-struct Hit {
-    t: f32,
-    p: P3,
-    /// Shading normal, facing the incoming ray's side
-    n: V3,
-    /// Geometric normal, facing the incoming ray's side
-    ng: V3,
-    /// Surface / fibre tangent (curves: along the curve); UV ∂P/∂u on UV-mapped triangles
-    tangent: V3,
-    /// UV ∂P/∂v on UV-mapped triangles, else n × tangent
-    bitangent: V3,
-    /// The ray hit the outside (front face) of the surface
-    front: bool,
-    /// Hit on a curve ribbon
-    curve: bool,
-    /// Interpolated texture coordinates
-    uv: [f32; 2],
-    /// UV units per world unit at the hit (for texture footprints)
-    uv_density: f32,
-    surf: Surf,
-}
+/// A hit, fully described (see [`ShadingPoint`]).
+type Hit = ShadingPoint;
 
 /// Procedural sky used as the environment light when no HDRI is loaded,
 /// so sky lighting goes through the same importance-sampled path as HDRIs.
@@ -256,49 +232,63 @@ impl<'a> Tracer<'a> {
             let p = ray.origin + ray.direction * best_t;
             let inst = &self.scene.instances[ii as usize];
             let blas = &self.scene.blas[inst.blas as usize];
+            let part = blas.part_of(j);
             let slot = self
                 .scene
                 .material_maps
                 .get(inst.map as usize)
-                .and_then(|m| m.get(blas.part_of(j) as usize))
+                .and_then(|m| m.get(part as usize))
                 .copied()
                 .unwrap_or(HIDDEN);
             // Shading data only for the final hit; instanced hits go back to world
-            // space through the inverse-transpose
-            if inst.identity {
+            // space (normals through the inverse-transpose, directions through the transform)
+            let (po, sf, n, ng, tangent, bitangent, dpdu, dpdv, uv_density) = if inst.identity {
                 let sf = blas.surface(j, &p, u, v, &ray.direction);
-                Hit {
-                    t: best_t,
-                    p,
-                    n: sf.n,
-                    ng: sf.ng,
-                    tangent: sf.tangent,
-                    bitangent: sf.bitangent,
-                    front: true,
-                    curve: sf.curve,
-                    uv: sf.uv,
-                    uv_density: sf.uv_density,
-                    surf: Surf::Mat(slot),
-                }
+                (p, sf, sf.n, sf.ng, sf.tangent, sf.bitangent, sf.dpdu, sf.dpdv, sf.uv_density)
             } else {
                 let pl = inst.inv.point(&p);
                 let dl = inst.inv.vector(&ray.direction).normalize();
                 let nm = inst.inv.m.transpose();
                 let sf = blas.surface(j, &pl, u, v, &dl);
-                Hit {
-                    t: best_t,
-                    p,
-                    n: (nm * sf.n).normalize(),
-                    ng: (nm * sf.ng).normalize(),
-                    // Tangents are directions: they transform with the object→world matrix
-                    tangent: inst.xf.vector(&sf.tangent).normalize(),
-                    bitangent: inst.xf.vector(&sf.bitangent).normalize(),
-                    front: true,
-                    curve: sf.curve,
-                    uv: sf.uv,
-                    uv_density: sf.uv_density * len,
-                    surf: Surf::Mat(slot),
-                }
+                (
+                    pl,
+                    sf,
+                    (nm * sf.n).normalize(),
+                    (nm * sf.ng).normalize(),
+                    inst.xf.vector(&sf.tangent).normalize(),
+                    inst.xf.vector(&sf.bitangent).normalize(),
+                    inst.xf.vector(&sf.dpdu),
+                    inst.xf.vector(&sf.dpdv),
+                    sf.uv_density * len,
+                )
+            };
+            Hit {
+                p,
+                po,
+                n,
+                ns: n,
+                ng,
+                tangent,
+                bitangent,
+                dpdu,
+                dpdv,
+                front: true,
+                curve: sf.curve,
+                uv: sf.uv,
+                bu: u,
+                bv: v,
+                uv_density,
+                uv_footprint: 0.0,
+                ro: ray.origin,
+                rd: ray.direction,
+                t: best_t,
+                instance: inst.id,
+                geometry: inst.blas,
+                part,
+                primitive: j,
+                surf: Surf::Mat(slot),
+                object_to_world: inst.xf,
+                world_to_object: inst.inv,
             }
         });
 
@@ -306,18 +296,34 @@ impl<'a> Tracer<'a> {
         if self.s.ground && ray.direction.y.abs() > 1e-8 {
             let t = (self.ground_y - ray.origin.y) / ray.direction.y;
             if t > 0.0 && t < best_t {
+                let p = ray.origin + ray.direction * t;
                 hit = Some(Hit {
-                    t,
-                    p: ray.origin + ray.direction * t,
+                    p,
+                    po: p,
                     n: V3::y(),
+                    ns: V3::y(),
                     ng: V3::y(),
                     tangent: V3::x(),
                     bitangent: V3::z(),
+                    dpdu: V3::zeros(),
+                    dpdv: V3::zeros(),
                     front: true,
                     curve: false,
                     uv: [0.0, 0.0],
+                    bu: 0.0,
+                    bv: 0.0,
                     uv_density: 0.0,
+                    uv_footprint: 0.0,
+                    ro: ray.origin,
+                    rd: ray.direction,
+                    t,
+                    instance: u32::MAX,
+                    geometry: u32::MAX,
+                    part: 0,
+                    primitive: 0,
                     surf: Surf::Ground,
+                    object_to_world: Affine::identity(),
+                    world_to_object: Affine::identity(),
                 });
             }
         }
@@ -330,6 +336,8 @@ impl<'a> Tracer<'a> {
             if h.n.dot(&h.ng) < 0.0 {
                 h.n = -h.n;
             }
+            h.ns = h.n;
+            Self::orthonormalize_frame(&mut h);
             h
         })
     }
@@ -374,44 +382,34 @@ impl<'a> Tracer<'a> {
         self.occluded_dist(origin, dir, f32::INFINITY, stats)
     }
 
-    /// Material at a hit. `cone_width` = world-space width of the ray cone at the
-    /// hit; with the UV density it gives the texture footprint for mip selection.
-    /// Per-hit data for shading programs: uv, footprint, position, the shading
-    /// normal and a UV-aligned tangent frame orthonormalized against it, and the
-    /// ray direction.
-    fn eval_context(h: &Hit, cone_width: f32, dir: &V3) -> EvalContext {
+    /// Make the UV tangent frame orthonormal to the shading normal, keeping the
+    /// bitangent's handedness (mirrored UVs).
+    fn orthonormalize_frame(h: &mut Hit) {
         let n = h.n;
         let mut t = h.tangent - n * n.dot(&h.tangent);
         if t.norm_squared() < 1e-12 {
             t = Frame::from_normal(n).t;
         }
         let t = t.normalize();
-        // Keep the bitangent's handedness (UV mirroring) while making it orthonormal
         let side = if n.cross(&t).dot(&h.bitangent) < 0.0 { -1.0 } else { 1.0 };
-        let b = n.cross(&t) * side;
-        EvalContext {
-            uv: h.uv,
-            footprint: cone_width * h.uv_density,
-            position: [h.p.x, h.p.y, h.p.z],
-            normal: [n.x, n.y, n.z],
-            tangent: [t.x, t.y, t.z],
-            bitangent: [b.x, b.y, b.z],
-            view: [dir.x, dir.y, dir.z],
-        }
+        h.tangent = t;
+        h.bitangent = n.cross(&t) * side;
     }
 
     /// The material at a hit, and (for closure materials) the network with its
     /// parameter values, from which the layered BSDF is built. A network driving
-    /// the shading normal (normal map) updates `h.n`.
-    fn shade(&self, h: &mut Hit, cone_width: f32, dir: &V3) -> (Material, Option<(&'a ShadingNetwork, Vec<[f32; 4]>)>) {
+    /// the shading normal (normal map) updates `h.n` (`h.ns` keeps the smooth one).
+    /// `cone_width` is the ray cone's world-space width at the hit; with the UV
+    /// density it gives the texture footprint (`h.uv_footprint`) for mip selection.
+    fn shade(&self, h: &mut Hit, cone_width: f32) -> (Material, Option<(&'a ShadingNetwork, Vec<[f32; 4]>)>) {
+        h.uv_footprint = cone_width * h.uv_density;
         match h.surf {
             Surf::Mat(i) => {
                 let mut m = self.materials.get(i as usize).copied().unwrap_or_default();
                 if let Some(Some(net)) = self.networks.get(i as usize) {
-                    let ctx = Self::eval_context(h, cone_width, dir);
                     if let Some(surface) = net.surface() {
                         // Run even without textures: the closure structure lives in the program
-                        let outs = net.run_outputs(&ctx);
+                        let outs = net.run_outputs(h);
                         if let Some(o) = surface.opacity {
                             m.geometry_opacity = outs.get(o as usize).map_or(1.0, |v| v[0]);
                         }
@@ -419,12 +417,13 @@ impl<'a> Tracer<'a> {
                     }
                     // Texture/node network overrides its bound parameters at this hit
                     if self.s.textures {
-                        if let Some(nm) = net.apply(&mut m, &ctx) {
+                        if let Some(nm) = net.apply(&mut m, h) {
                             let n = V3::new(nm[0], nm[1], nm[2]);
                             if n.norm_squared() > 1e-12 {
                                 // Normal map: keep it on the viewer's side of the surface
                                 let n = n.normalize();
                                 h.n = if n.dot(&h.ng) < 0.0 { -n } else { n };
+                                Self::orthonormalize_frame(h);
                             }
                         }
                     }

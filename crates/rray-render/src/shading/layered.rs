@@ -27,6 +27,7 @@
 use super::fresnel::{self, FilmBase};
 use super::microfacet::{self, Ggx};
 use super::tables::tables;
+use super::point::LobeClass;
 use super::{diffuse, fuzz, Frame};
 use crate::geom::V3;
 use rray_shade::{Closure, Scatter, Surface, V4};
@@ -370,8 +371,8 @@ impl Layered {
     }
 
     /// Sample a lobe by probability, then a direction from it. Returns the local
-    /// direction and whether the chosen lobe is near-specular.
-    pub fn sample(&self, u: [f32; 4]) -> Option<(V3, bool)> {
+    /// direction, whether the chosen lobe is near-specular, and its class.
+    pub fn sample(&self, u: [f32; 4]) -> Option<(V3, bool, LobeClass)> {
         if self.n == 0 {
             return None;
         }
@@ -391,7 +392,13 @@ impl Layered {
             Kind::Dielectric { ggx, .. } | Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => ggx.ax.max(ggx.ay) < 0.01,
             _ => false,
         };
-        Some((wi, specular))
+        let class = match kind {
+            Kind::Diffuse { .. } | Kind::Sheen { .. } => LobeClass::Diffuse,
+            Kind::Translucent { .. } => LobeClass::Transmission,
+            _ if wi.z < 0.0 => LobeClass::Transmission,
+            _ => LobeClass::Glossy,
+        };
+        Some((wi, specular, class))
     }
 
     fn lobe_eval(kind: &Kind, wo: &V3, wi: &V3) -> V3 {

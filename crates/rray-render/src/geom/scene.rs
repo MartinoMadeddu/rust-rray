@@ -6,7 +6,7 @@ use crate::accel::FlatBvh;
 use crate::shading::network::ShadingNetwork;
 use crate::shading::Material;
 use super::{bounds_of, Blas, Affine, Instance, InstancingInput, HIDDEN, P3};
-use super::instance::make_instance;
+use super::instance::{make_instance, INSTANCED};
 use rayon::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -142,7 +142,7 @@ impl Scene {
         let mut instances: Vec<Instance> = objects
             .iter()
             .enumerate()
-            .filter_map(|(i, (_, _, xf))| make_instance(&blas, &maps, i as u32, i as u32, xf.as_ref().map(Affine::from_rows)))
+            .filter_map(|(i, (id, _, xf))| make_instance(&blas, &maps, i as u32, i as u32, *id, xf.as_ref().map(Affine::from_rows)))
             .collect();
         drop(objects);
 
@@ -160,7 +160,10 @@ impl Scene {
             let usd: Vec<Instance> = input
                 .instances
                 .par_iter()
-                .filter_map(|d| make_instance(&blas, &maps, d.blas + bb, d.map + mb, Some(Affine::from_rows(&d.xform))))
+                .enumerate()
+                .filter_map(|(n, d)| {
+                    make_instance(&blas, &maps, d.blas + bb, d.map + mb, INSTANCED | n as u32, Some(Affine::from_rows(&d.xform)))
+                })
                 .collect();
             scene.usd_instances = usd.len();
             scene.instanced_triangles = usd.iter().map(|i| blas[i.blas as usize].triangles).sum();
