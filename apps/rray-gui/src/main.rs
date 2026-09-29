@@ -39,10 +39,10 @@ fn main() -> Result<(), eframe::Error> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 900.0])
-            .with_title("BVH Raytracer"),
+            .with_title("Rray Render - gui"),
         ..Default::default()
     };
-    eframe::run_native("BVH Raytracer", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("Rray Render - gui", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
 
 /// Messages from background workers back to the UI thread.

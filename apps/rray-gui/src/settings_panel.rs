@@ -119,7 +119,7 @@ impl App {
             ui.selectable_value(&mut self.settings.mode, RenderMode::NodeHeatmap, "Node heatmap")
                 .on_hover_text("BVH nodes visited per camera ray");
         });
-        ui.add(egui::Slider::new(&mut self.settings.spp, 1..=64).text("Samples / pixel"));
+        ui.add(egui::Slider::new(&mut self.settings.spp, 1..=256).text("Samples / pixel"));
         ui.add(egui::Slider::new(&mut self.settings.max_bounces, 0..=8).text("Max bounces"));
         ui.checkbox(&mut self.settings.shadows, "Shadows");
         ui.checkbox(&mut self.settings.ground, "Ground plane");
