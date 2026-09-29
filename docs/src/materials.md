@@ -174,9 +174,13 @@ and path regularization applies to their microfacet lobes like it does for OpenP
 `open_pbr_surface`, `standard_surface` and `UsdPreviewSurface` keep using the OpenPBR model
 above.
 
+**Per-lobe normals:** a lobe whose `normal` input is connected (typically a `normalmap`) gets its
+own shading frame. It's evaluated and sampled in that frame, bent just enough toward the
+surface normal that the view direction stays above it, so glaze, metal and dust can each carry
+their own detail.
+
 Current approximations: Burley and subsurface use the EON lobe; generalized-Schlick
-transmission isn't supported yet; per-lobe normal inputs (normal maps) are ignored until
-normal mapping lands, so every lobe uses the surface's shading normal.
+transmission isn't supported yet.
 
 ## Converting other shading models
 

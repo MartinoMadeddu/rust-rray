@@ -6,14 +6,21 @@
 //! * Compound nodes (defined in the library as graphs of other nodes) are
 //!   inlined, with their interface inputs bound to the instance's inputs.
 //!
-//! Natively implemented nodes (phase 1): `constant`, `texcoord`,
-//! `geompropvalue` (vector2), `UsdPrimvarReader` (vector2), `image`,
-//! `tiledimage`, `UsdUVTexture`, `add`, `subtract`, `multiply`, `divide`,
-//! `min`, `max`, `mix`, `extract`, `dot`, `convert`, `place2d`, `UsdTransform2d`.
+//! Natively implemented nodes: `constant`, `texcoord`, `geompropvalue` /
+//! `UsdPrimvarReader` (vector2), `image`, `tiledimage`, `UsdUVTexture`, `add`,
+//! `subtract`, `multiply`, `divide`, `min`, `max`, `mix`, `extract`, `dot`,
+//! `convert`, `place2d`, `UsdTransform2d`; math (`absval`, `floor`, `ceil`,
+//! `round`, `sign`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `asin`, `acos`,
+//! `atan2`, `power`, `safepower`, `modulo`, `invert`, `clamp`, `smoothstep`,
+//! `remap`, `range`, `contrast`); vectors (`dotproduct`, `crossproduct`,
+//! `normalize`, `magnitude`, `distance`, `combine2/3/4`, `luminance`);
+//! conditionals (`ifgreater`, `ifgreatereq`, `ifequal`); geometry (`position`,
+//! `normal`, `tangent`, `bitangent`, `viewdirection`); `normalmap`;
+//! `artistic_ior`. Closure nodes are compiled by [`compile_surface`].
 
 use std::collections::{BTreeMap, HashMap};
 
-use rray_shade::{Address, Closure, Op, Out, Program, Reg, Scatter, Surface, TextureSlot, V4};
+use rray_shade::{Address, Binary, Closure, Cmp, Geom, Op, Out, Program, Reg, Scatter, Surface, TextureSlot, Unary, V4};
 
 use crate::graph::{Graph, Input, Node, Value};
 use crate::library::Library;
@@ -123,6 +130,18 @@ fn channel(output: Option<&str>) -> Option<u8> {
         "b" | "z" | "outb" | "outz" => Some(2),
         "a" | "w" | "outa" | "outw" => Some(3),
         _ => None,
+    }
+}
+
+/// Components a vector node works on, from its type signature (default 3).
+fn vec_width(node: &Node) -> u8 {
+    let sig = node.nodedef.as_deref().unwrap_or(&node.ty);
+    if sig.contains("vector2") {
+        2
+    } else if sig.contains("vector4") || sig.contains("color4") {
+        4
+    } else {
+        3
     }
 }
 
@@ -302,7 +321,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn node(&mut self, scope: &Scope, node: &Node, output: Option<&str>) -> Option<Val> {
-        let native = self.native(scope, node);
+        let native = self.native(scope, node, output);
         match native {
             Some(Some(v)) => match channel(output) {
                 Some(ch) => Some(self.extract(v, ch)),
@@ -370,6 +389,20 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// A lobe's `normal` input, only when connected (e.g. to a normal map); `None`
+    /// means the surface's shading normal.
+    fn lobe_normal(&mut self, scope: &Scope, node_name: &str, node: &Node) -> Option<Out> {
+        match node.inputs.get("normal") {
+            Some(i @ Input::Node { .. }) => {
+                let v = self.input(scope, i)?;
+                let r = self.reg(v);
+                self.prog.outputs.push((format!("{node_name}.normal"), r));
+                Some((self.prog.outputs.len() - 1) as Out)
+            }
+            _ => None,
+        }
+    }
+
     fn child_closure(&mut self, scope: &Scope, node: &Node, input: &str) -> Option<Closure> {
         match node.inputs.get(input) {
             Some(Input::Node { node: n, .. }) => self.closure(scope, n),
@@ -392,6 +425,7 @@ impl<'a> Compiler<'a> {
                 weight: self.param(scope, name, node, "weight", one),
                 color: self.param(scope, name, node, "color", grey),
                 roughness: self.param(scope, name, node, "roughness", [0.0; 4]),
+                normal: self.lobe_normal(scope, name, node),
             }),
             "dielectric_bsdf" => Some(Closure::Dielectric {
                 weight: self.param(scope, name, node, "weight", one),
@@ -401,6 +435,7 @@ impl<'a> Compiler<'a> {
                 scatter: scatter(self),
                 film_thickness: self.param(scope, name, node, "thinfilm_thickness", [0.0; 4]),
                 film_ior: self.param(scope, name, node, "thinfilm_ior", [1.5; 4]),
+                normal: self.lobe_normal(scope, name, node),
             }),
             "conductor_bsdf" => Some(Closure::Conductor {
                 weight: self.param(scope, name, node, "weight", one),
@@ -410,6 +445,7 @@ impl<'a> Compiler<'a> {
                 roughness: self.param(scope, name, node, "roughness", alpha),
                 film_thickness: self.param(scope, name, node, "thinfilm_thickness", [0.0; 4]),
                 film_ior: self.param(scope, name, node, "thinfilm_ior", [1.5; 4]),
+                normal: self.lobe_normal(scope, name, node),
             }),
             "generalized_schlick_bsdf" => Some(Closure::Schlick {
                 weight: self.param(scope, name, node, "weight", one),
@@ -418,19 +454,23 @@ impl<'a> Compiler<'a> {
                 exponent: self.param(scope, name, node, "exponent", [5.0; 4]),
                 roughness: self.param(scope, name, node, "roughness", alpha),
                 scatter: scatter(self),
+                normal: self.lobe_normal(scope, name, node),
             }),
             "sheen_bsdf" => Some(Closure::Sheen {
                 weight: self.param(scope, name, node, "weight", one),
                 color: self.param(scope, name, node, "color", one),
                 roughness: self.param(scope, name, node, "roughness", [0.3; 4]),
+                normal: self.lobe_normal(scope, name, node),
             }),
             "translucent_bsdf" => Some(Closure::Translucent {
                 weight: self.param(scope, name, node, "weight", one),
                 color: self.param(scope, name, node, "color", one),
+                normal: self.lobe_normal(scope, name, node),
             }),
             "subsurface_bsdf" => Some(Closure::Subsurface {
                 weight: self.param(scope, name, node, "weight", one),
                 color: self.param(scope, name, node, "color", grey),
+                normal: self.lobe_normal(scope, name, node),
             }),
             "layer" => {
                 let top = self.child_closure(scope, node, "top");
@@ -482,7 +522,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// `None` = not a native node; `Some(None)` = native but an input failed.
-    fn native(&mut self, scope: &Scope, node: &Node) -> Option<Option<Val>> {
+    fn native(&mut self, scope: &Scope, node: &Node, output: Option<&str>) -> Option<Option<Val>> {
         let z = [0.0f32; 4];
         let one = [1.0f32; 4];
         let r = match node.category.as_str() {
@@ -552,9 +592,349 @@ impl<'a> Compiler<'a> {
                 let rot = self.get_f(scope, node, "rotation", 0.0);
                 Some(self.affine2(v, affine([0.0, 0.0], s, rot, t)))
             }
+            // ---- math ----
+            cat @ ("absval" | "floor" | "ceil" | "round" | "sign" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tan" | "asin"
+            | "acos") => {
+                let f = match cat {
+                    "absval" => Unary::Abs,
+                    "floor" => Unary::Floor,
+                    "ceil" => Unary::Ceil,
+                    "round" => Unary::Round,
+                    "sign" => Unary::Sign,
+                    "sqrt" => Unary::Sqrt,
+                    "exp" => Unary::Exp,
+                    "ln" => Unary::Ln,
+                    "sin" => Unary::Sin,
+                    "cos" => Unary::Cos,
+                    "tan" => Unary::Tan,
+                    "asin" => Unary::Asin,
+                    _ => Unary::Acos,
+                };
+                self.get(scope, node, "in", z).map(|v| self.unary(f, v))
+            }
+            cat @ ("power" | "safepower" | "modulo" | "atan2") => {
+                let (f, d1, d2) = match cat {
+                    "power" => (Binary::Pow, z, one),
+                    "safepower" => (Binary::SafePow, z, one),
+                    "modulo" => (Binary::Mod, z, one),
+                    _ => (Binary::Atan2, z, one),
+                };
+                match (self.get(scope, node, "in1", d1), self.get(scope, node, "in2", d2)) {
+                    (Some(a), Some(b)) => Some(self.binary(f, a, b)),
+                    _ => None,
+                }
+            }
+            "invert" => match (self.get(scope, node, "amount", one), self.get(scope, node, "in", z)) {
+                (Some(a), Some(x)) => Some(self.bin(Bin::Sub, a, x)),
+                _ => None,
+            },
+            "clamp" | "smoothstep" => {
+                let smooth = node.category == "smoothstep";
+                let x = self.get(scope, node, "in", z);
+                let lo = self.get(scope, node, "low", z);
+                let hi = self.get(scope, node, "high", one);
+                match (x, lo, hi) {
+                    (Some(x), Some(lo), Some(hi)) => Some(self.ternary(smooth, x, lo, hi)),
+                    _ => None,
+                }
+            }
+            "remap" | "range" => self.remap_node(scope, node),
+            "contrast" => self.contrast_node(scope, node),
+            // ---- vectors ----
+            "dotproduct" => {
+                let n = vec_width(node);
+                match (self.get(scope, node, "in1", z), self.get(scope, node, "in2", z)) {
+                    (Some(a), Some(b)) => Some(self.dot(a, b, n)),
+                    _ => None,
+                }
+            }
+            "crossproduct" => match (self.get(scope, node, "in1", z), self.get(scope, node, "in2", z)) {
+                (Some(a), Some(b)) => Some(self.cross(a, b)),
+                _ => None,
+            },
+            "normalize" => {
+                let n = vec_width(node);
+                self.get(scope, node, "in", z).map(|v| self.normalize(v, n))
+            }
+            "magnitude" => {
+                let n = vec_width(node);
+                self.get(scope, node, "in", z).map(|v| self.length(v, n))
+            }
+            "distance" => {
+                let n = vec_width(node);
+                match (self.get(scope, node, "in1", z), self.get(scope, node, "in2", z)) {
+                    (Some(a), Some(b)) => {
+                        let d = self.bin(Bin::Sub, a, b);
+                        Some(self.length(d, n))
+                    }
+                    _ => None,
+                }
+            }
+            cat @ ("combine2" | "combine3" | "combine4") => self.combine_node(scope, node, cat),
+            "luminance" => self.luminance_node(scope, node),
+            // ---- conditionals: value1 ⋄ value2 ? in1 : in2 ----
+            cat @ ("ifgreater" | "ifgreatereq" | "ifequal") => self.conditional_node(scope, node, cat),
+            // ---- geometry data (world space) ----
+            "position" => Some(self.geom(scope, Geom::Position)),
+            "normal" => Some(self.geom(scope, Geom::Normal)),
+            "tangent" => Some(self.geom(scope, Geom::Tangent)),
+            "bitangent" => Some(self.geom(scope, Geom::Bitangent)),
+            "viewdirection" => Some(self.geom(scope, Geom::View)),
+            // ---- normal mapping (tangent space) ----
+            "normalmap" => self.normalmap_node(scope, node),
+            // ---- conductor IOR from artist colours (two outputs) ----
+            "artistic_ior" => self.artistic_ior_node(scope, node, output),
             _ => return None,
         };
         Some(r)
+    }
+
+    // ----- node bodies whose inputs may fail (`?` = input failed) ---------
+
+    fn remap_node(&mut self, scope: &Scope, node: &Node) -> Option<Val> {
+        let (z, one) = ([0.0f32; 4], [1.0f32; 4]);
+        let _ = (z, one);
+        let x = self.get(scope, node, "in", z)?;
+        let (il, ih) = (self.get(scope, node, "inlow", z)?, self.get(scope, node, "inhigh", one)?);
+        let (ol, oh) = (self.get(scope, node, "outlow", z)?, self.get(scope, node, "outhigh", one)?);
+        // t = (in − inlow) / (inhigh − inlow)
+        let num = self.bin(Bin::Sub, x, il);
+        let den = self.bin(Bin::Sub, ih, il);
+        let mut t = self.bin(Bin::Div, num, den);
+        if node.category == "range" {
+            // range: t^(1/gamma), optional clamp to [0, 1]
+            let gamma = self.get(scope, node, "gamma", one)?;
+            if gamma != Val::Const(one) {
+                let inv = self.bin(Bin::Div, Val::Const(one), gamma);
+                t = self.binary(Binary::Pow, t, inv);
+            }
+        }
+        let span = self.bin(Bin::Sub, oh, ol);
+        let scaled = self.bin(Bin::Mul, t, span);
+        let mut out = self.bin(Bin::Add, scaled, ol);
+        if node.category == "range" && self.get_f(scope, node, "doclamp", 0.0) != 0.0 {
+            out = self.ternary(false, out, ol, oh);
+        }
+        Some(out)
+    }
+
+    fn contrast_node(&mut self, scope: &Scope, node: &Node) -> Option<Val> {
+        let (z, one) = ([0.0f32; 4], [1.0f32; 4]);
+        let _ = (z, one);
+        // (in − pivot) · amount + pivot
+        let x = self.get(scope, node, "in", z)?;
+        let amount = self.get(scope, node, "amount", one)?;
+        let pivot = self.get(scope, node, "pivot", [0.5; 4])?;
+        let d = self.bin(Bin::Sub, x, pivot);
+        let s = self.bin(Bin::Mul, d, amount);
+        Some(self.bin(Bin::Add, s, pivot))
+    }
+
+    fn combine_node(&mut self, scope: &Scope, node: &Node, cat: &str) -> Option<Val> {
+        let (z, one) = ([0.0f32; 4], [1.0f32; 4]);
+        let _ = (z, one);
+        let count = match cat {
+            "combine2" => 2,
+            "combine3" => 3,
+            _ => 4,
+        };
+        let names = ["in1", "in2", "in3", "in4"];
+        let mut parts = [Val::Const(z); 4];
+        for (i, n) in names.iter().enumerate().take(count) {
+            parts[i] = self.get(scope, node, n, z)?;
+        }
+        if count == 3 {
+            parts[3] = Val::Const(one); // color3 / vector3 keep w = 1
+        }
+        Some(self.combine(parts))
+    }
+
+    fn luminance_node(&mut self, scope: &Scope, node: &Node) -> Option<Val> {
+        let (z, one) = ([0.0f32; 4], [1.0f32; 4]);
+        let _ = (z, one);
+        let x = self.get(scope, node, "in", z)?;
+        let coeffs = self.get(scope, node, "lumacoeffs", [0.272_228_7, 0.674_081_8, 0.053_689_5, 0.0])?;
+        Some(self.dot(x, coeffs, 3))
+    }
+
+    fn conditional_node(&mut self, scope: &Scope, node: &Node, cat: &str) -> Option<Val> {
+        let (z, one) = ([0.0f32; 4], [1.0f32; 4]);
+        let _ = (z, one);
+        let cmp = match cat {
+            "ifgreater" => Cmp::Greater,
+            "ifgreatereq" => Cmp::GreaterEq,
+            _ => Cmp::Equal,
+        };
+        let a = self.get(scope, node, "value1", one)?;
+        let b = self.get(scope, node, "value2", z)?;
+        let t = self.get(scope, node, "in1", z)?;
+        let f = self.get(scope, node, "in2", z)?;
+        Some(self.select(cmp, a, b, t, f))
+    }
+
+    fn normalmap_node(&mut self, scope: &Scope, node: &Node) -> Option<Val> {
+        let (z, one) = ([0.0f32; 4], [1.0f32; 4]);
+        let _ = (z, one);
+        let texel = self.get(scope, node, "in", [0.5, 0.5, 1.0, 0.0])?;
+        let scale = self.get(scope, node, "scale", one)?;
+        let normal = match node.inputs.get("normal") {
+            Some(i) => self.input(scope, i)?,
+            None => self.geom(scope, Geom::Normal),
+        };
+        let tangent = match node.inputs.get("tangent") {
+            Some(i) => self.input(scope, i)?,
+            None => self.geom(scope, Geom::Tangent),
+        };
+        let bitangent = match node.inputs.get("bitangent") {
+            Some(i) => self.input(scope, i)?,
+            None => self.geom(scope, Geom::Bitangent),
+        };
+        let (texel, scale, normal, tangent, bitangent) =
+            (self.reg(texel), self.reg(scale), self.reg(normal), self.reg(tangent), self.reg(bitangent));
+        let dst = self.alloc();
+        self.prog.ops.push(Op::NormalMap { dst, texel, scale, normal, tangent, bitangent });
+        Some(Val::Reg(dst))
+    }
+
+    fn artistic_ior_node(&mut self, scope: &Scope, node: &Node, output: Option<&str>) -> Option<Val> {
+        let (z, one) = ([0.0f32; 4], [1.0f32; 4]);
+        let _ = (z, one);
+        let refl = self.get(scope, node, "reflectivity", [0.944, 0.776, 0.373, 0.0])?;
+        let edge = self.get(scope, node, "edge_color", [0.998, 0.981, 0.751, 0.0])?;
+        let want_ext = output == Some("extinction");
+        Some(match (refl, edge) {
+            (Val::Const(r), Val::Const(g)) => {
+                let mut ior = [0.0f32; 4];
+                let mut ext = [0.0f32; 4];
+                for i in 0..3 {
+                    let (n, k) = rray_shade::artistic_ior(r[i], g[i]);
+                    ior[i] = n;
+                    ext[i] = k;
+                }
+                Val::Const(if want_ext { ext } else { ior })
+            }
+            (r, g) => {
+                let (reflectivity, edge) = (self.reg(r), self.reg(g));
+                let (dst_ior, dst_ext) = (self.alloc(), self.alloc());
+                self.prog.ops.push(Op::ArtisticIor { dst_ior, dst_ext, reflectivity, edge });
+                Val::Reg(if want_ext { dst_ext } else { dst_ior })
+            }
+        })
+    }
+
+    // ----- fold-aware emitters for the phase-2 instructions ---------------
+
+    fn unary(&mut self, f: Unary, v: Val) -> Val {
+        match v {
+            Val::Const(c) => Val::Const(c.map(|x| f.apply(x))),
+            Val::Reg(src) => {
+                let dst = self.alloc();
+                self.prog.ops.push(Op::Unary { dst, src, f });
+                Val::Reg(dst)
+            }
+        }
+    }
+
+    fn binary(&mut self, f: Binary, a: Val, b: Val) -> Val {
+        if let (Val::Const(x), Val::Const(y)) = (a, b) {
+            return Val::Const(map2(x, y, |p, q| f.apply(p, q)));
+        }
+        let (a, b) = (self.reg(a), self.reg(b));
+        let dst = self.alloc();
+        self.prog.ops.push(Op::Binary { dst, a, b, f });
+        Val::Reg(dst)
+    }
+
+    /// clamp (smooth = false) or smoothstep (smooth = true) of x between lo and hi.
+    fn ternary(&mut self, smooth: bool, x: Val, lo: Val, hi: Val) -> Val {
+        if let (Val::Const(x), Val::Const(l), Val::Const(h)) = (x, lo, hi) {
+            return Val::Const(std::array::from_fn(|i| {
+                if smooth {
+                    rray_shade::smoothstep(l[i], h[i], x[i])
+                } else {
+                    x[i].max(l[i]).min(h[i])
+                }
+            }));
+        }
+        let (x, lo, hi) = (self.reg(x), self.reg(lo), self.reg(hi));
+        let dst = self.alloc();
+        self.prog.ops.push(if smooth { Op::Smoothstep { dst, x, lo, hi } } else { Op::Clamp { dst, x, lo, hi } });
+        Val::Reg(dst)
+    }
+
+    fn dot(&mut self, a: Val, b: Val, n: u8) -> Val {
+        if let (Val::Const(x), Val::Const(y)) = (a, b) {
+            let d: f32 = (0..n as usize).map(|i| x[i] * y[i]).sum();
+            return Val::Const([d; 4]);
+        }
+        let (a, b) = (self.reg(a), self.reg(b));
+        let dst = self.alloc();
+        self.prog.ops.push(Op::Dot { dst, a, b, n });
+        Val::Reg(dst)
+    }
+
+    fn cross(&mut self, a: Val, b: Val) -> Val {
+        if let (Val::Const(x), Val::Const(y)) = (a, b) {
+            return Val::Const([x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0], 0.0]);
+        }
+        let (a, b) = (self.reg(a), self.reg(b));
+        let dst = self.alloc();
+        self.prog.ops.push(Op::Cross { dst, a, b });
+        Val::Reg(dst)
+    }
+
+    fn normalize(&mut self, v: Val, n: u8) -> Val {
+        match v {
+            Val::Const(c) => Val::Const(rray_shade::normalize_n(c, n)),
+            Val::Reg(src) => {
+                let dst = self.alloc();
+                self.prog.ops.push(Op::Normalize { dst, src, n });
+                Val::Reg(dst)
+            }
+        }
+    }
+
+    fn length(&mut self, v: Val, n: u8) -> Val {
+        match v {
+            Val::Const(c) => Val::Const([(0..n as usize).map(|i| c[i] * c[i]).sum::<f32>().sqrt(); 4]),
+            Val::Reg(src) => {
+                let dst = self.alloc();
+                self.prog.ops.push(Op::Length { dst, src, n });
+                Val::Reg(dst)
+            }
+        }
+    }
+
+    fn select(&mut self, cmp: Cmp, a: Val, b: Val, t: Val, f: Val) -> Val {
+        if let (Val::Const(x), Val::Const(y)) = (a, b) {
+            return if cmp.test(x[0], y[0]) { t } else { f };
+        }
+        let (a, b, t, f) = (self.reg(a), self.reg(b), self.reg(t), self.reg(f));
+        let dst = self.alloc();
+        self.prog.ops.push(Op::Select { dst, a, b, cmp, t, f });
+        Val::Reg(dst)
+    }
+
+    fn combine(&mut self, p: [Val; 4]) -> Val {
+        if let [Val::Const(x), Val::Const(y), Val::Const(z), Val::Const(w)] = p {
+            return Val::Const([x[0], y[0], z[0], w[0]]);
+        }
+        let [x, y, z, w] = p.map(|v| self.reg(v));
+        let dst = self.alloc();
+        self.prog.ops.push(Op::Combine { dst, x, y, z, w });
+        Val::Reg(dst)
+    }
+
+    /// Hit data, read once per scope.
+    fn geom(&mut self, scope: &Scope, what: Geom) -> Val {
+        let key = (scope.id, format!("\u{1}geom:{what:?}"), String::new());
+        if let Some(Some(v)) = self.memo.get(&key) {
+            return *v;
+        }
+        let dst = self.alloc();
+        self.prog.ops.push(Op::Geom { dst, what });
+        self.memo.insert(key, Some(Val::Reg(dst)));
+        Val::Reg(dst)
     }
 
     /// `image`, `tiledimage` and `UsdUVTexture`.
@@ -694,6 +1074,59 @@ fn affine(pivot: [f32; 2], scale: [f32; 2], rot_deg: f32, t: [f32; 2]) -> [f32; 
 mod tests {
     use super::*;
     use crate::document::Document;
+
+    /// Compile a one-output graph given as `.mtlx` text and run it at uv (0.25, 0.5).
+    fn eval_mtlx(xml: &str) -> V4 {
+        use rray_shade::{Context, TextureSampler};
+        struct NoTex;
+        impl TextureSampler for NoTex {
+            fn sample(&self, _: u32, _: [f32; 2], _: f32) -> Option<V4> {
+                None
+            }
+        }
+        let doc = Document::parse(xml).expect("parses");
+        let out = Input::Node { node: "out".into(), output: None };
+        let c = compile(&doc.root, &[("value".into(), out)], None, &|f: &str| f.to_string());
+        let mut v = [0.0; 4];
+        let ctx = Context {
+            uv: [0.25, 0.5],
+            normal: [0.0, 0.0, 1.0],
+            tangent: [1.0, 0.0, 0.0],
+            bitangent: [0.0, 1.0, 0.0],
+            ..Context::default()
+        };
+        c.program.run(&ctx, &NoTex, |_, x| v = x);
+        v
+    }
+
+    #[test]
+    fn phase2_math_nodes() {
+        // remap(texcoord.x = 0.25 from [0,1] to [2,4]) = 2.5
+        let v = eval_mtlx(r#"<materialx version="1.39">
+            <texcoord name="tc" type="vector2"/>
+            <extract name="u" type="float"><input name="in" type="vector2" nodename="tc"/><input name="index" type="integer" value="0"/></extract>
+            <remap name="out" type="float"><input name="in" type="float" nodename="u"/>
+              <input name="outlow" type="float" value="2"/><input name="outhigh" type="float" value="4"/></remap>
+        </materialx>"#);
+        assert!((v[0] - 2.5).abs() < 1e-6, "{v:?}");
+        // clamp(contrast(0.25, amount 2, pivot 0.5) = 0, 0.1, 1) = 0.1
+        let v = eval_mtlx(r#"<materialx version="1.39">
+            <texcoord name="tc" type="vector2"/>
+            <extract name="u" type="float"><input name="in" type="vector2" nodename="tc"/><input name="index" type="integer" value="0"/></extract>
+            <contrast name="c" type="float"><input name="in" type="float" nodename="u"/><input name="amount" type="float" value="2"/></contrast>
+            <clamp name="out" type="float"><input name="in" type="float" nodename="c"/><input name="low" type="float" value="0.1"/></clamp>
+        </materialx>"#);
+        assert!((v[0] - 0.1).abs() < 1e-6, "{v:?}");
+    }
+
+    #[test]
+    fn normalmap_neutral_is_surface_normal() {
+        let v = eval_mtlx(r#"<materialx version="1.39">
+            <constant name="t" type="vector3"><input name="value" type="vector3" value="0.5, 0.5, 1"/></constant>
+            <normalmap name="out" type="vector3"><input name="in" type="vector3" nodename="t"/></normalmap>
+        </materialx>"#);
+        assert!((v[2] - 1.0).abs() < 1e-5 && v[0].abs() < 1e-5 && v[1].abs() < 1e-5, "{v:?}");
+    }
     use rray_shade::{Context, TextureSampler};
 
     struct Flat(V4);
@@ -705,7 +1138,7 @@ mod tests {
 
     fn run(p: &Program, tex: V4) -> Vec<(String, V4)> {
         let mut out = Vec::new();
-        p.run(&Context { uv: [0.25, 0.5], footprint: 0.0 }, &Flat(tex), |i, v| out.push((p.outputs[i].0.clone(), v)));
+        p.run(&Context { uv: [0.25, 0.5], footprint: 0.0, ..Context::default() }, &Flat(tex), |i, v| out.push((p.outputs[i].0.clone(), v)));
         out
     }
 

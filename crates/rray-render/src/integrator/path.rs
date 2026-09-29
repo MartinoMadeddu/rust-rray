@@ -98,7 +98,7 @@ impl<'a> Tracer<'a> {
             }
 
             cone_width += cone_spread * h.t;
-            let (mut mat, closure) = self.shade(&h, cone_width);
+            let (mut mat, closure) = self.shade(&mut h, cone_width, &ray.direction);
             if self.s.regularize && any_non_specular {
                 mat.regularize();
             }

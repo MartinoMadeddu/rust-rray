@@ -340,7 +340,7 @@ impl OpenPbrBsdf {
     pub fn prepare_layered(surface: &rray_shade::Surface, outs: &[rray_shade::V4], s: &State, regularize: bool) -> Self {
         let mut b = Self::prepare(&Material::default(), s, None, 0.5);
         b.n_lobes = 0;
-        let layered = Layered::build(surface, outs, b.wo, s.front, regularize);
+        let layered = Layered::build(surface, outs, b.wo, s.front, regularize, &b.frame);
         b.emission = surface
             .emission
             .and_then(|e| outs.get(e as usize))

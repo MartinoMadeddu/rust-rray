@@ -72,14 +72,22 @@ Natively implemented nodes so far:
 | channels | `extract`, output channels (`outr`, `outg`, …) |
 | passthrough | `dot`, `convert` |
 | placement | `place2d`, `UsdTransform2d` |
+| math | `absval`, `floor`, `ceil`, `round`, `sign`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `power`, `safepower`, `modulo`, `invert` |
+| ranges | `clamp`, `smoothstep`, `remap`, `range`, `contrast` |
+| vectors | `dotproduct`, `crossproduct`, `normalize`, `magnitude`, `distance`, `combine2`, `combine3`, `combine4`, `luminance` |
+| conditionals | `ifgreater`, `ifgreatereq`, `ifequal` |
+| geometry | `position`, `normal`, `tangent`, `bitangent`, `viewdirection` (world space) |
+| normal mapping | `normalmap` (tangent space, `scale`) |
+| conductor colours | `artistic_ior` (`ior` and `extinction` outputs) |
 
 Closure surfaces (`surface` with pbrlib BSDF nodes) compile the same way, into a closure tree
 plus the program computing its parameters. See
 [Materials › Closure materials](materials.md#materialx-closure-materials-layered-bsdf).
 
 With MaterialX's libraries available (see below), compound nodes built from these also work.
-The rest of the MaterialX standard library (math, colour, procedurals, geometry data, normal
-maps, closures) is being added in phases. Unknown nodes are listed in the import notes, and
+Still to come from the standard library: procedural noises and patterns, colour-space and
+colour-adjustment nodes (`hsvadjust`, `colorcorrect`, …), compositing, matrices, and
+`bump` / `heighttonormal`. Unknown nodes are listed in the import notes, and
 the parameter keeps its constant value.
 
 ### MaterialX libraries
@@ -98,6 +106,18 @@ is read directly with `rray-mtlx`, since USD composition can't open `.mtlx` laye
 references are currently found by reading `.usda` root layers.
 
 In the GUI, **Texture…** on an OBJ/STL object builds a one-image program bound to `base_color`.
+
+### Normal maps
+
+Normal maps are decoded in the **tangent space** of the surface's UVs. For every UV-mapped
+triangle the renderer computes ∂P/∂u and ∂P/∂v, and at each hit orthonormalizes them against
+the shading normal (keeping their handedness, so mirrored UVs work). `normalmap` then turns the
+texel into a world-space normal.
+
+- **OpenPBR-path materials:** UsdPreviewSurface and standard_surface `normal`, and
+  open_pbr_surface `geometry_normal`, replace the shading normal at the hit.
+- **Closure materials:** each lobe's `normal` input gives that lobe its own shading frame (see
+  [Closure materials](materials.md#materialx-closure-materials-layered-bsdf)).
 
 ## Texture coordinates on curves
 

@@ -184,6 +184,11 @@ impl<'s> Ctx<'s> {
                 None => {}
             }
         }
+        // Normal map: the surface's normal input drives the shading normal
+        let normal_input = if shader.category == "open_pbr_surface" { "geometry_normal" } else { "normal" };
+        if let Some(src @ mtlx::Input::Node { .. }) = shader.inputs.get(normal_input) {
+            bindings.push((NORMAL_OUTPUT.to_string(), src.clone()));
+        }
         let doc_ref = doc.clone();
         let resolve = move |f: &str| doc_ref.resolve_file(f);
         let network = if bindings.is_empty() {

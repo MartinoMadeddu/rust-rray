@@ -16,14 +16,39 @@ use crate::texturing::{AddressMode, Texture, TextureKey};
 
 pub type Nv = [f32; 4];
 
-/// Per-hit data a network can read.
-#[derive(Clone, Copy, Debug)]
+/// Per-hit data a network can read (vectors in world space).
+#[derive(Clone, Copy, Debug, Default)]
 pub struct EvalContext {
     /// Primary texture coordinates (USD `primvars:st`, OBJ `vt`)
     pub uv: [f32; 2],
     /// Width of the ray cone at the hit, in UV units (selects texture mip levels)
     pub footprint: f32,
+    pub position: [f32; 3],
+    /// Shading normal, facing the viewer
+    pub normal: [f32; 3],
+    /// Unit tangent / bitangent along the texture's u / v, orthogonal to `normal`
+    pub tangent: [f32; 3],
+    pub bitangent: [f32; 3],
+    /// Incoming ray direction (toward the surface)
+    pub view: [f32; 3],
 }
+
+impl EvalContext {
+    fn program_context(&self) -> Context {
+        Context {
+            uv: self.uv,
+            footprint: self.footprint,
+            position: self.position,
+            normal: self.normal,
+            tangent: self.tangent,
+            bitangent: self.bitangent,
+            view: self.view,
+        }
+    }
+}
+
+/// Output name that overrides the shading normal (OpenPBR `geometry_normal`).
+pub const NORMAL_OUTPUT: &str = "geometry_normal";
 
 /// OpenPBR parameters a network can drive (names = MaterialX/OpenPBR input names).
 macro_rules! params {
@@ -81,6 +106,8 @@ pub struct ShadingNetwork {
     params: Vec<Option<Param>>,
     /// Loaded texture per program texture slot
     textures: Vec<Option<Arc<Texture>>>,
+    /// Output index driving the shading normal (normal maps), if any
+    normal_out: Option<usize>,
 }
 
 fn address(a: Address) -> AddressMode {
@@ -111,7 +138,8 @@ impl ShadingNetwork {
     pub fn from_program(program: Program) -> Self {
         let params = program.outputs.iter().map(|(n, _)| Param::from_name(n)).collect();
         let textures = vec![None; program.textures.len()];
-        Self { program, params, textures }
+        let normal_out = if program.surface.is_none() { program.outputs.iter().position(|(n, _)| n == NORMAL_OUTPUT) } else { None };
+        Self { program, params, textures, normal_out }
     }
 
     /// One texture driving one parameter (used by the "Texture…" button).
@@ -129,11 +157,11 @@ impl ShadingNetwork {
             }],
             surface: None,
         };
-        Self { params: vec![Some(param)], textures: vec![Some(texture)], program }
+        Self { params: vec![Some(param)], textures: vec![Some(texture)], program, normal_out: None }
     }
 
     pub fn is_empty(&self) -> bool {
-        !self.params.iter().any(Option::is_some) && self.program.surface.is_none()
+        !self.params.iter().any(Option::is_some) && self.program.surface.is_none() && self.normal_out.is_none()
     }
 
     /// The closure surface (MaterialX pbrlib BSDF tree), if this is a closure material.
@@ -146,7 +174,7 @@ impl ShadingNetwork {
     pub fn run_outputs(&self, ctx: &EvalContext) -> Vec<Nv> {
         let slots = Slots { slots: &self.program.textures, textures: &self.textures };
         let mut outs = vec![[0.0f32; 4]; self.program.outputs.len()];
-        self.program.run(&Context { uv: ctx.uv, footprint: ctx.footprint }, &slots, |i, v| {
+        self.program.run(&ctx.program_context(), &slots, |i, v| {
             if let Some(o) = outs.get_mut(i) {
                 *o = v;
             }
@@ -155,14 +183,20 @@ impl ShadingNetwork {
     }
 
     /// Overwrite the bound parameters of `m` with the network's values at this hit.
-    pub fn apply(&self, m: &mut Material, ctx: &EvalContext) {
+    /// Returns the shading normal the network computes (normal map), if it drives one.
+    pub fn apply(&self, m: &mut Material, ctx: &EvalContext) -> Option<[f32; 3]> {
         let slots = Slots { slots: &self.program.textures, textures: &self.textures };
-        let params = &self.params;
-        self.program.run(&Context { uv: ctx.uv, footprint: ctx.footprint }, &slots, |i, v| {
+        let (params, normal_out) = (&self.params, self.normal_out);
+        let mut normal = None;
+        self.program.run(&ctx.program_context(), &slots, |i, v| {
             if let Some(Some(p)) = params.get(i) {
                 p.apply(m, v);
             }
+            if Some(i) == normal_out {
+                normal = Some([v[0], v[1], v[2]]);
+            }
         });
+        normal
     }
 
     /// Parameters this network drives.

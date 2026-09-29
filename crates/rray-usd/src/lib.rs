@@ -35,7 +35,7 @@ use rray_render::geom::curves::{Basis, CurveSt, Wrap};
 use rray_render::geom::{Blas, Geom, InstanceDesc, Part, PartBuilder, P3, V3};
 use rray_render::lights::{self, LightDesc, LightKind, Shape, Shaping};
 use rray_mtlx as mtlx;
-use rray_render::shading::network::{Nv, Param, ShadingNetwork};
+use rray_render::shading::network::{Nv, Param, ShadingNetwork, NORMAL_OUTPUT};
 use rray_render::shading::Material;
 use rray_render::texturing::{self, AddressMode, Texture, TextureKey};
 

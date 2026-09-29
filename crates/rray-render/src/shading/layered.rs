@@ -18,13 +18,16 @@
 //! (reflection, transmission or both, with thin film), rough conductor with exact
 //! complex-IOR Fresnel (and thin film), generalized Schlick, Charlie sheen,
 //! translucent. Approximations: Burley and subsurface use the EON diffuse lobe;
-//! generalized Schlick transmission is not supported yet (reflection only);
-//! per-lobe normal maps come in a later phase (all lobes use the shading normal).
+//! generalized Schlick transmission is not supported yet (reflection only).
+//!
+//! Per-lobe normals: a lobe whose `normal` input is connected (e.g. a normal
+//! map) gets its own shading frame; it's evaluated and sampled there, while the
+//! directions the integrator sees stay in the main shading frame.
 
 use super::fresnel::{self, FilmBase};
 use super::microfacet::{self, Ggx};
 use super::tables::tables;
-use super::{diffuse, fuzz};
+use super::{diffuse, fuzz, Frame};
 use crate::geom::V3;
 use rray_shade::{Closure, Scatter, Surface, V4};
 use std::f32::consts::PI;
@@ -55,6 +58,28 @@ struct Lobe {
     weight: V3,
     /// Sampling probability
     prob: f32,
+    /// The lobe's own frame (in main-frame coordinates) for a per-lobe normal
+    frame: Option<Frame>,
+    /// View direction in the lobe's frame
+    wo: V3,
+}
+
+impl Lobe {
+    #[inline]
+    fn to_lobe(&self, v: &V3) -> V3 {
+        match &self.frame {
+            Some(f) => f.to_local(v),
+            None => *v,
+        }
+    }
+
+    #[inline]
+    fn from_lobe(&self, v: &V3) -> V3 {
+        match &self.frame {
+            Some(f) => f.to_world(v),
+            None => *v,
+        }
+    }
 }
 
 /// A flattened closure tree at one shading point (local frame, z = normal).
@@ -133,16 +158,18 @@ impl Layered {
     /// the view direction in the local frame, `front` whether the ray hit the
     /// outside (dielectric IORs flip inside), `regularize` roughens microfacet
     /// lobes (path regularization).
-    pub fn build(surface: &Surface, outs: &[V4], wo: V3, front: bool, regularize: bool) -> Layered {
-        let empty = Lobe { kind: Kind::Translucent { color: V3::zeros() }, weight: V3::zeros(), prob: 0.0 };
+    /// `main` is the shading frame (world ↔ local), used to bring per-lobe
+    /// world-space normals into the local frame.
+    pub fn build(surface: &Surface, outs: &[V4], wo: V3, front: bool, regularize: bool, main: &Frame) -> Layered {
+        let empty = Lobe { kind: Kind::Translucent { color: V3::zeros() }, weight: V3::zeros(), prob: 0.0, frame: None, wo };
         let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0 };
         if let Some(c) = &surface.bsdf {
-            l.flatten(c, outs, V3::repeat(1.0), front, regularize);
+            l.flatten(c, outs, V3::repeat(1.0), front, regularize, main);
         }
         // Sampling probabilities from estimated reflectance at the view direction
         let mut total = 0.0;
         for i in 0..l.n {
-            let a = lum(&l.lobes[i].weight.component_mul(&l.albedo(&l.lobes[i].kind, true))).max(0.0);
+            let a = lum(&l.lobes[i].weight.component_mul(&Self::albedo(&l.lobes[i].kind, &l.lobes[i].wo, true))).max(0.0);
             l.lobes[i].prob = a;
             total += a;
         }
@@ -165,7 +192,7 @@ impl Layered {
         outs.get(i as usize).copied().unwrap_or([0.0; 4])
     }
 
-    fn push(&mut self, kind: Kind, weight: V3) {
+    fn push(&mut self, kind: Kind, weight: V3, normal: Option<V3>) {
         if weight.max() <= MIN_WEIGHT {
             return;
         }
@@ -173,11 +200,30 @@ impl Layered {
             self.overflow += 1;
             return;
         }
-        self.lobes[self.n] = Lobe { kind, weight, prob: 0.0 };
+        // Per-lobe normal (local coordinates): bent back toward the shading normal
+        // just enough that the view direction stays above it
+        let frame = normal.and_then(|n| {
+            let mut n = n.try_normalize(1e-8)?;
+            if n.z < 0.0 {
+                n = -n;
+            }
+            for _ in 0..8 {
+                if n.dot(&self.wo) >= 0.02 {
+                    break;
+                }
+                n = (n + V3::z()).normalize();
+            }
+            (n.z < 0.9999).then(|| Frame::from_normal(n))
+        });
+        let wo = match &frame {
+            Some(f) => f.to_local(&self.wo),
+            None => self.wo,
+        };
+        self.lobes[self.n] = Lobe { kind, weight, prob: 0.0, frame, wo };
         self.n += 1;
     }
 
-    fn flatten(&mut self, c: &Closure, outs: &[V4], w: V3, front: bool, regularize: bool) {
+    fn flatten(&mut self, c: &Closure, outs: &[V4], w: V3, front: bool, regularize: bool, main: &Frame) {
         if w.max() <= MIN_WEIGHT {
             return;
         }
@@ -187,16 +233,18 @@ impl Layered {
             (thickness_nm > 0.0).then(|| Film { thickness_um: thickness_nm / 1000.0, ior: g(n)[0].max(1.0) })
         };
         let scalar = |i: u16| g(i)[0].max(0.0);
+        // A lobe's world-space normal output → local (main-frame) coordinates
+        let lobe_n = |n: &Option<u16>| n.map(|i| main.to_local(&v3(g(i))));
         match c {
-            Closure::Diffuse { weight, color, roughness } => {
+            Closure::Diffuse { weight, color, roughness, normal } => {
                 let sigma = g(*roughness)[0].clamp(0.0, 1.0);
-                self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma }, w * scalar(*weight));
+                self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma }, w * scalar(*weight), lobe_n(normal));
             }
             // Subsurface: a diffuse lobe with its color until random-walk SSS exists
-            Closure::Subsurface { weight, color } => {
-                self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma: 0.0 }, w * scalar(*weight));
+            Closure::Subsurface { weight, color, normal } => {
+                self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma: 0.0 }, w * scalar(*weight), lobe_n(normal));
             }
-            Closure::Dielectric { weight, tint, ior, roughness, scatter, film_thickness, film_ior } => {
+            Closure::Dielectric { weight, tint, ior, roughness, scatter, film_thickness, film_ior, normal } => {
                 let n = g(*ior)[0].max(1e-3);
                 let eta = if front { n } else { 1.0 / n };
                 let kind = Kind::Dielectric {
@@ -206,53 +254,53 @@ impl Layered {
                     scatter: *scatter,
                     film: film(*film_thickness, *film_ior),
                 };
-                self.push(kind, w * scalar(*weight));
+                self.push(kind, w * scalar(*weight), lobe_n(normal));
             }
-            Closure::Conductor { weight, ior, extinction, roughness, film_thickness, film_ior } => {
+            Closure::Conductor { weight, ior, extinction, roughness, film_thickness, film_ior, normal } => {
                 let kind = Kind::Conductor {
                     eta: v3(g(*ior)).map(|x| x.max(1e-3)),
                     k: v3(g(*extinction)).map(|x| x.max(0.0)),
                     ggx: ggx_alpha(g(*roughness), regularize),
                     film: film(*film_thickness, *film_ior),
                 };
-                self.push(kind, w * scalar(*weight));
+                self.push(kind, w * scalar(*weight), lobe_n(normal));
             }
-            Closure::Schlick { weight, color0, color90, exponent, roughness, .. } => {
+            Closure::Schlick { weight, color0, color90, exponent, roughness, normal, .. } => {
                 let kind = Kind::Schlick {
                     c0: v3(g(*color0)).map(|x| x.max(0.0)),
                     c90: v3(g(*color90)).map(|x| x.max(0.0)),
                     exponent: g(*exponent)[0].max(0.0),
                     ggx: ggx_alpha(g(*roughness), regularize),
                 };
-                self.push(kind, w * scalar(*weight));
+                self.push(kind, w * scalar(*weight), lobe_n(normal));
             }
-            Closure::Sheen { weight, color, roughness } => {
+            Closure::Sheen { weight, color, roughness, normal } => {
                 let kind = Kind::Sheen { color: v3(g(*color)).map(|x| x.max(0.0)), roughness: g(*roughness)[0].clamp(0.0, 1.0) };
-                self.push(kind, w * scalar(*weight));
+                self.push(kind, w * scalar(*weight), lobe_n(normal));
             }
-            Closure::Translucent { weight, color } => {
-                self.push(Kind::Translucent { color: v3(g(*color)).map(|x| x.max(0.0)) }, w * scalar(*weight));
+            Closure::Translucent { weight, color, normal } => {
+                self.push(Kind::Translucent { color: v3(g(*color)).map(|x| x.max(0.0)) }, w * scalar(*weight), lobe_n(normal));
             }
             Closure::Mix { fg, bg, mix } => {
                 let t = g(*mix)[0].clamp(0.0, 1.0);
-                self.flatten(fg, outs, w * t, front, regularize);
-                self.flatten(bg, outs, w * (1.0 - t), front, regularize);
+                self.flatten(fg, outs, w * t, front, regularize, main);
+                self.flatten(bg, outs, w * (1.0 - t), front, regularize, main);
             }
             Closure::Add { a, b } => {
-                self.flatten(a, outs, w, front, regularize);
-                self.flatten(b, outs, w, front, regularize);
+                self.flatten(a, outs, w, front, regularize, main);
+                self.flatten(b, outs, w, front, regularize, main);
             }
             Closure::Scale { bsdf, weight } => {
                 let s = g(*weight);
-                self.flatten(bsdf, outs, w.component_mul(&V3::new(s[0], s[1], s[2]).map(|x| x.max(0.0))), front, regularize);
+                self.flatten(bsdf, outs, w.component_mul(&V3::new(s[0], s[1], s[2]).map(|x| x.max(0.0))), front, regularize, main);
             }
             Closure::Layer { top, base } => {
                 // Top's reflectance relative to its incoming weight → base attenuation
                 let start = self.n;
-                self.flatten(top, outs, w, front, regularize);
+                self.flatten(top, outs, w, front, regularize, main);
                 let mut refl = V3::zeros();
                 for i in start..self.n {
-                    refl += self.lobes[i].weight.component_mul(&self.albedo(&self.lobes[i].kind, false));
+                    refl += self.lobes[i].weight.component_mul(&Self::albedo(&self.lobes[i].kind, &self.lobes[i].wo, false));
                 }
                 let rel = V3::new(
                     if w.x > 0.0 { refl.x / w.x } else { 0.0 },
@@ -260,7 +308,7 @@ impl Layered {
                     if w.z > 0.0 { refl.z / w.z } else { 0.0 },
                 );
                 let atten = rel.map(|x| (1.0 - x).clamp(0.0, 1.0));
-                self.flatten(base, outs, w.component_mul(&atten), front, regularize);
+                self.flatten(base, outs, w.component_mul(&atten), front, regularize, main);
             }
         }
     }
@@ -268,9 +316,9 @@ impl Layered {
     /// Directional albedo of a unit-weight lobe at the view direction. With
     /// `include_transmission`, transmitted energy counts too (for sampling);
     /// without, only reflection (for layering: what the top takes from the base).
-    fn albedo(&self, kind: &Kind, include_transmission: bool) -> V3 {
+    fn albedo(kind: &Kind, wo: &V3, include_transmission: bool) -> V3 {
         let t = tables();
-        let mu = self.wo.z.clamp(1e-4, 1.0);
+        let mu = wo.z.clamp(1e-4, 1.0);
         match *kind {
             Kind::Diffuse { color, .. } => color,
             Kind::Dielectric { eta, tint, ggx, scatter, film } => {
@@ -312,13 +360,13 @@ impl Layered {
     pub fn eval(&self, wi: &V3) -> V3 {
         let mut f = V3::zeros();
         for l in &self.lobes[..self.n] {
-            f += l.weight.component_mul(&self.lobe_eval(&l.kind, wi));
+            f += l.weight.component_mul(&Self::lobe_eval(&l.kind, &l.wo, &l.to_lobe(wi)));
         }
         f
     }
 
     pub fn pdf(&self, wi: &V3) -> f32 {
-        self.lobes[..self.n].iter().map(|l| l.prob * self.lobe_pdf(&l.kind, wi)).sum()
+        self.lobes[..self.n].iter().map(|l| l.prob * Self::lobe_pdf(&l.kind, &l.wo, &l.to_lobe(wi))).sum()
     }
 
     /// Sample a lobe by probability, then a direction from it. Returns the local
@@ -336,8 +384,9 @@ impl Layered {
                 break;
             }
         }
-        let kind = &self.lobes[chosen].kind;
-        let wi = self.lobe_sample(kind, u[1], u[2], u[3])?;
+        let lobe = &self.lobes[chosen];
+        let kind = &lobe.kind;
+        let wi = lobe.from_lobe(&Self::lobe_sample(kind, &lobe.wo, u[1], u[2], u[3])?);
         let specular = match kind {
             Kind::Dielectric { ggx, .. } | Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => ggx.ax.max(ggx.ay) < 0.01,
             _ => false,
@@ -345,8 +394,7 @@ impl Layered {
         Some((wi, specular))
     }
 
-    fn lobe_eval(&self, kind: &Kind, wi: &V3) -> V3 {
-        let wo = &self.wo;
+    fn lobe_eval(kind: &Kind, wo: &V3, wi: &V3) -> V3 {
         match *kind {
             Kind::Diffuse { color, sigma } => {
                 if wi.z > 0.0 {
@@ -393,8 +441,7 @@ impl Layered {
         }
     }
 
-    fn lobe_pdf(&self, kind: &Kind, wi: &V3) -> f32 {
-        let wo = &self.wo;
+    fn lobe_pdf(kind: &Kind, wo: &V3, wi: &V3) -> f32 {
         match *kind {
             Kind::Diffuse { .. } | Kind::Sheen { .. } => {
                 if wi.z > 0.0 {
@@ -433,8 +480,7 @@ impl Layered {
         }
     }
 
-    fn lobe_sample(&self, kind: &Kind, u1: f32, u2: f32, u3: f32) -> Option<V3> {
-        let wo = &self.wo;
+    fn lobe_sample(kind: &Kind, wo: &V3, u1: f32, u2: f32, u3: f32) -> Option<V3> {
         let reflect_with = |ggx: &Ggx| {
             let m = ggx.sample_vndf(wo, u1, u2);
             let wi = microfacet::reflect(wo, &m);
@@ -472,11 +518,11 @@ impl Layered {
         for l in &self.lobes[..self.n] {
             match l.kind {
                 Kind::Diffuse { color, .. } => d += l.weight.component_mul(&color),
-                Kind::Sheen { .. } => d += l.weight.component_mul(&self.albedo(&l.kind, false)),
+                Kind::Sheen { .. } => d += l.weight.component_mul(&Self::albedo(&l.kind, &l.wo, false)),
                 Kind::Translucent { color } => t += l.weight.component_mul(&color),
                 Kind::Dielectric { ggx, .. } | Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => {
-                    let refl = l.weight.component_mul(&self.albedo(&l.kind, false));
-                    let all = l.weight.component_mul(&self.albedo(&l.kind, true));
+                    let refl = l.weight.component_mul(&Self::albedo(&l.kind, &l.wo, false));
+                    let all = l.weight.component_mul(&Self::albedo(&l.kind, &l.wo, true));
                     s += refl;
                     t += (all - refl).map(|x| x.max(0.0));
                     let w = lum(&refl);

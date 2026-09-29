@@ -16,12 +16,12 @@ impl<'a> Tracer<'a> {
         let mut travelled = 0.0f32;
         let mut covered = false;
         for pass in 0..6 {
-            let Some(h) = self.closest_hit(&ray, stats) else {
+            let Some(mut h) = self.closest_hit(&ray, stats) else {
                 let bg = if pass == 0 { self.camera_background(&ray.direction) } else { self.env_light(&ray.direction) };
                 return (color + throughput.component_mul(&bg), if covered { 1.0 } else { 0.0 });
             };
             travelled += h.t;
-            let (mat, closure) = self.shade(&h, travelled * self.pixel_spread);
+            let (mat, closure) = self.shade(&mut h, travelled * self.pixel_spread, &ray.direction);
             if mat.geometry_opacity < 0.5 {
                 ray = Ray::new(self.offset(&h, &ray.direction), ray.direction);
                 continue;

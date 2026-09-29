@@ -18,7 +18,7 @@ use crate::lights::LightSet;
 use crate::render::{RenderMode, RenderSettings};
 use crate::sampling::{dim, PathSampler};
 use crate::shading::network::{EvalContext, ShadingNetwork};
-use crate::shading::{maps, Material, OpenPbrBsdf, State};
+use crate::shading::{maps, Frame, Material, OpenPbrBsdf, State};
 
 mod path;
 mod viewport;
@@ -48,9 +48,10 @@ struct Hit {
     n: V3,
     /// Geometric normal, facing the incoming ray's side
     ng: V3,
-    /// Surface / fibre tangent (curves: along the curve)
-    #[allow(dead_code)]
+    /// Surface / fibre tangent (curves: along the curve); UV ∂P/∂u on UV-mapped triangles
     tangent: V3,
+    /// UV ∂P/∂v on UV-mapped triangles, else n × tangent
+    bitangent: V3,
     /// The ray hit the outside (front face) of the surface
     front: bool,
     /// Hit on a curve ribbon
@@ -272,6 +273,7 @@ impl<'a> Tracer<'a> {
                     n: sf.n,
                     ng: sf.ng,
                     tangent: sf.tangent,
+                    bitangent: sf.bitangent,
                     front: true,
                     curve: sf.curve,
                     uv: sf.uv,
@@ -290,6 +292,7 @@ impl<'a> Tracer<'a> {
                     ng: (nm * sf.ng).normalize(),
                     // Tangents are directions: they transform with the object→world matrix
                     tangent: inst.xf.vector(&sf.tangent).normalize(),
+                    bitangent: inst.xf.vector(&sf.bitangent).normalize(),
                     front: true,
                     curve: sf.curve,
                     uv: sf.uv,
@@ -309,6 +312,7 @@ impl<'a> Tracer<'a> {
                     n: V3::y(),
                     ng: V3::y(),
                     tangent: V3::x(),
+                    bitangent: V3::z(),
                     front: true,
                     curve: false,
                     uv: [0.0, 0.0],
@@ -372,19 +376,39 @@ impl<'a> Tracer<'a> {
 
     /// Material at a hit. `cone_width` = world-space width of the ray cone at the
     /// hit; with the UV density it gives the texture footprint for mip selection.
-    fn material(&self, h: &Hit, cone_width: f32) -> Material {
-        self.shade(h, cone_width).0
+    /// Per-hit data for shading programs: uv, footprint, position, the shading
+    /// normal and a UV-aligned tangent frame orthonormalized against it, and the
+    /// ray direction.
+    fn eval_context(h: &Hit, cone_width: f32, dir: &V3) -> EvalContext {
+        let n = h.n;
+        let mut t = h.tangent - n * n.dot(&h.tangent);
+        if t.norm_squared() < 1e-12 {
+            t = Frame::from_normal(n).t;
+        }
+        let t = t.normalize();
+        // Keep the bitangent's handedness (UV mirroring) while making it orthonormal
+        let side = if n.cross(&t).dot(&h.bitangent) < 0.0 { -1.0 } else { 1.0 };
+        let b = n.cross(&t) * side;
+        EvalContext {
+            uv: h.uv,
+            footprint: cone_width * h.uv_density,
+            position: [h.p.x, h.p.y, h.p.z],
+            normal: [n.x, n.y, n.z],
+            tangent: [t.x, t.y, t.z],
+            bitangent: [b.x, b.y, b.z],
+            view: [dir.x, dir.y, dir.z],
+        }
     }
 
-    /// The material at a hit. Closure materials (MaterialX pbrlib) also return
-    /// their network and its parameter values at this hit, from which the
-    /// layered BSDF is built; their cutout opacity is set on the material.
-    fn shade(&self, h: &Hit, cone_width: f32) -> (Material, Option<(&'a ShadingNetwork, Vec<[f32; 4]>)>) {
+    /// The material at a hit, and (for closure materials) the network with its
+    /// parameter values, from which the layered BSDF is built. A network driving
+    /// the shading normal (normal map) updates `h.n`.
+    fn shade(&self, h: &mut Hit, cone_width: f32, dir: &V3) -> (Material, Option<(&'a ShadingNetwork, Vec<[f32; 4]>)>) {
         match h.surf {
             Surf::Mat(i) => {
                 let mut m = self.materials.get(i as usize).copied().unwrap_or_default();
                 if let Some(Some(net)) = self.networks.get(i as usize) {
-                    let ctx = EvalContext { uv: h.uv, footprint: cone_width * h.uv_density };
+                    let ctx = Self::eval_context(h, cone_width, dir);
                     if let Some(surface) = net.surface() {
                         // Run even without textures: the closure structure lives in the program
                         let outs = net.run_outputs(&ctx);
@@ -395,7 +419,14 @@ impl<'a> Tracer<'a> {
                     }
                     // Texture/node network overrides its bound parameters at this hit
                     if self.s.textures {
-                        net.apply(&mut m, &ctx);
+                        if let Some(nm) = net.apply(&mut m, &ctx) {
+                            let n = V3::new(nm[0], nm[1], nm[2]);
+                            if n.norm_squared() > 1e-12 {
+                                // Normal map: keep it on the viewer's side of the surface
+                                let n = n.normalize();
+                                h.n = if n.dot(&h.ng) < 0.0 { -n } else { n };
+                            }
+                        }
                     }
                 }
                 (m, None)

@@ -225,6 +225,13 @@ impl<'s> Ctx<'s> {
                 None => self.textured_inputs += 1,
             }
         }
+        // Normal map: the surface's normal input drives the shading normal
+        let normal_input = if id.contains("open_pbr_surface") { "inputs:geometry_normal" } else { "inputs:normal" };
+        if !shader.attribute(normal_input).connections().unwrap_or_default().is_empty() {
+            if let Some(src @ mtlx::Input::Node { .. }) = self.graph_input(&mut graph, &shader, normal_input, 0) {
+                bindings.push((NORMAL_OUTPUT.to_string(), src));
+            }
+        }
         let net = self.compile_network(&graph, &bindings);
         let bound = |p: Param| net.as_ref().is_some_and(|n| n.bound_params().any(|q| q == p));
         if bound(Param::emission_color) && m.emission_luminance <= 0.0 {

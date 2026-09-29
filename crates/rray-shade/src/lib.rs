@@ -55,13 +55,163 @@ pub struct TextureSlot {
     pub vaddress: Address,
 }
 
-/// Per-hit data a program can read.
+/// Per-hit data a program can read. Vectors are world space.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Context {
     /// Primary texture coordinates
     pub uv: [f32; 2],
     /// Ray-cone width at the hit in UV units (texture mip selection)
     pub footprint: f32,
+    pub position: [f32; 3],
+    /// Shading normal (unit, facing the viewer)
+    pub normal: [f32; 3],
+    /// Unit tangent / bitangent along the texture's u / v directions, orthogonal
+    /// to `normal` (the tangent space normal maps are authored in)
+    pub tangent: [f32; 3],
+    pub bitangent: [f32; 3],
+    /// Direction of the incoming ray, toward the surface (MaterialX `viewdirection`)
+    pub view: [f32; 3],
+}
+
+/// Per-component unary functions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unary {
+    Abs,
+    Floor,
+    Ceil,
+    Round,
+    Sign,
+    Fract,
+    Sqrt,
+    Exp,
+    Ln,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+}
+
+impl Unary {
+    #[inline]
+    pub fn apply(self, x: f32) -> f32 {
+        match self {
+            Unary::Abs => x.abs(),
+            Unary::Floor => x.floor(),
+            Unary::Ceil => x.ceil(),
+            Unary::Round => x.round(),
+            Unary::Sign => {
+                if x > 0.0 {
+                    1.0
+                } else if x < 0.0 {
+                    -1.0
+                } else {
+                    0.0
+                }
+            }
+            Unary::Fract => x - x.floor(),
+            Unary::Sqrt => x.max(0.0).sqrt(),
+            Unary::Exp => x.exp(),
+            // MaterialX guards ln against non-positive input
+            Unary::Ln => x.max(1e-12).ln(),
+            Unary::Sin => x.sin(),
+            Unary::Cos => x.cos(),
+            Unary::Tan => x.tan(),
+            Unary::Asin => x.clamp(-1.0, 1.0).asin(),
+            Unary::Acos => x.clamp(-1.0, 1.0).acos(),
+            Unary::Atan => x.atan(),
+        }
+    }
+}
+
+/// Per-component binary functions (beyond the dedicated arithmetic ops).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Binary {
+    Pow,
+    /// Sign-preserving power (MaterialX `safepower`)
+    SafePow,
+    /// Floored modulo (MaterialX `modulo`)
+    Mod,
+    Atan2,
+}
+
+impl Binary {
+    #[inline]
+    pub fn apply(self, a: f32, b: f32) -> f32 {
+        match self {
+            Binary::Pow => a.powf(b),
+            Binary::SafePow => a.abs().powf(b).copysign(a),
+            Binary::Mod => {
+                if b == 0.0 {
+                    0.0
+                } else {
+                    a - b * (a / b).floor()
+                }
+            }
+            // MaterialX atan2(in1, in2) = atan(in1 / in2)
+            Binary::Atan2 => a.atan2(b),
+        }
+    }
+}
+
+/// Comparison for conditional nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmp {
+    Greater,
+    GreaterEq,
+    Equal,
+}
+
+impl Cmp {
+    #[inline]
+    pub fn test(self, a: f32, b: f32) -> bool {
+        match self {
+            Cmp::Greater => a > b,
+            Cmp::GreaterEq => a >= b,
+            Cmp::Equal => a == b,
+        }
+    }
+}
+
+/// Hit data readable by a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Geom {
+    Position,
+    Normal,
+    Tangent,
+    Bitangent,
+    View,
+}
+
+/// MaterialX `artistic_ior` (Gulbrandsen 2014): reflectivity and edge colour →
+/// complex IOR. Returns (ior, extinction) per channel.
+#[inline]
+pub fn artistic_ior(reflectivity: f32, edge: f32) -> (f32, f32) {
+    let r = reflectivity.clamp(0.0, 0.99);
+    let g = edge.clamp(0.0, 1.0);
+    let rs = r.sqrt();
+    let n_min = (1.0 - r) / (1.0 + r);
+    let n_max = (1.0 + rs) / (1.0 - rs);
+    let n = n_max + (n_min - n_max) * g;
+    let k2 = ((n + 1.0) * (n + 1.0) * r - (n - 1.0) * (n - 1.0)) / (1.0 - r);
+    (n, k2.max(0.0).sqrt())
+}
+
+/// Tangent-space normal map decode (MaterialX `normalmap`): `texel` in [0, 1]
+/// → unit world-space normal in the frame (t, b, n), xy scaled by `scale`.
+#[inline]
+pub fn normal_map(texel: [f32; 3], scale: f32, t: [f32; 3], b: [f32; 3], n: [f32; 3]) -> [f32; 3] {
+    let x = (texel[0] * 2.0 - 1.0) * scale;
+    let y = (texel[1] * 2.0 - 1.0) * scale;
+    let z = texel[2] * 2.0 - 1.0;
+    let v = [t[0] * x + b[0] * y + n[0] * z, t[1] * x + b[1] * y + n[1] * z, t[2] * x + b[2] * y + n[2] * z];
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len > 1e-8 {
+        [v[0] / len, v[1] / len, v[2] / len]
+    } else {
+        n
+    }
 }
 
 /// Texture access, implemented by the renderer.
@@ -93,6 +243,33 @@ pub enum Op {
     /// Sample texture `slot` at uv.xy; the footprint is scaled by `footprint_scale`
     /// (UV tiling); `default` is used when the sample is unavailable
     Image { dst: Reg, slot: u32, uv: Reg, footprint_scale: f32, default: Reg },
+    /// dst = f(src) per component
+    Unary { dst: Reg, src: Reg, f: Unary },
+    /// dst = f(a, b) per component
+    Binary { dst: Reg, a: Reg, b: Reg, f: Binary },
+    /// dst = clamp(x, lo, hi) per component
+    Clamp { dst: Reg, x: Reg, lo: Reg, hi: Reg },
+    /// dst = smoothstep(lo, hi, x) per component
+    Smoothstep { dst: Reg, x: Reg, lo: Reg, hi: Reg },
+    /// dst = broadcast(dot of the first `n` components)
+    Dot { dst: Reg, a: Reg, b: Reg, n: u8 },
+    /// dst = a.xyz × b.xyz
+    Cross { dst: Reg, a: Reg, b: Reg },
+    /// dst = first `n` components normalized (others kept)
+    Normalize { dst: Reg, src: Reg, n: u8 },
+    /// dst = broadcast(length of the first `n` components)
+    Length { dst: Reg, src: Reg, n: u8 },
+    /// dst = cmp(a.x, b.x) ? t : f
+    Select { dst: Reg, a: Reg, b: Reg, cmp: Cmp, t: Reg, f: Reg },
+    /// dst = (x.x, y.x, z.x, w.x)
+    Combine { dst: Reg, x: Reg, y: Reg, z: Reg, w: Reg },
+    /// dst = hit data (xyz, w = 0)
+    Geom { dst: Reg, what: Geom },
+    /// dst = world normal from tangent-space texel.xyz, scaled by scale.x, in the
+    /// frame (tangent, bitangent, normal) registers
+    NormalMap { dst: Reg, texel: Reg, scale: Reg, normal: Reg, tangent: Reg, bitangent: Reg },
+    /// (dst_ior, dst_ext) = artistic_ior(reflectivity, edge_color) per channel
+    ArtisticIor { dst_ior: Reg, dst_ext: Reg, reflectivity: Reg, edge: Reg },
 }
 
 /// Index of a program output (a closure parameter's value at the hit).
@@ -123,23 +300,25 @@ impl Scatter {
 
 /// A BSDF closure tree (MaterialX pbrlib). Every parameter is a program output.
 /// Colors are color3 (xyz), roughness pairs are GGX α along tangent / bitangent
-/// (xy), scalars use x.
+/// (xy), scalars use x. `normal` is the lobe's own world-space shading normal
+/// when its `normal` input is connected (e.g. a normal map); `None` = the
+/// surface's shading normal.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Closure {
     /// `oren_nayar_diffuse_bsdf` / `burley_diffuse_bsdf`
-    Diffuse { weight: Out, color: Out, roughness: Out },
+    Diffuse { weight: Out, color: Out, roughness: Out, normal: Option<Out> },
     /// `dielectric_bsdf`
-    Dielectric { weight: Out, tint: Out, ior: Out, roughness: Out, scatter: Scatter, film_thickness: Out, film_ior: Out },
+    Dielectric { weight: Out, tint: Out, ior: Out, roughness: Out, scatter: Scatter, film_thickness: Out, film_ior: Out, normal: Option<Out> },
     /// `conductor_bsdf` (complex IOR)
-    Conductor { weight: Out, ior: Out, extinction: Out, roughness: Out, film_thickness: Out, film_ior: Out },
+    Conductor { weight: Out, ior: Out, extinction: Out, roughness: Out, film_thickness: Out, film_ior: Out, normal: Option<Out> },
     /// `generalized_schlick_bsdf`
-    Schlick { weight: Out, color0: Out, color90: Out, exponent: Out, roughness: Out, scatter: Scatter },
+    Schlick { weight: Out, color0: Out, color90: Out, exponent: Out, roughness: Out, scatter: Scatter, normal: Option<Out> },
     /// `sheen_bsdf`
-    Sheen { weight: Out, color: Out, roughness: Out },
+    Sheen { weight: Out, color: Out, roughness: Out, normal: Option<Out> },
     /// `translucent_bsdf`
-    Translucent { weight: Out, color: Out },
+    Translucent { weight: Out, color: Out, normal: Option<Out> },
     /// `subsurface_bsdf` (rendered as diffuse for now)
-    Subsurface { weight: Out, color: Out },
+    Subsurface { weight: Out, color: Out, normal: Option<Out> },
     /// `layer`: base attenuated by what the top reflects
     Layer { top: Box<Closure>, base: Box<Closure> },
     /// `mix`: fg · t + bg · (1 − t)
@@ -178,6 +357,28 @@ pub struct Program {
 #[inline]
 fn map2(a: V4, b: V4, f: impl Fn(f32, f32) -> f32) -> V4 {
     [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2]), f(a[3], b[3])]
+}
+
+#[inline]
+pub fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
+    if hi <= lo {
+        return if x >= hi { 1.0 } else { 0.0 };
+    }
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+pub fn normalize_n(v: V4, n: u8) -> V4 {
+    let n = (n as usize).clamp(1, 4);
+    let l = (0..n).map(|i| v[i] * v[i]).sum::<f32>().sqrt();
+    let mut out = v;
+    if l > 1e-12 {
+        for c in out.iter_mut().take(n) {
+            *c /= l;
+        }
+    }
+    out
 }
 
 /// Register file size kept on the stack; larger programs use the heap.
@@ -239,6 +440,63 @@ impl Program {
                     r[dst as usize] =
                         textures.sample(slot, [t[0], t[1]], ctx.footprint * footprint_scale).unwrap_or(r[default as usize]);
                 }
+                Op::Unary { dst, src, f } => r[dst as usize] = r[src as usize].map(|x| f.apply(x)),
+                Op::Binary { dst, a, b, f } => r[dst as usize] = map2(r[a as usize], r[b as usize], |x, y| f.apply(x, y)),
+                Op::Clamp { dst, x, lo, hi } => {
+                    let (x, lo, hi) = (r[x as usize], r[lo as usize], r[hi as usize]);
+                    r[dst as usize] = std::array::from_fn(|i| x[i].max(lo[i]).min(hi[i]));
+                }
+                Op::Smoothstep { dst, x, lo, hi } => {
+                    let (x, lo, hi) = (r[x as usize], r[lo as usize], r[hi as usize]);
+                    r[dst as usize] = std::array::from_fn(|i| smoothstep(lo[i], hi[i], x[i]));
+                }
+                Op::Dot { dst, a, b, n } => {
+                    let (x, y) = (r[a as usize], r[b as usize]);
+                    let d: f32 = (0..(n as usize).min(4)).map(|i| x[i] * y[i]).sum();
+                    r[dst as usize] = [d; 4];
+                }
+                Op::Cross { dst, a, b } => {
+                    let (x, y) = (r[a as usize], r[b as usize]);
+                    r[dst as usize] = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0], 0.0];
+                }
+                Op::Normalize { dst, src, n } => r[dst as usize] = normalize_n(r[src as usize], n),
+                Op::Length { dst, src, n } => {
+                    let v = r[src as usize];
+                    let l = (0..(n as usize).min(4)).map(|i| v[i] * v[i]).sum::<f32>().sqrt();
+                    r[dst as usize] = [l; 4];
+                }
+                Op::Select { dst, a, b, cmp, t, f } => {
+                    r[dst as usize] = if cmp.test(r[a as usize][0], r[b as usize][0]) { r[t as usize] } else { r[f as usize] };
+                }
+                Op::Combine { dst, x, y, z, w } => r[dst as usize] = [r[x as usize][0], r[y as usize][0], r[z as usize][0], r[w as usize][0]],
+                Op::Geom { dst, what } => {
+                    let v = match what {
+                        Geom::Position => ctx.position,
+                        Geom::Normal => ctx.normal,
+                        Geom::Tangent => ctx.tangent,
+                        Geom::Bitangent => ctx.bitangent,
+                        Geom::View => ctx.view,
+                    };
+                    r[dst as usize] = [v[0], v[1], v[2], 0.0];
+                }
+                Op::NormalMap { dst, texel, scale, normal, tangent, bitangent } => {
+                    let (t, s) = (r[texel as usize], r[scale as usize][0]);
+                    let v3 = |q: V4| [q[0], q[1], q[2]];
+                    let n = normal_map(v3(t), s, v3(r[tangent as usize]), v3(r[bitangent as usize]), v3(r[normal as usize]));
+                    r[dst as usize] = [n[0], n[1], n[2], 0.0];
+                }
+                Op::ArtisticIor { dst_ior, dst_ext, reflectivity, edge } => {
+                    let (a, b) = (r[reflectivity as usize], r[edge as usize]);
+                    let mut ior = [0.0f32; 4];
+                    let mut ext = [0.0f32; 4];
+                    for i in 0..3 {
+                        let (n, k) = artistic_ior(a[i], b[i]);
+                        ior[i] = n;
+                        ext[i] = k;
+                    }
+                    r[dst_ior as usize] = ior;
+                    r[dst_ext as usize] = ext;
+                }
             }
         }
     }
@@ -270,6 +528,20 @@ impl Program {
                         s.push(slot);
                     }
                     (dst, s)
+                }
+                Op::Unary { dst, src, .. } | Op::Normalize { dst, src, .. } | Op::Length { dst, src, .. } => (dst, union(&deps, &[src])),
+                Op::Binary { dst, a, b, .. } | Op::Dot { dst, a, b, .. } | Op::Cross { dst, a, b } => (dst, union(&deps, &[a, b])),
+                Op::Clamp { dst, x, lo, hi } | Op::Smoothstep { dst, x, lo, hi } => (dst, union(&deps, &[x, lo, hi])),
+                Op::Select { dst, a, b, t, f, .. } => (dst, union(&deps, &[a, b, t, f])),
+                Op::Combine { dst, x, y, z, w } => (dst, union(&deps, &[x, y, z, w])),
+                Op::Geom { dst, .. } => (dst, Vec::new()),
+                Op::NormalMap { dst, texel, scale, normal, tangent, bitangent } => {
+                    (dst, union(&deps, &[texel, scale, normal, tangent, bitangent]))
+                }
+                Op::ArtisticIor { dst_ior, dst_ext, reflectivity, edge } => {
+                    let s = union(&deps, &[reflectivity, edge]);
+                    deps[dst_ext as usize] = s.clone();
+                    (dst_ior, s)
                 }
             };
             deps[dst as usize] = set;
