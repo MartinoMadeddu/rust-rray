@@ -98,7 +98,7 @@ impl<'a> Tracer<'a> {
             }
 
             cone_width += cone_spread * h.t;
-            let mut mat = self.material(&h, cone_width);
+            let (mut mat, closure) = self.shade(&h, cone_width);
             if self.s.regularize && any_non_specular {
                 mat.regularize();
             }
@@ -121,7 +121,14 @@ impl<'a> Tracer<'a> {
             // Keep the shading normal consistent with the view and the real surface
             Self::adapt_normal(&mut h, &-ray.direction);
             let state = State::new(h.p, h.n, -ray.direction, h.front);
-            let bsdf = OpenPbrBsdf::prepare(&mat, &state, channel, ps.get1(dim::CHANNEL));
+            let bsdf = match &closure {
+                // Closure material: the closure tree flattened into a layered lobe list
+                Some((net, outs)) => match net.surface() {
+                    Some(surface) => OpenPbrBsdf::prepare_layered(surface, outs, &state, self.s.regularize && any_non_specular),
+                    None => OpenPbrBsdf::prepare(&mat, &state, channel, ps.get1(dim::CHANNEL)),
+                },
+                None => OpenPbrBsdf::prepare(&mat, &state, channel, ps.get1(dim::CHANNEL)),
+            };
             if let Some(w) = bsdf.channel_weight {
                 throughput = throughput.component_mul(&w);
             }

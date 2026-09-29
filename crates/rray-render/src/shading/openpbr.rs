@@ -34,6 +34,7 @@
 use super::fresnel::{self, FilmBase};
 use super::microfacet::{self, Ggx};
 use super::tables::tables;
+use super::layered::Layered;
 use super::{diffuse, fuzz, Frame, Material, State};
 use crate::geom::V3;
 use std::f32::consts::PI;
@@ -134,6 +135,8 @@ pub struct OpenPbrBsdf {
     pub channel_weight: Option<V3>,
     /// Cheap approximation used by the viewport integrator
     pub preview: PreviewTerms,
+    /// A general lobe list (MaterialX closure material) replacing the OpenPBR stack
+    layered: Option<Layered>,
 }
 
 fn v3(a: [f32; 3]) -> V3 {
@@ -282,6 +285,7 @@ impl OpenPbrBsdf {
             selected_channel,
             channel_weight,
             preview: PreviewTerms::default(),
+            layered: None,
         };
 
         // ---- lobe weights (albedo scaling) and sampling estimates ----
@@ -328,6 +332,27 @@ impl OpenPbrBsdf {
         }
         self.lobes[self.n_lobes] = Lobe { kind, weight, under_coat, prob: estimate.max(1e-4) };
         self.n_lobes += 1;
+    }
+
+    /// A closure material (MaterialX pbrlib): the closure tree flattened into a
+    /// weighted lobe list at this hit. `outs` are the material program's output
+    /// values; `regularize` applies path regularization to its microfacet lobes.
+    pub fn prepare_layered(surface: &rray_shade::Surface, outs: &[rray_shade::V4], s: &State, regularize: bool) -> Self {
+        let mut b = Self::prepare(&Material::default(), s, None, 0.5);
+        b.n_lobes = 0;
+        let layered = Layered::build(surface, outs, b.wo, s.front, regularize);
+        b.emission = surface
+            .emission
+            .and_then(|e| outs.get(e as usize))
+            .map_or(V3::zeros(), |v| V3::new(v[0], v[1], v[2]).map(|x| x.max(0.0)));
+        let (diffuse, specular, transmission, roughness) = layered.preview();
+        b.preview = PreviewTerms { diffuse, specular, transmission, roughness };
+        b.interior_absorption = None;
+        b.selected_channel = None;
+        b.channel_weight = None;
+        b.thin_walled = false;
+        b.layered = Some(layered);
+        b
     }
 
     pub fn thin_walled(&self) -> bool {
@@ -390,6 +415,14 @@ impl OpenPbrBsdf {
 
     /// Importance-sample an incident direction. `u` = four uniform random numbers.
     pub fn sample(&self, u: [f32; 4]) -> Option<BsdfSample> {
+        if let Some(l) = &self.layered {
+            let (wi, specular) = l.sample(u)?;
+            let (f, pdf) = (l.eval(&wi), l.pdf(&wi));
+            if !(pdf > 0.0) || !f.iter().all(|x| x.is_finite()) || f.max() <= 0.0 {
+                return None;
+            }
+            return Some(BsdfSample { wi: self.frame.to_world(&wi).normalize(), weight: f / pdf, pdf, transmitted: wi.z < 0.0, specular });
+        }
         if self.n_lobes == 0 {
             return None;
         }
@@ -422,6 +455,9 @@ impl OpenPbrBsdf {
     // ------------------------------------------------------------------
 
     fn eval_local(&self, wi: &V3) -> V3 {
+        if let Some(l) = &self.layered {
+            return l.eval(wi);
+        }
         let atten = self.coat_atten(wi.z.abs());
         let mut f = V3::zeros();
         for l in &self.lobes[..self.n_lobes] {
@@ -436,6 +472,9 @@ impl OpenPbrBsdf {
     }
 
     fn pdf_local(&self, wi: &V3) -> f32 {
+        if let Some(l) = &self.layered {
+            return l.pdf(wi);
+        }
         self.lobes[..self.n_lobes].iter().map(|l| l.prob * self.lobe_pdf(l.kind, wi)).sum()
     }
 

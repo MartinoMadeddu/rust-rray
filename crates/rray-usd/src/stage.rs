@@ -70,6 +70,8 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         textured_inputs: 0,
         networks: HashMap::new(),
         unsupported_nodes: HashMap::new(),
+        mtlx_refs: scan_mtlx_references(path),
+        mtlx_docs: HashMap::new(),
         skel_warned: false,
         emitted: 0,
         max_triangles: opts.max_triangles,
@@ -287,6 +289,16 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
              Curves cost more per ray than triangles; disable them with Scene → USD: import curves / -no-curves to compare.",
             ctx.stats.curve_segments, ctx.stats.curve_prims
         ));
+    }
+    if !ctx.unsupported_nodes.is_empty() && mtlx_library().is_none() {
+        warnings.push(
+            "MaterialX libraries not found, so compound nodes can't be expanded: copy MaterialX's `libraries` folder \
+             into crates/rray-mtlx/libraries, or set RRAY_MTLX_LIBRARIES"
+                .to_string(),
+        );
+    }
+    if !ctx.mtlx_refs.is_empty() {
+        warnings.push(format!("MaterialX documents referenced by {} material(s) read with rray-mtlx", ctx.mtlx_refs.len()));
     }
     let mut unsupported: Vec<_> = ctx.unsupported_nodes.iter().collect();
     unsupported.sort();

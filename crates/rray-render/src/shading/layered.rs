@@ -1,0 +1,507 @@
+//! General layered BSDF, built from MaterialX pbrlib closure trees.
+//!
+//! A closure tree (lobes combined by `layer`, `mix`, `add`, `multiply`) is
+//! flattened at each hit into a list of weighted lobes, as MaterialX's reference
+//! code generators do:
+//!
+//! * `mix(fg, bg, t)`: fg weighted by t, bg by 1 − t
+//! * `add(a, b)`: both
+//! * `multiply(bsdf, w)`: weight scaled by w
+//! * `layer(top, base)`: the base is attenuated by the top's directional albedo
+//!   at the view direction (albedo scaling, as in our OpenPBR stack)
+//!
+//! Lobes with (near-)zero weight are dropped before any evaluation. Sampling
+//! picks a lobe by its estimated reflectance at the view direction and
+//! MIS-combines all lobes, like the OpenPBR stack.
+//!
+//! Lobes: EON diffuse (Oren-Nayar / Burley / subsurface), rough dielectric
+//! (reflection, transmission or both, with thin film), rough conductor with exact
+//! complex-IOR Fresnel (and thin film), generalized Schlick, Charlie sheen,
+//! translucent. Approximations: Burley and subsurface use the EON diffuse lobe;
+//! generalized Schlick transmission is not supported yet (reflection only);
+//! per-lobe normal maps come in a later phase (all lobes use the shading normal).
+
+use super::fresnel::{self, FilmBase};
+use super::microfacet::{self, Ggx};
+use super::tables::tables;
+use super::{diffuse, fuzz};
+use crate::geom::V3;
+use rray_shade::{Closure, Scatter, Surface, V4};
+use std::f32::consts::PI;
+
+pub const MAX_LOBES: usize = 12;
+/// Lobes contributing less than this (max channel of their weight) are dropped
+const MIN_WEIGHT: f32 = 1e-4;
+
+#[derive(Clone, Copy, Debug)]
+struct Film {
+    thickness_um: f32,
+    ior: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Diffuse { color: V3, sigma: f32 },
+    Dielectric { eta: f32, tint: V3, ggx: Ggx, scatter: Scatter, film: Option<Film> },
+    Conductor { eta: V3, k: V3, ggx: Ggx, film: Option<Film> },
+    Schlick { c0: V3, c90: V3, exponent: f32, ggx: Ggx },
+    Sheen { color: V3, roughness: f32 },
+    Translucent { color: V3 },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Lobe {
+    kind: Kind,
+    weight: V3,
+    /// Sampling probability
+    prob: f32,
+}
+
+/// A flattened closure tree at one shading point (local frame, z = normal).
+#[derive(Clone, Copy, Debug)]
+pub struct Layered {
+    lobes: [Lobe; MAX_LOBES],
+    n: usize,
+    wo: V3,
+    /// Lobes dropped because the list was full
+    pub overflow: u32,
+}
+
+#[inline]
+fn v3(v: V4) -> V3 {
+    V3::new(v[0], v[1], v[2])
+}
+
+#[inline]
+fn lum(c: &V3) -> f32 {
+    0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
+}
+
+/// Exact Fresnel reflectance of a conductor (complex IOR η + iκ), unpolarized.
+fn fresnel_conductor(cos_i: f32, eta: f32, k: f32) -> f32 {
+    let c = cos_i.clamp(0.0, 1.0);
+    let (c2, s2) = (c * c, 1.0 - c * c);
+    let t0 = eta * eta - k * k - s2;
+    let a2b2 = (t0 * t0 + 4.0 * eta * eta * k * k).max(0.0).sqrt();
+    let t1 = a2b2 + c2;
+    let a = (0.5 * (a2b2 + t0)).max(0.0).sqrt();
+    let t2 = 2.0 * c * a;
+    let rs = (t1 - t2) / (t1 + t2).max(1e-12);
+    let t3 = c2 * a2b2 + s2 * s2;
+    let t4 = t2 * s2;
+    let rp = rs * (t3 - t4) / (t3 + t4).max(1e-12);
+    (0.5 * (rp + rs)).clamp(0.0, 1.0)
+}
+
+fn fresnel_conductor_rgb(cos_i: f32, eta: &V3, k: &V3, film: Option<Film>) -> V3 {
+    let f = V3::new(fresnel_conductor(cos_i, eta.x, k.x), fresnel_conductor(cos_i, eta.y, k.y), fresnel_conductor(cos_i, eta.z, k.z));
+    match film {
+        Some(fl) => fresnel::thin_film(cos_i, 1.0, fl.ior, fl.thickness_um, FilmBase::Conductor(f)),
+        None => f,
+    }
+}
+
+fn fresnel_dielectric(cos_i: f32, eta: f32, film: Option<Film>) -> V3 {
+    match film {
+        Some(fl) => fresnel::thin_film(cos_i, 1.0, fl.ior, fl.thickness_um, FilmBase::Dielectric(eta)),
+        None => V3::repeat(fresnel::dielectric(cos_i, eta)),
+    }
+}
+
+/// GGX from a MaterialX roughness pair (already α along tangent / bitangent).
+fn ggx_alpha(v: V4, regularize: bool) -> Ggx {
+    let fix = |a: f32| {
+        let a = a.clamp(1e-4, 1.0);
+        // Path regularization (PBRT-v4 §13.4.1), same rule as the OpenPBR path
+        if regularize && a < 0.3 {
+            (2.0 * a).clamp(0.1, 0.3)
+        } else {
+            a
+        }
+    };
+    Ggx { ax: fix(v[0]), ay: fix(v[1]) }
+}
+
+/// Roughness value the albedo tables are indexed by (r with α = r²).
+#[inline]
+fn table_roughness(g: &Ggx) -> f32 {
+    (0.5 * (g.ax + g.ay)).max(0.0).sqrt().clamp(0.0, 1.0)
+}
+
+impl Layered {
+    /// Flatten `surface` at a hit. `outs` are the program's output values, `wo`
+    /// the view direction in the local frame, `front` whether the ray hit the
+    /// outside (dielectric IORs flip inside), `regularize` roughens microfacet
+    /// lobes (path regularization).
+    pub fn build(surface: &Surface, outs: &[V4], wo: V3, front: bool, regularize: bool) -> Layered {
+        let empty = Lobe { kind: Kind::Translucent { color: V3::zeros() }, weight: V3::zeros(), prob: 0.0 };
+        let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0 };
+        if let Some(c) = &surface.bsdf {
+            l.flatten(c, outs, V3::repeat(1.0), front, regularize);
+        }
+        // Sampling probabilities from estimated reflectance at the view direction
+        let mut total = 0.0;
+        for i in 0..l.n {
+            let a = lum(&l.lobes[i].weight.component_mul(&l.albedo(&l.lobes[i].kind, true))).max(0.0);
+            l.lobes[i].prob = a;
+            total += a;
+        }
+        if total > 0.0 {
+            for lobe in &mut l.lobes[..l.n] {
+                lobe.prob /= total;
+            }
+        } else if l.n > 0 {
+            let p = 1.0 / l.n as f32;
+            l.lobes[..l.n].iter_mut().for_each(|lobe| lobe.prob = p);
+        }
+        l
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    fn get(outs: &[V4], i: u16) -> V4 {
+        outs.get(i as usize).copied().unwrap_or([0.0; 4])
+    }
+
+    fn push(&mut self, kind: Kind, weight: V3) {
+        if weight.max() <= MIN_WEIGHT {
+            return;
+        }
+        if self.n == MAX_LOBES {
+            self.overflow += 1;
+            return;
+        }
+        self.lobes[self.n] = Lobe { kind, weight, prob: 0.0 };
+        self.n += 1;
+    }
+
+    fn flatten(&mut self, c: &Closure, outs: &[V4], w: V3, front: bool, regularize: bool) {
+        if w.max() <= MIN_WEIGHT {
+            return;
+        }
+        let g = |i: u16| Self::get(outs, i);
+        let film = |t: u16, n: u16| {
+            let thickness_nm = g(t)[0];
+            (thickness_nm > 0.0).then(|| Film { thickness_um: thickness_nm / 1000.0, ior: g(n)[0].max(1.0) })
+        };
+        let scalar = |i: u16| g(i)[0].max(0.0);
+        match c {
+            Closure::Diffuse { weight, color, roughness } => {
+                let sigma = g(*roughness)[0].clamp(0.0, 1.0);
+                self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma }, w * scalar(*weight));
+            }
+            // Subsurface: a diffuse lobe with its color until random-walk SSS exists
+            Closure::Subsurface { weight, color } => {
+                self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma: 0.0 }, w * scalar(*weight));
+            }
+            Closure::Dielectric { weight, tint, ior, roughness, scatter, film_thickness, film_ior } => {
+                let n = g(*ior)[0].max(1e-3);
+                let eta = if front { n } else { 1.0 / n };
+                let kind = Kind::Dielectric {
+                    eta,
+                    tint: v3(g(*tint)).map(|x| x.max(0.0)),
+                    ggx: ggx_alpha(g(*roughness), regularize),
+                    scatter: *scatter,
+                    film: film(*film_thickness, *film_ior),
+                };
+                self.push(kind, w * scalar(*weight));
+            }
+            Closure::Conductor { weight, ior, extinction, roughness, film_thickness, film_ior } => {
+                let kind = Kind::Conductor {
+                    eta: v3(g(*ior)).map(|x| x.max(1e-3)),
+                    k: v3(g(*extinction)).map(|x| x.max(0.0)),
+                    ggx: ggx_alpha(g(*roughness), regularize),
+                    film: film(*film_thickness, *film_ior),
+                };
+                self.push(kind, w * scalar(*weight));
+            }
+            Closure::Schlick { weight, color0, color90, exponent, roughness, .. } => {
+                let kind = Kind::Schlick {
+                    c0: v3(g(*color0)).map(|x| x.max(0.0)),
+                    c90: v3(g(*color90)).map(|x| x.max(0.0)),
+                    exponent: g(*exponent)[0].max(0.0),
+                    ggx: ggx_alpha(g(*roughness), regularize),
+                };
+                self.push(kind, w * scalar(*weight));
+            }
+            Closure::Sheen { weight, color, roughness } => {
+                let kind = Kind::Sheen { color: v3(g(*color)).map(|x| x.max(0.0)), roughness: g(*roughness)[0].clamp(0.0, 1.0) };
+                self.push(kind, w * scalar(*weight));
+            }
+            Closure::Translucent { weight, color } => {
+                self.push(Kind::Translucent { color: v3(g(*color)).map(|x| x.max(0.0)) }, w * scalar(*weight));
+            }
+            Closure::Mix { fg, bg, mix } => {
+                let t = g(*mix)[0].clamp(0.0, 1.0);
+                self.flatten(fg, outs, w * t, front, regularize);
+                self.flatten(bg, outs, w * (1.0 - t), front, regularize);
+            }
+            Closure::Add { a, b } => {
+                self.flatten(a, outs, w, front, regularize);
+                self.flatten(b, outs, w, front, regularize);
+            }
+            Closure::Scale { bsdf, weight } => {
+                let s = g(*weight);
+                self.flatten(bsdf, outs, w.component_mul(&V3::new(s[0], s[1], s[2]).map(|x| x.max(0.0))), front, regularize);
+            }
+            Closure::Layer { top, base } => {
+                // Top's reflectance relative to its incoming weight → base attenuation
+                let start = self.n;
+                self.flatten(top, outs, w, front, regularize);
+                let mut refl = V3::zeros();
+                for i in start..self.n {
+                    refl += self.lobes[i].weight.component_mul(&self.albedo(&self.lobes[i].kind, false));
+                }
+                let rel = V3::new(
+                    if w.x > 0.0 { refl.x / w.x } else { 0.0 },
+                    if w.y > 0.0 { refl.y / w.y } else { 0.0 },
+                    if w.z > 0.0 { refl.z / w.z } else { 0.0 },
+                );
+                let atten = rel.map(|x| (1.0 - x).clamp(0.0, 1.0));
+                self.flatten(base, outs, w.component_mul(&atten), front, regularize);
+            }
+        }
+    }
+
+    /// Directional albedo of a unit-weight lobe at the view direction. With
+    /// `include_transmission`, transmitted energy counts too (for sampling);
+    /// without, only reflection (for layering: what the top takes from the base).
+    fn albedo(&self, kind: &Kind, include_transmission: bool) -> V3 {
+        let t = tables();
+        let mu = self.wo.z.clamp(1e-4, 1.0);
+        match *kind {
+            Kind::Diffuse { color, .. } => color,
+            Kind::Dielectric { eta, tint, ggx, scatter, film } => {
+                let r = table_roughness(&ggx);
+                let e_ref = t.spec(if eta >= 1.0 { eta } else { 1.0 / eta }, r, mu);
+                let refl = match film {
+                    Some(_) => fresnel_dielectric(mu, eta, film) * t.ggx(r, mu),
+                    None => V3::repeat(e_ref),
+                };
+                match (scatter, include_transmission) {
+                    (Scatter::R, _) => refl.component_mul(&tint),
+                    (Scatter::T, false) => V3::zeros(),
+                    (Scatter::RT, false) => refl,
+                    (Scatter::T, true) => (V3::repeat(1.0) - refl).component_mul(&tint),
+                    (Scatter::RT, true) => refl + (V3::repeat(1.0) - refl).component_mul(&tint),
+                }
+            }
+            Kind::Conductor { eta, k, ggx, film } => fresnel_conductor_rgb(mu, &eta, &k, film) * t.ggx(table_roughness(&ggx), mu),
+            Kind::Schlick { c0, c90, exponent, ggx } => {
+                let f = c0 + (c90 - c0) * (1.0 - mu).powf(exponent);
+                f * t.ggx(table_roughness(&ggx), mu)
+            }
+            Kind::Sheen { color, roughness } => color * t.fuzz(roughness, mu),
+            Kind::Translucent { color } => {
+                if include_transmission {
+                    color
+                } else {
+                    V3::zeros()
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Evaluation (local frame)
+    // ------------------------------------------------------------------
+
+    /// f(ωo, ωi)·|cosθi|, summed over lobes.
+    pub fn eval(&self, wi: &V3) -> V3 {
+        let mut f = V3::zeros();
+        for l in &self.lobes[..self.n] {
+            f += l.weight.component_mul(&self.lobe_eval(&l.kind, wi));
+        }
+        f
+    }
+
+    pub fn pdf(&self, wi: &V3) -> f32 {
+        self.lobes[..self.n].iter().map(|l| l.prob * self.lobe_pdf(&l.kind, wi)).sum()
+    }
+
+    /// Sample a lobe by probability, then a direction from it. Returns the local
+    /// direction and whether the chosen lobe is near-specular.
+    pub fn sample(&self, u: [f32; 4]) -> Option<(V3, bool)> {
+        if self.n == 0 {
+            return None;
+        }
+        let mut chosen = self.n - 1;
+        let mut acc = 0.0;
+        for (i, l) in self.lobes[..self.n].iter().enumerate() {
+            acc += l.prob;
+            if u[0] < acc {
+                chosen = i;
+                break;
+            }
+        }
+        let kind = &self.lobes[chosen].kind;
+        let wi = self.lobe_sample(kind, u[1], u[2], u[3])?;
+        let specular = match kind {
+            Kind::Dielectric { ggx, .. } | Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => ggx.ax.max(ggx.ay) < 0.01,
+            _ => false,
+        };
+        Some((wi, specular))
+    }
+
+    fn lobe_eval(&self, kind: &Kind, wi: &V3) -> V3 {
+        let wo = &self.wo;
+        match *kind {
+            Kind::Diffuse { color, sigma } => {
+                if wi.z > 0.0 {
+                    diffuse::eon(wo, wi, color, sigma) * wi.z
+                } else {
+                    V3::zeros()
+                }
+            }
+            Kind::Sheen { color, roughness } => color * (fuzz::fuzz_hat(wo, wi, roughness) * wi.z.max(0.0)),
+            Kind::Translucent { color } => {
+                if wi.z < 0.0 {
+                    color * (-wi.z / PI)
+                } else {
+                    V3::zeros()
+                }
+            }
+            Kind::Conductor { eta, k, ggx, film } => match ggx.reflection(wo, wi) {
+                Some((val, _, m)) => fresnel_conductor_rgb(wo.dot(&m), &eta, &k, film) * val,
+                None => V3::zeros(),
+            },
+            Kind::Schlick { c0, c90, exponent, ggx } => match ggx.reflection(wo, wi) {
+                Some((val, _, m)) => (c0 + (c90 - c0) * (1.0 - wo.dot(&m).clamp(0.0, 1.0)).powf(exponent)) * val,
+                None => V3::zeros(),
+            },
+            Kind::Dielectric { eta, tint, ggx, scatter, film } => {
+                if wi.z > 0.0 {
+                    if scatter == Scatter::T {
+                        return V3::zeros();
+                    }
+                    let tint_r = if scatter == Scatter::R { tint } else { V3::repeat(1.0) };
+                    match ggx.reflection(wo, wi) {
+                        Some((val, _, m)) => fresnel_dielectric(wo.dot(&m), eta, film).component_mul(&tint_r) * val,
+                        None => V3::zeros(),
+                    }
+                } else if wi.z < 0.0 && scatter != Scatter::R {
+                    let Some((wm, denom)) = refraction_half(wo, wi, eta) else { return V3::zeros() };
+                    let f = fresnel_dielectric(wo.dot(&wm), eta, film);
+                    let bt = ggx.d(&wm) * ggx.g2(wo, wi) * (wi.dot(&wm) * wo.dot(&wm) / (wi.z * wo.z * denom)).abs() / (eta * eta);
+                    (V3::repeat(1.0) - f).component_mul(&tint) * (bt * wi.z.abs())
+                } else {
+                    V3::zeros()
+                }
+            }
+        }
+    }
+
+    fn lobe_pdf(&self, kind: &Kind, wi: &V3) -> f32 {
+        let wo = &self.wo;
+        match *kind {
+            Kind::Diffuse { .. } | Kind::Sheen { .. } => {
+                if wi.z > 0.0 {
+                    wi.z / PI
+                } else {
+                    0.0
+                }
+            }
+            Kind::Translucent { .. } => {
+                if wi.z < 0.0 {
+                    -wi.z / PI
+                } else {
+                    0.0
+                }
+            }
+            Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => ggx.reflection(wo, wi).map_or(0.0, |(_, p, _)| p),
+            Kind::Dielectric { eta, ggx, scatter, film, .. } => {
+                if wi.z > 0.0 {
+                    let Some((_, p, m)) = ggx.reflection(wo, wi) else { return 0.0 };
+                    match scatter {
+                        Scatter::R => p,
+                        Scatter::T => 0.0,
+                        Scatter::RT => p * fresnel_dielectric(wo.dot(&m), eta, film).mean(),
+                    }
+                } else if wi.z < 0.0 && scatter != Scatter::R {
+                    let Some((wm, denom)) = refraction_half(wo, wi, eta) else { return 0.0 };
+                    let p = ggx.pdf_vndf(wo, &wm) * wi.dot(&wm).abs() / denom;
+                    match scatter {
+                        Scatter::T => p,
+                        _ => p * (1.0 - fresnel_dielectric(wo.dot(&wm), eta, film).mean()),
+                    }
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+
+    fn lobe_sample(&self, kind: &Kind, u1: f32, u2: f32, u3: f32) -> Option<V3> {
+        let wo = &self.wo;
+        let reflect_with = |ggx: &Ggx| {
+            let m = ggx.sample_vndf(wo, u1, u2);
+            let wi = microfacet::reflect(wo, &m);
+            (wi.z > 0.0).then_some(wi)
+        };
+        match kind {
+            Kind::Diffuse { .. } | Kind::Sheen { .. } => Some(microfacet::cosine_hemisphere(u1, u2)),
+            Kind::Translucent { .. } => {
+                let d = microfacet::cosine_hemisphere(u1, u2);
+                Some(V3::new(d.x, d.y, -d.z))
+            }
+            Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => reflect_with(ggx),
+            Kind::Dielectric { eta, ggx, scatter, film, .. } => {
+                let m = ggx.sample_vndf(wo, u1, u2);
+                let reflect = match scatter {
+                    Scatter::R => true,
+                    Scatter::T => false,
+                    Scatter::RT => u3 < fresnel_dielectric(wo.dot(&m), *eta, *film).mean(),
+                };
+                if reflect {
+                    let wi = microfacet::reflect(wo, &m);
+                    (wi.z > 0.0).then_some(wi)
+                } else {
+                    let wi = microfacet::refract(wo, &m, *eta)?;
+                    (wi.z < 0.0).then_some(wi)
+                }
+            }
+        }
+    }
+
+    /// Cheap view-direction summary for the viewport integrator:
+    /// (diffuse, specular, transmission, specular roughness).
+    pub fn preview(&self) -> (V3, V3, V3, f32) {
+        let (mut d, mut s, mut t, mut rough, mut rw) = (V3::zeros(), V3::zeros(), V3::zeros(), 0.0f32, 0.0f32);
+        for l in &self.lobes[..self.n] {
+            match l.kind {
+                Kind::Diffuse { color, .. } => d += l.weight.component_mul(&color),
+                Kind::Sheen { .. } => d += l.weight.component_mul(&self.albedo(&l.kind, false)),
+                Kind::Translucent { color } => t += l.weight.component_mul(&color),
+                Kind::Dielectric { ggx, .. } | Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => {
+                    let refl = l.weight.component_mul(&self.albedo(&l.kind, false));
+                    let all = l.weight.component_mul(&self.albedo(&l.kind, true));
+                    s += refl;
+                    t += (all - refl).map(|x| x.max(0.0));
+                    let w = lum(&refl);
+                    rough += table_roughness(&ggx) * w;
+                    rw += w;
+                }
+            }
+        }
+        (d, s, t, if rw > 0.0 { rough / rw } else { 0.5 })
+    }
+}
+
+/// Half vector of a refraction pair and the Jacobian denominator (Walter et al.).
+fn refraction_half(wo: &V3, wi: &V3, eta: f32) -> Option<(V3, f32)> {
+    let mut wm = wi * eta + wo;
+    if wm.norm_squared() < 1e-12 {
+        return None;
+    }
+    wm = wm.normalize();
+    if wm.z < 0.0 {
+        wm = -wm;
+    }
+    if wm.dot(wi) * wi.z < 0.0 || wm.dot(wo) * wo.z < 0.0 {
+        return None;
+    }
+    let denom = (wi.dot(&wm) + wo.dot(&wm) / eta).powi(2);
+    (denom > 1e-12).then_some((wm, denom))
+}

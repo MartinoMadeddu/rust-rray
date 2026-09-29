@@ -21,14 +21,17 @@ impl<'a> Tracer<'a> {
                 return (color + throughput.component_mul(&bg), if covered { 1.0 } else { 0.0 });
             };
             travelled += h.t;
-            let mat = self.material(&h, travelled * self.pixel_spread);
+            let (mat, closure) = self.shade(&h, travelled * self.pixel_spread);
             if mat.geometry_opacity < 0.5 {
                 ray = Ray::new(self.offset(&h, &ray.direction), ray.direction);
                 continue;
             }
             covered = true;
             let state = State::new(h.p, h.n, -ray.direction, h.front);
-            let bsdf = OpenPbrBsdf::prepare(&mat, &state, None, 0.5);
+            let bsdf = match closure.as_ref().and_then(|(net, outs)| net.surface().map(|s| (s, outs))) {
+                Some((surface, outs)) => OpenPbrBsdf::prepare_layered(surface, outs, &state, false),
+                None => OpenPbrBsdf::prepare(&mat, &state, None, 0.5),
+            };
             let mut c = bsdf.emission;
 
             if self.s.sun_enabled {

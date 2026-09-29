@@ -373,18 +373,34 @@ impl<'a> Tracer<'a> {
     /// Material at a hit. `cone_width` = world-space width of the ray cone at the
     /// hit; with the UV density it gives the texture footprint for mip selection.
     fn material(&self, h: &Hit, cone_width: f32) -> Material {
+        self.shade(h, cone_width).0
+    }
+
+    /// The material at a hit. Closure materials (MaterialX pbrlib) also return
+    /// their network and its parameter values at this hit, from which the
+    /// layered BSDF is built; their cutout opacity is set on the material.
+    fn shade(&self, h: &Hit, cone_width: f32) -> (Material, Option<(&'a ShadingNetwork, Vec<[f32; 4]>)>) {
         match h.surf {
             Surf::Mat(i) => {
                 let mut m = self.materials.get(i as usize).copied().unwrap_or_default();
-                // Texture/node network overrides its bound parameters at this hit
-                if self.s.textures {
-                    if let Some(Some(net)) = self.networks.get(i as usize) {
-                        net.apply(&mut m, &EvalContext { uv: h.uv, footprint: cone_width * h.uv_density });
+                if let Some(Some(net)) = self.networks.get(i as usize) {
+                    let ctx = EvalContext { uv: h.uv, footprint: cone_width * h.uv_density };
+                    if let Some(surface) = net.surface() {
+                        // Run even without textures: the closure structure lives in the program
+                        let outs = net.run_outputs(&ctx);
+                        if let Some(o) = surface.opacity {
+                            m.geometry_opacity = outs.get(o as usize).map_or(1.0, |v| v[0]);
+                        }
+                        return (m, Some((net.as_ref(), outs)));
+                    }
+                    // Texture/node network overrides its bound parameters at this hit
+                    if self.s.textures {
+                        net.apply(&mut m, &ctx);
                     }
                 }
-                m
+                (m, None)
             }
-            Surf::Ground => maps::ground_material(&h.p, self.checker),
+            Surf::Ground => (maps::ground_material(&h.p, self.checker), None),
         }
     }
 

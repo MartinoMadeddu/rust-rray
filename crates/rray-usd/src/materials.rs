@@ -57,6 +57,11 @@ impl<'s> Ctx<'s> {
             }
         }
         let Some(mut shader) = conns.first().and_then(|c| self.connected_prim(&c.to_string())) else {
+            // No composed surface: the material may reference a MaterialX document
+            // (`references = @file.mtlx@</…>`), which USD composition can't read
+            if let Some(found) = self.mtlx_material(mat_path) {
+                return found;
+            }
             return (Material::default(), None);
         };
         // Follow NodeGraph outputs to the actual shader
@@ -79,6 +84,19 @@ impl<'s> Ctx<'s> {
 
         // Map whatever surface shader we found onto OpenPBR
         let id = self.attr_tok(&shader, "info:id").unwrap_or_default();
+        // MaterialX closure surfaces authored in UsdShade (`ND_surface`): layered BSDF
+        if id == "ND_surface" || id == "ND_surface_unlit" {
+            let mut g = UsdGraph::default();
+            self.graph_node(&mut g, &shader, 0);
+            let path = shader.path().to_string();
+            let base = self.base_dir.clone();
+            let resolve = move |f: &str| {
+                let p = PathBuf::from(f);
+                if p.is_absolute() { f.to_string() } else { base.join(p).to_string_lossy().into_owned() }
+            };
+            let network = self.compile_closures(&g.graph, &path, &resolve);
+            return (Material::default(), network);
+        }
         let color = |ctx: &mut Self, names: &[&str]| names.iter().find_map(|n| ctx.input(&shader, n, 0).and_then(vec3));
         let float = |ctx: &mut Self, names: &[&str]| names.iter().find_map(|n| ctx.input(&shader, n, 0).and_then(scalar));
         let boolean = |ctx: &mut Self, name: &str| match ctx.input(&shader, name, 0) {
@@ -195,18 +213,26 @@ impl<'s> Ctx<'s> {
         } else {
             PREVIEW_SURFACE_INPUTS.iter().map(|(n, p)| (format!("inputs:{n}"), *p)).collect()
         };
-        let mut builder = NetBuilder::default();
+        let mut graph = UsdGraph::default();
+        let mut bindings: Vec<(String, mtlx::Input)> = Vec::new();
         for (input, param) in pairs {
-            self.bind_input(&mut builder, &shader, &input, param);
+            if shader.attribute(&input).connections().unwrap_or_default().is_empty() {
+                continue;
+            }
+            match self.graph_input(&mut graph, &shader, &input, 0) {
+                Some(src @ mtlx::Input::Node { .. }) => bindings.push((param.name().to_string(), src)),
+                Some(_) => {} // connected to a constant interface input: already applied
+                None => self.textured_inputs += 1,
+            }
         }
-        let bound = |p: Param| builder.bindings.iter().any(|(q, _)| *q == p);
+        let net = self.compile_network(&graph, &bindings);
+        let bound = |p: Param| net.as_ref().is_some_and(|n| n.bound_params().any(|q| q == p));
         if bound(Param::emission_color) && m.emission_luminance <= 0.0 {
             m.emission_luminance = 1.0;
         }
         if bound(Param::geometry_opacity) {
             m.transmission_weight = 0.0; // textured opacity is a cutout, not glass
         }
-        let net = (!builder.bindings.is_empty()).then(|| ShadingNetwork { nodes: builder.nodes, bindings: builder.bindings });
         (m, net)
     }
 

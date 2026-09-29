@@ -1,34 +1,52 @@
-//! Shader graphs (MaterialX, UsdPreviewSurface nodes) → renderer shading networks.
+//! UsdShade shader graphs (MaterialX `ND_…` nodes, UsdPreviewSurface nodes) →
+//! `rray-mtlx` graphs, compiled into renderer shading programs.
+//!
+//! Each shader prim becomes a graph node named by its prim path, with every
+//! authored `inputs:*` property as an input: a value, or a connection to another
+//! shader's output. Connections are followed through NodeGraph boundaries and
+//! interface inputs, so the graph is flat. `rray-mtlx` then compiles it, using
+//! MaterialX's libraries when available (see [`mtlx_library`]).
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use crate::*;
 
-/// Accumulates the nodes and bindings of one material's network.
+/// A UsdShade graph being converted.
 #[derive(Default)]
-pub(crate) struct NetBuilder {
-    pub(crate) nodes: Vec<Node>,
-    pub(crate) bindings: Vec<(Param, Input)>,
-    /// shader prim path -> node index (shared nodes are built once)
-    pub(crate) visited: HashMap<String, usize>,
+pub(crate) struct UsdGraph {
+    pub(crate) graph: mtlx::Graph,
+    visited: HashSet<String>,
+}
+
+/// MaterialX's node libraries, loaded once (from `RRAY_MTLX_LIBRARIES` or the
+/// `rray-mtlx/libraries` folder). `None` if no library directory exists.
+pub(crate) fn mtlx_library() -> Option<&'static mtlx::Library> {
+    static LIB: OnceLock<Option<mtlx::Library>> = OnceLock::new();
+    LIB.get_or_init(|| mtlx::Library::locate().map(|dir| mtlx::Library::load_dir(&dir))).as_ref()
+}
+
+/// A USD attribute value as a graph value (numbers keep the renderer's
+/// 4-component convention; tokens, strings and assets become strings).
+fn graph_value(v: Value) -> Option<mtlx::Value> {
+    match &v {
+        Value::AssetPath(ap) => {
+            if ap.is_empty() {
+                return None;
+            }
+            let p = ap.resolved_path().map(str::to_string).unwrap_or_else(|| ap.asset_path().to_string());
+            return Some(mtlx::Value::String(p));
+        }
+        Value::Token(_) | Value::String(_) => return tok(&v).map(mtlx::Value::String),
+        _ => {}
+    }
+    to_nv(v).map(|nv| mtlx::Value::Floats(nv.to_vec()))
 }
 
 impl<'s> Ctx<'s> {
-    // ----- shading networks (MaterialX / UsdPreviewSurface graphs) --------
-
-    /// Bind a connected surface input to `param` through a node network.
-    pub(crate) fn bind_input(&mut self, b: &mut NetBuilder, shader: &Prim, input: &str, param: Param) {
-        if shader.attribute(input).connections().unwrap_or_default().is_empty() {
-            return;
-        }
-        match self.build_input(b, shader, input, 0) {
-            Some(i @ Input::Node(..)) => b.bindings.push((param, i)),
-            Some(Input::Const(_)) => {} // connected to a constant interface input: already applied
-            None => self.textured_inputs += 1,
-        }
-    }
-
-    /// Follow an input's connection (through NodeGraph outputs and interface
-    /// inputs) and build the node it comes from; unconnected inputs become constants.
-    pub(crate) fn build_input(&mut self, b: &mut NetBuilder, prim: &Prim, name: &str, depth: usize) -> Option<Input> {
+    /// The source of a shader input: a connection (followed through NodeGraph
+    /// outputs and interface inputs) or its authored value.
+    pub(crate) fn graph_input(&mut self, g: &mut UsdGraph, prim: &Prim, name: &str, depth: usize) -> Option<mtlx::Input> {
         if depth > 32 {
             return None;
         }
@@ -38,137 +56,66 @@ impl<'s> Ctx<'s> {
             let src = self.stage.prim(pp).ok()?;
             let ty = type_of(&src);
             if prop.starts_with("inputs:") || ty == "NodeGraph" || ty == "Material" {
-                return self.build_input(b, &src, prop, depth + 1);
+                return self.graph_input(g, &src, prop, depth + 1);
             }
-            let idx = self.build_node(b, &src, depth + 1)?;
-            return Some(Input::Node(idx, Channel::from_output(prop)));
+            self.graph_node(g, &src, depth + 1);
+            let output = prop.strip_prefix("outputs:").unwrap_or(prop).to_string();
+            return Some(mtlx::Input::Node { node: pp.to_string(), output: Some(output) });
         }
-        self.attr(prim, name).and_then(to_nv).map(Input::Const)
+        self.attr(prim, name).and_then(graph_value).map(mtlx::Input::Value)
     }
 
-    pub(crate) fn input_or(&mut self, b: &mut NetBuilder, prim: &Prim, name: &str, depth: usize, default: Nv) -> Input {
-        self.build_input(b, prim, name, depth).unwrap_or(Input::Const(default))
-    }
-
-    /// Translate one shader prim into a node (by its `info:id`).
-    pub(crate) fn build_node(&mut self, b: &mut NetBuilder, src: &Prim, d: usize) -> Option<usize> {
+    /// Add a shader prim (and everything it depends on) to the graph.
+    pub(crate) fn graph_node(&mut self, g: &mut UsdGraph, src: &Prim, depth: usize) {
         let path = src.path().to_string();
-        if let Some(&i) = b.visited.get(&path) {
-            return Some(i);
+        if !g.visited.insert(path.clone()) {
+            return;
         }
         let id = self.attr_tok(src, "info:id").unwrap_or_default();
-        let v2 = |ctx: &Self, n: &str, def: [f32; 2]| ctx.attr(src, n).and_then(to_nv).map(|v| [v[0], v[1]]).unwrap_or(def);
-        let angle = |ctx: &Self, n: &str| ctx.attr(src, n).and_then(scalar).unwrap_or(0.0) as f32;
-        let node = if id.starts_with("ND_image_") || id.starts_with("ND_tiledimage_") || id == "UsdUVTexture" {
-            self.image_node(b, src, &id, d)
-        } else if id.starts_with("ND_texcoord_") || id.starts_with("UsdPrimvarReader_float2") || id.starts_with("ND_geompropvalue_vector2") {
-            Node::TexCoord
-        } else if id.starts_with("ND_constant_") {
-            Node::Constant(self.input_or(b, src, "inputs:value", d, [0.0; 4]))
-        } else if id.starts_with("ND_multiply_") {
-            Node::Multiply(self.input_or(b, src, "inputs:in1", d, [0.0; 4]), self.input_or(b, src, "inputs:in2", d, [1.0; 4]))
-        } else if id.starts_with("ND_add_") {
-            Node::Add(self.input_or(b, src, "inputs:in1", d, [0.0; 4]), self.input_or(b, src, "inputs:in2", d, [0.0; 4]))
-        } else if id.starts_with("ND_subtract_") {
-            Node::Subtract(self.input_or(b, src, "inputs:in1", d, [0.0; 4]), self.input_or(b, src, "inputs:in2", d, [0.0; 4]))
-        } else if id.starts_with("ND_mix_") {
-            Node::Mix {
-                fg: self.input_or(b, src, "inputs:fg", d, [0.0; 4]),
-                bg: self.input_or(b, src, "inputs:bg", d, [0.0; 4]),
-                mix: self.input_or(b, src, "inputs:mix", d, [0.0; 4]),
+        let (category, ty) = if id.is_empty() { (type_of(src), String::new()) } else { mtlx::split_nodedef(&id) };
+        let mut node = mtlx::Node { category, ty, nodedef: id.starts_with("ND_").then(|| id.clone()), ..mtlx::Node::default() };
+        for prop in src.property_names().unwrap_or_default() {
+            let prop = prop.as_str();
+            let Some(name) = prop.strip_prefix("inputs:") else { continue };
+            if let Some(input) = self.graph_input(g, src, prop, depth + 1) {
+                node.inputs.insert(name.to_string(), input);
             }
-        } else if id.starts_with("ND_extract_") {
-            let index = self.attr(src, "inputs:index").and_then(scalar).unwrap_or(0.0).max(0.0) as usize;
-            Node::Extract { input: self.input_or(b, src, "inputs:in", d, [0.0; 4]), index }
-        } else if id.starts_with("ND_dot_") || id.starts_with("ND_convert_") {
-            Node::Passthrough(self.input_or(b, src, "inputs:in", d, [0.0; 4]))
-        } else if id.starts_with("ND_place2d_") {
-            let input = match self.build_input(b, src, "inputs:texcoord", d) {
-                Some(i) => i,
-                None => {
-                    b.nodes.push(Node::TexCoord);
-                    Input::Node(b.nodes.len() - 1, Channel::All)
-                }
-            };
-            let s = v2(self, "inputs:scale", [1.0, 1.0]);
-            let inv = |x: f32| 1.0 / if x.abs() < 1e-6 { 1e-6f32.copysign(x) } else { x };
-            let off = v2(self, "inputs:offset", [0.0, 0.0]);
-            // place2d scales/rotates/offsets the *texture*, so coordinates get the inverse
-            Node::Transform2d {
-                input,
-                scale: [inv(s[0]), inv(s[1])],
-                rotation_deg: -angle(self, "inputs:rotate"),
-                translation: [-off[0], -off[1]],
-                pivot: v2(self, "inputs:pivot", [0.0, 0.0]),
-            }
-        } else if id == "UsdTransform2d" {
-            Node::Transform2d {
-                input: self.input_or(b, src, "inputs:in", d, [0.0; 4]),
-                scale: v2(self, "inputs:scale", [1.0, 1.0]),
-                rotation_deg: angle(self, "inputs:rotation"),
-                translation: v2(self, "inputs:translation", [0.0, 0.0]),
-                pivot: [0.0, 0.0],
-            }
-        } else {
-            let label = if id.is_empty() { type_of(src) } else { id };
-            *self.unsupported_nodes.entry(label).or_default() += 1;
-            return None;
-        };
-        b.nodes.push(node);
-        let i = b.nodes.len() - 1;
-        b.visited.insert(path, i);
-        Some(i)
+        }
+        // Color space authored as metadata on the file input
+        if let Some(cs) = src.attribute("inputs:file").get_metadata::<Value>("colorSpace").ok().flatten().and_then(|v| tok(&v)) {
+            node.colorspace.insert("file".to_string(), cs);
+        }
+        g.graph.nodes.insert(path, node);
     }
 
-    /// ND_image_* / ND_tiledimage_* / UsdUVTexture → image node + texture request.
-    pub(crate) fn image_node(&mut self, b: &mut NetBuilder, src: &Prim, id: &str, d: usize) -> Node {
-        let usd = id == "UsdUVTexture";
-        let tiled = id.starts_with("ND_tiledimage_");
-        let file = match self.attr(src, "inputs:file") {
-            Some(Value::AssetPath(ap)) if !ap.is_empty() => {
-                Some(ap.resolved_path().map(str::to_string).unwrap_or_else(|| ap.asset_path().to_string()))
-            }
-            Some(Value::String(s)) if !s.is_empty() => Some(s),
-            _ => None,
+    /// Compile a converted graph's bindings (OpenPBR parameter name → source).
+    pub(crate) fn compile_network(&mut self, g: &UsdGraph, bindings: &[(String, mtlx::Input)]) -> Option<ShadingNetwork> {
+        if bindings.is_empty() {
+            return None;
+        }
+        let base = self.base_dir.clone();
+        let resolve = move |f: &str| {
+            let p = PathBuf::from(f);
+            if p.is_absolute() { f.to_string() } else { base.join(p).to_string_lossy().into_owned() }
         };
-        // Color space: authored metadata / sourceColorSpace, else by output type
-        // (color outputs of 8/16-bit images are sRGB; float/vector outputs are data)
-        let cs = src
-            .attribute("inputs:file")
-            .get_metadata::<Value>("colorSpace")
-            .ok()
-            .flatten()
-            .and_then(|v| tok(&v))
-            .or_else(|| if usd { self.attr_tok(src, "inputs:sourceColorSpace") } else { None })
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let color_output = usd || id.contains("color");
-        let srgb = if ["raw", "lin", "acescg", "scene", "data", "utility"].iter().any(|t| cs.contains(t)) && !cs.contains("srgb") {
-            false
-        } else if cs.contains("srgb") {
-            true
-        } else {
-            color_output
-        };
-        let key = file.map(|f| TextureKey { path: self.resolve_asset(&f), srgb });
-        let texcoord = self.build_input(b, src, if usd { "inputs:st" } else { "inputs:texcoord" }, d);
-        let default = if usd {
-            self.input_or(b, src, "inputs:fallback", d, [0.0, 0.0, 0.0, 1.0])
-        } else {
-            self.input_or(b, src, "inputs:default", d, [0.0; 4])
-        };
-        let mode = |ctx: &Self, n: &str| ctx.attr_tok(src, n).map(|t| AddressMode::parse(&t)).unwrap_or(AddressMode::Periodic);
-        let (uaddress, vaddress) = if usd {
-            (mode(self, "inputs:wrapS"), mode(self, "inputs:wrapT"))
-        } else {
-            (mode(self, "inputs:uaddressmode"), mode(self, "inputs:vaddressmode"))
-        };
-        let v2 = |ctx: &Self, n: &str, def: [f32; 2]| ctx.attr(src, n).and_then(to_nv).map(|v| [v[0], v[1]]).unwrap_or(def);
-        let (tiling, offset) =
-            if tiled { (v2(self, "inputs:uvtiling", [1.0, 1.0]), v2(self, "inputs:uvoffset", [0.0, 0.0])) } else { ([1.0, 1.0], [0.0, 0.0]) };
-        let v4 = |ctx: &Self, n: &str, def: Nv| ctx.attr(src, n).and_then(to_nv).unwrap_or(def);
-        let (scale, bias) = if usd { (v4(self, "inputs:scale", [1.0; 4]), v4(self, "inputs:bias", [0.0; 4])) } else { ([1.0; 4], [0.0; 4]) };
-        Node::Image { texture: None, key, texcoord, default, uaddress, vaddress, tiling, offset, scale, bias }
+        let compiled = mtlx::compile(&g.graph, bindings, mtlx_library(), &resolve);
+        for (k, n) in compiled.unsupported {
+            *self.unsupported_nodes.entry(k).or_default() += n;
+        }
+        self.textured_inputs += compiled.dropped.len();
+        let net = ShadingNetwork::from_program(compiled.program);
+        (!net.is_empty()).then_some(net)
+    }
+
+    /// Compile a closure surface (`surface` / `surface_unlit` node `shader` in
+    /// `graph`) into a network carrying the closure tree.
+    pub(crate) fn compile_closures(&mut self, graph: &mtlx::Graph, shader: &str, resolve: &dyn Fn(&str) -> String) -> Option<ShadingNetwork> {
+        let compiled = mtlx::compile_surface(graph, shader, mtlx_library(), resolve);
+        for (k, n) in compiled.unsupported {
+            *self.unsupported_nodes.entry(k).or_default() += n;
+        }
+        let has_bsdf = compiled.program.surface.as_ref().is_some_and(|s| s.bsdf.is_some() || s.emission.is_some());
+        has_bsdf.then(|| ShadingNetwork::from_program(compiled.program))
     }
 
     /// Absolute path for an asset (relative paths are relative to the root layer).
@@ -180,4 +127,172 @@ impl<'s> Ctx<'s> {
             self.base_dir.join(p).to_string_lossy().into_owned()
         }
     }
+
+    /// A material prim that references a MaterialX document: read the document
+    /// with `rray-mtlx`, map its surface shader onto OpenPBR and compile the
+    /// graphs feeding it.
+    pub(crate) fn mtlx_material(&mut self, mat_path: &str) -> Option<(Material, Option<ShadingNetwork>)> {
+        let (file, target) = self.mtlx_refs.get(mat_path)?.clone();
+        let doc = match self.mtlx_docs.get(&file) {
+            Some(d) => d.clone(),
+            None => {
+                let d = match mtlx::Document::load(Path::new(&file)) {
+                    Ok(d) => Some(Arc::new(d)),
+                    Err(e) => {
+                        // `e` already names the file
+                        self.warnings.push(format!("{mat_path}: can't read MaterialX document: {e}"));
+                        None
+                    }
+                };
+                self.mtlx_docs.insert(file.clone(), d.clone());
+                d
+            }
+        }?;
+        // The referenced prim names the material (…/Materials/<name>); else the first one
+        let name = target.rsplit('/').next().filter(|n| !n.is_empty());
+        let Some(shader) = name.and_then(|n| doc.surface_shader(Some(n))).or_else(|| doc.surface_shader(None)) else {
+            self.warnings.push(format!("{mat_path}: no surface material found in {file}"));
+            return None;
+        };
+        // Closure surfaces (pbrlib BSDF graphs): compile the closure tree
+        if matches!(shader.category.as_str(), "surface" | "surface_unlit") {
+            let doc_ref = doc.clone();
+            let resolve = move |f: &str| doc_ref.resolve_file(f);
+            let network = self.compile_closures(&doc.root, &shader.name, &resolve);
+            return Some((Material::default(), network));
+        }
+        // Surface shader inputs → OpenPBR parameters
+        let table: Vec<(String, Param)> = match shader.category.as_str() {
+            "open_pbr_surface" => Param::all().iter().map(|p| (p.name().to_string(), *p)).collect(),
+            "standard_surface" => STANDARD_SURFACE_INPUTS.iter().map(|(n, p)| (n.to_string(), *p)).collect(),
+            "UsdPreviewSurface" => PREVIEW_SURFACE_INPUTS.iter().map(|(n, p)| (n.to_string(), *p)).collect(),
+            other => {
+                self.warnings.push(format!("{mat_path}: MaterialX surface shader `{other}` isn't supported yet (default material used)"));
+                return Some((Material::default(), None));
+            }
+        };
+        let mut material = Material::default();
+        let mut bindings: Vec<(String, mtlx::Input)> = Vec::new();
+        for (input, param) in table {
+            match shader.inputs.get(&input) {
+                Some(mtlx::Input::Value(v)) => {
+                    if let Some(v) = v.to_v4() {
+                        param.apply(&mut material, v);
+                    }
+                }
+                Some(src) => bindings.push((param.name().to_string(), src.clone())),
+                None => {}
+            }
+        }
+        let doc_ref = doc.clone();
+        let resolve = move |f: &str| doc_ref.resolve_file(f);
+        let network = if bindings.is_empty() {
+            None
+        } else {
+            let compiled = mtlx::compile(&doc.root, &bindings, mtlx_library(), &resolve);
+            for (k, n) in compiled.unsupported {
+                *self.unsupported_nodes.entry(k).or_default() += n;
+            }
+            self.textured_inputs += compiled.dropped.len();
+            let net = ShadingNetwork::from_program(compiled.program);
+            (!net.is_empty()).then_some(net)
+        };
+        Some((material, network))
+    }
 }
+
+/// `.mtlx` references authored in a `.usda` layer, found by reading its text:
+/// prim path → (MaterialX file, referenced prim path).
+///
+/// USD composition can't read `.mtlx` layers (that needs USD's MaterialX file
+/// format plugin), so such references are picked up here and the documents are
+/// read with `rray-mtlx`. Only text layers are scanned; binary `.usdc` layers
+/// return nothing.
+pub(crate) fn scan_mtlx_references(layer: &Path) -> HashMap<String, (String, String)> {
+    let mut out = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(layer) else { return out };
+    if !text.trim_start().starts_with("#usda") {
+        return out;
+    }
+    let dir = layer.parent().map(Path::to_path_buf).unwrap_or_default();
+    // Prim stack: (name, brace depth of its body)
+    let mut stack: Vec<(String, usize)> = Vec::new();
+    let mut depth = 0usize;
+    // Parenthesis depth: braces inside `( … )` metadata are dictionaries, not bodies
+    let mut paren = 0usize;
+    // A prim header seen, its body `{` not yet: (name, collected metadata text)
+    let mut pending: Option<(String, String)> = None;
+    for line in text.lines() {
+        let t = line.trim_start();
+        let mut rest = t;
+        for kw in ["def ", "over ", "class "] {
+            if let Some(r) = t.strip_prefix(kw) {
+                if let Some(q0) = r.find('"') {
+                    if let Some(q1) = r[q0 + 1..].find('"') {
+                        pending = Some((r[q0 + 1..q0 + 1 + q1].to_string(), String::new()));
+                        rest = &r[q0 + 1 + q1 + 1..];
+                    }
+                }
+                break;
+            }
+        }
+        // Walk the line: collect metadata for a pending prim, track braces
+        let mut in_str = false;
+        for ch in rest.chars() {
+            match ch {
+                '"' => in_str = !in_str,
+                '(' if !in_str => paren += 1,
+                ')' if !in_str => paren = paren.saturating_sub(1),
+                '{' if !in_str && paren == 0 => {
+                    depth += 1;
+                    if let Some((name, meta)) = pending.take() {
+                        let mut path: String = stack.iter().map(|(n, _)| format!("/{n}")).collect();
+                        path.push('/');
+                        path.push_str(&name);
+                        if let Some((file, target)) = mtlx_ref(&meta) {
+                            let file = if Path::new(&file).is_absolute() { file } else { dir.join(file).to_string_lossy().into_owned() };
+                            out.insert(path, (file, target));
+                        }
+                        stack.push((name, depth));
+                    }
+                }
+                '}' if !in_str && paren == 0 => {
+                    while stack.last().is_some_and(|(_, d)| *d >= depth) {
+                        stack.pop();
+                    }
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+            if let Some((_, meta)) = pending.as_mut() {
+                meta.push(ch);
+            }
+        }
+        if let Some((_, meta)) = pending.as_mut() {
+            meta.push('\n');
+        }
+    }
+    out
+}
+
+/// First `@….mtlx@<target>` in a prim's metadata text.
+fn mtlx_ref(meta: &str) -> Option<(String, String)> {
+    let mut s = meta;
+    while let Some(a) = s.find('@') {
+        let rest = &s[a + 1..];
+        let b = rest.find('@')?;
+        let asset = &rest[..b];
+        let after = &rest[b + 1..];
+        if asset.to_ascii_lowercase().ends_with(".mtlx") {
+            let target = after
+                .trim_start()
+                .strip_prefix('<')
+                .and_then(|t| t.find('>').map(|e| t[..e].to_string()))
+                .unwrap_or_default();
+            return Some((asset.to_string(), target));
+        }
+        s = after;
+    }
+    None
+}
+

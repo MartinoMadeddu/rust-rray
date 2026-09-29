@@ -126,8 +126,9 @@ with 2.9 million instances and 56 billion effective triangles stores 60 million.
 | MaterialX / Autodesk **Standard Surface** | ✅ Converted to OpenPBR. |
 | **UsdPreviewSurface** | ✅ Converted (diffuse, metallic, roughness, IOR, clearcoat, opacity, emission). |
 | **OmniPBR** | ✅ Basic parameters. |
+| MaterialX **closure materials** (`surface` + pbrlib BSDF nodes, `ND_surface`) | ✅ Rendered with a general layered BSDF. See [Materials › Closure materials](materials.md#materialx-closure-materials-layered-bsdf). |
 | Shader graphs (textures, math nodes) | ✅ See [Textures and shader networks](textures.md). |
-| Materials referenced from `.mtlx` files | ❌ Needs USD's MaterialX file-format plugin, which `openusd` doesn't have. Such materials fall back to the default. |
+| Materials referenced from `.mtlx` files | ✅ Read directly with `rray-mtlx` (USD can't compose `.mtlx` layers without its MaterialX plugin); references in `.usda` root layers. See [`.mtlx` documents](textures.md#mtlx-documents). |
 | Other shader ids (e.g. renderer-specific) | Fall back to UsdPreviewSurface-style inputs, or the default material. |
 
 See [Materials](materials.md) for how each is mapped.

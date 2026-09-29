@@ -3,15 +3,21 @@
 ## Crates
 
 ```text
+crates/rray-shade    shading programs: instructions, registers, executor (no dependencies)
+crates/rray-mtlx     MaterialX: documents, .mtlx reader, libraries, graph → program compiler
 crates/rray-render   renderer library
 crates/rray-usd      USD translation (the only crate depending on openusd)
 apps/rray            command-line renderer
 apps/rray-gui        interactive GUI
 ```
 
-Dependencies point one way: `rray-render` ← `rray-usd` ← apps. The renderer knows nothing about
-USD. It renders BLASes, instances, OpenPBR materials, shading networks and a light set, which is
-what the USD translation produces. MoonRay splits its rendering libraries from `hdMoonray` the
+Dependencies point one way: `rray-shade` ← `rray-mtlx`, `rray-render` ← `rray-usd` ← apps. The
+renderer knows nothing about USD or MaterialX. It renders BLASes, instances, OpenPBR materials,
+shading programs and a light set, which is what the USD translation produces.
+
+`rray-shade` is kept separate so the executor has no renderer or MaterialX dependencies.
+Textures are reached through a trait the renderer implements, and outputs are named, so a
+different front end could produce or run programs. MoonRay splits its rendering libraries from `hdMoonray` the
 same way. Another scene format (Alembic, MaterialX documents) would be a sibling of `rray-usd`.
 
 ## `rray-render` modules
@@ -21,13 +27,22 @@ same way. Another scene format (Alembic, MaterialX documents) would be a sibling
 | `geom/` | `Geom` / `Part` (authoring geometry), `curves`, `subdiv`, `Blas`, instances, the render `Scene`, OBJ/STL loaders, demo scene | `geom` |
 | `accel/` | Compact BVH (32-byte nodes, multi-primitive leaves) and allocation-free traversal | `rt` (Embree) |
 | `camera.rs` | `View` (renderer camera) and the orbit `Camera` controller | `rndr` camera |
-| `shading/` | OpenPBR `Material`, the lobe stack (`openpbr.rs`), lobes (`microfacet`, `fresnel`, `diffuse`, `fuzz`), albedo `tables`, shader `network`s, procedural `maps` | `shading` + material shaders |
+| `shading/` | OpenPBR `Material`, the lobe stack (`openpbr.rs`), the general layered BSDF for MaterialX closure trees (`layered.rs`), lobes (`microfacet`, `fresnel`, `diffuse`, `fuzz`), albedo `tables`, `network` (a compiled `rray-shade` program bound to OpenPBR parameters, plus its textures), procedural `maps` | `shading` + material shaders |
 | `texturing/` | Image decoding, textures (UDIM, mips), parallel loading | `texturing` |
 | `lights/` | `LightSet`, light `shapes`, the light `bvh`, `environment` maps | `pbr/light` |
 | `sampling/` | `PathSampler` with fixed dimensions; Random and Z-Sobol | `pbr` samplers |
 | `integrator/` | `Tracer`: shared state and two-level traversal (`mod.rs`), the path tracer (`path.rs`), viewport shading (`viewport.rs`) | `pbr` integrator |
 | `render/` | `RenderSettings`, `RenderJob` / `RenderOutput`, the bucket/scanline driver | `rndr` |
 | `film/` | Bucket framebuffer (`ProgressImage`), display transform, EXR/PNG output | film / output |
+
+## `rray-mtlx` modules
+
+| Module | Contents |
+|---|---|
+| `document.rs` | Reading `.mtlx` files (`roxmltree`): node definitions, nodegraphs (flattened), materials, `fileprefix` |
+| `graph.rs` | The graph representation shared by `.mtlx` documents and converted UsdShade graphs |
+| `library.rs` | MaterialX's standard libraries: node definitions and the graphs implementing compound nodes |
+| `compile.rs` | Graph → `rray_shade::Program`: native nodes, compound-node inlining, constant folding, sharing |
 
 ## `rray-usd` modules
 
@@ -40,7 +55,7 @@ same way. Another scene format (Alembic, MaterialX documents) would be a sibling
 | `gprims.rs` | Sphere, Cube, Cylinder, Cone, Capsule, Plane, Points |
 | `instancing.rs` | Native instances, PointInstancer, prototypes |
 | `materials.rs` | Bindings and surface shaders → OpenPBR |
-| `materialx.rs` | Shader graphs → shading networks |
+| `materialx.rs` | UsdShade graphs → `rray-mtlx` graphs → compiled programs; materials referencing `.mtlx` documents |
 | `usdlux.rs` | UsdLux lights, DomeLight |
 | `camera.rs` | Cameras, RenderSettings, USD camera → `View` |
 | `values.rs` | `sdf::Value` conversions |

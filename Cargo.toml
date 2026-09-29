@@ -1,12 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/rray-render", "crates/rray-usd", "apps/rray", "apps/rray-gui"]
+members = ["crates/rray-shade", "crates/rray-mtlx", "crates/rray-render", "crates/rray-usd", "apps/rray", "apps/rray-gui"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 
 [workspace.dependencies]
+rray-shade = { path = "crates/rray-shade" }
+rray-mtlx = { path = "crates/rray-mtlx" }
 rray-render = { path = "crates/rray-render" }
 rray-usd = { path = "crates/rray-usd" }
 # `rayon` feature enables Bvh::build_par (parallel BVH construction)
@@ -20,6 +22,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 exr = "1.72"
 tobj = "4"
 stl_io = "0.8"
+# Read-only XML DOM for .mtlx documents (pure Rust, no dependencies)
+roxmltree = "0.20"
 # Pure-Rust OpenUSD: .usda/.usdc/.usdz with composition
 openusd = "0.7"
 eframe = "0.32"

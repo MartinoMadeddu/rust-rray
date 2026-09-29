@@ -31,6 +31,10 @@ mdbook build docs             # static site in docs/book/
 
 API documentation for the libraries: `cargo doc --no-deps --open`.
 
+**MaterialX:** shader graphs are compiled by `crates/rray-mtlx` into `crates/rray-shade` programs.
+For compound nodes, copy MaterialX's `libraries` folder into `crates/rray-mtlx/libraries` (or set
+`RRAY_MTLX_LIBRARIES`).
+
 ## Command-line rendering: `rray`
 
 ```sh

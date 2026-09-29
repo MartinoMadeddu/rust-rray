@@ -43,26 +43,61 @@ USD import builds every shader network but loads **no texture pixels**, so scene
 
 ## Shader networks
 
-Texture graphs are translated into small renderer-side networks. Nodes are named after their
-MaterialX equivalents, and their outputs are bound to OpenPBR parameters. They're evaluated
-at every hit before the BSDF is built.
+Shader graphs (MaterialX nodes in UsdShade, UsdPreviewSurface nodes, or `.mtlx` documents) are
+**compiled once at load** into a small program that the renderer runs at every hit. Its outputs
+override OpenPBR parameters before the BSDF is built.
+
+1. **Graph:** `rray-usd` converts the UsdShade graph (every `Shader` prim becomes a node;
+   connections are followed through NodeGraph outputs and interface inputs), or `rray-mtlx`
+   reads a `.mtlx` document, into the same graph representation.
+2. **Compile** (`rray-mtlx`):
+   - Nodes implemented natively become instructions.
+   - **Compound nodes**, which MaterialX's libraries define as graphs of other nodes, are
+     inlined, with their interface inputs bound. This is how MaterialX's own code generators
+     work.
+   - Constant sub-graphs fold into constants, and every node output is computed once and
+     shared. Nodes that no bound parameter needs are dropped.
+3. **Run** (`rray-shade`): a flat list of register instructions per hit, with textures sampled
+   through the renderer.
+
+Natively implemented nodes so far:
 
 | Node | Source ids |
 |---|---|
-| image | `ND_image_*`, `ND_tiledimage_*` (with `uvtiling`, `uvoffset`), `UsdUVTexture` (with `scale`, `bias`, `fallback`) |
-| texcoord | `ND_texcoord_vector2`, `ND_geompropvalue_vector2`, `UsdPrimvarReader_float2` |
-| constant | `ND_constant_*` |
-| multiply / add / subtract | `ND_multiply_*`, `ND_add_*`, `ND_subtract_*` |
-| mix | `ND_mix_*` |
-| extract | `ND_extract_*` |
-| passthrough | `ND_dot_*`, `ND_convert_*` |
-| transform | `ND_place2d_vector2`, `UsdTransform2d` |
+| constant | `constant` |
+| texture coordinates | `texcoord`, `geompropvalue` / `UsdPrimvarReader` (vector2) |
+| image | `image`, `tiledimage` (with `uvtiling`, `uvoffset`), `UsdUVTexture` (with `scale`, `bias`, `fallback`, wrap modes) |
+| arithmetic | `add`, `subtract`, `multiply`, `divide`, `min`, `max` |
+| mix | `mix` |
+| channels | `extract`, output channels (`outr`, `outg`, …) |
+| passthrough | `dot`, `convert` |
+| placement | `place2d`, `UsdTransform2d` |
 
-Connections are followed through NodeGraph outputs and material interface inputs. Unknown node
-types are listed in the import notes, and the parameter keeps its constant value.
+Closure surfaces (`surface` with pbrlib BSDF nodes) compile the same way, into a closure tree
+plus the program computing its parameters. See
+[Materials › Closure materials](materials.md#materialx-closure-materials-layered-bsdf).
 
-In the GUI, **Texture…** on an OBJ/STL object builds a one-node network binding an image to
-`base_color`.
+With MaterialX's libraries available (see below), compound nodes built from these also work.
+The rest of the MaterialX standard library (math, colour, procedurals, geometry data, normal
+maps, closures) is being added in phases. Unknown nodes are listed in the import notes, and
+the parameter keeps its constant value.
+
+### MaterialX libraries
+
+Compound-node expansion needs MaterialX's standard library definitions (`stdlib`, `pbrlib`, …,
+Apache-2.0). Copy MaterialX's `libraries` folder into `crates/rray-mtlx/libraries`, or point
+the `RRAY_MTLX_LIBRARIES` environment variable at one. Without them, native nodes still work
+with built-in defaults, and the import notes say that libraries weren't found.
+
+### `.mtlx` documents
+
+A material that references a MaterialX document (`references = @look.mtlx@</MaterialX/Materials/name>`)
+is read directly with `rray-mtlx`, since USD composition can't open `.mtlx` layers. The named
+`surfacematerial`'s surface shader is mapped onto OpenPBR (`open_pbr_surface` 1:1,
+`standard_surface`, `UsdPreviewSurface`), and the graphs feeding it are compiled as above. Such
+references are currently found by reading `.usda` root layers.
+
+In the GUI, **Texture…** on an OBJ/STL object builds a one-image program bound to `base_color`.
 
 ## Texture coordinates on curves
 
@@ -74,4 +109,4 @@ position across the fibre) instead. Curve hits use the finest mip level.
 ## Not yet supported
 
 Normal and bump maps, generating mips for images that don't contain them, multiple UV sets,
-reading standalone `.mtlx` files, and the rest of the MaterialX node library.
+and the rest of the MaterialX node library (in progress).

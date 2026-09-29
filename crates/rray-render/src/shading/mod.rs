@@ -9,6 +9,8 @@
 //! | [`material`]  | `Material`: the full OpenPBR parameter set (+ presets)          |
 //! | [`openpbr`]   | `OpenPbrBsdf`: prepares the layer/mix structure as a lobe stack  |
 //! |               | and exposes `eval` / `sample` / `pdf` to the integrator          |
+//! | [`layered`]   | general layered BSDF from MaterialX pbrlib closure trees (used   |
+//! |               | by `OpenPbrBsdf::prepare_layered`)                               |
 //! | [`microfacet`]| anisotropic GGX: NDF, Smith masking, visible-normal sampling    |
 //! | [`fresnel`]   | dielectric Fresnel, F82-tint metal Fresnel, IOR modulation,     |
 //! |               | thin-film interference                                          |
@@ -24,6 +26,7 @@ pub mod diffuse;
 pub mod frame;
 pub mod fresnel;
 pub mod fuzz;
+pub mod layered;
 pub mod maps;
 pub mod material;
 pub mod microfacet;

@@ -1,99 +1,28 @@
-//! Shader node networks: MoonRay-style "Maps" bound to material attributes.
+//! Shading networks: compiled shader graphs bound to material parameters.
 //!
-//! A [`ShadingNetwork`] is a small DAG of nodes whose names follow MaterialX
-//! (`image`, `tiledimage`, `texcoord`, `multiply`, …) and UsdPreviewSurface
-//! (`UsdUVTexture`, `UsdPrimvarReader_float2`, `UsdTransform2d`). Its outputs are
-//! *bound* to OpenPBR parameters. At each hit, [`ShadingNetwork::apply`]
-//! evaluates the bound inputs and overwrites those parameters of the material's
-//! constant values, after which the BSDF is prepared as usual.
-//!
-//! Values are carried as `[f32; 4]`: floats are broadcast, color3/vector3 use
-//! xyz (w = 1), vector2 uses xy. Consumers take what they need (floats read x).
+//! A [`ShadingNetwork`] wraps an [`rray_shade::Program`] (compiled from a
+//! MaterialX / UsdShade graph by `rray-mtlx`) whose named outputs are OpenPBR
+//! parameter names. At each hit, [`ShadingNetwork::apply`] runs the program
+//! and overwrites those parameters of the material's constant values, after
+//! which the BSDF is prepared as usual. Textures are loaded by the renderer and
+//! bound to the program's texture slots.
 
 use std::sync::Arc;
+
+use rray_shade::{Address, Context, Op, Program, Surface, TextureSampler, TextureSlot};
 
 use super::Material;
 use crate::texturing::{AddressMode, Texture, TextureKey};
 
 pub type Nv = [f32; 4];
 
-/// Per-hit data nodes can read (MoonRay's shading `State`, reduced to what maps need).
+/// Per-hit data a network can read.
 #[derive(Clone, Copy, Debug)]
 pub struct EvalContext {
     /// Primary texture coordinates (USD `primvars:st`, OBJ `vt`)
     pub uv: [f32; 2],
     /// Width of the ray cone at the hit, in UV units (selects texture mip levels)
     pub footprint: f32,
-}
-
-/// Which part of a node's output feeds a connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Channel {
-    All,
-    R,
-    G,
-    B,
-    A,
-}
-
-impl Channel {
-    /// From a USD output name, e.g. `outputs:rgb` → All, `outputs:r` → R.
-    pub fn from_output(name: &str) -> Self {
-        match name.rsplit(':').next().unwrap_or("") {
-            "r" | "x" => Channel::R,
-            "g" | "y" => Channel::G,
-            "b" | "z" => Channel::B,
-            "a" | "w" => Channel::A,
-            _ => Channel::All,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub enum Input {
-    Const(Nv),
-    /// (node index, output channel)
-    Node(usize, Channel),
-}
-
-#[derive(Clone, Debug)]
-pub enum Node {
-    /// ND_constant_*
-    Constant(Input),
-    /// ND_texcoord_vector2, UsdPrimvarReader_float2, ND_geompropvalue_vector2
-    TexCoord,
-    /// ND_image_*, ND_tiledimage_*, UsdUVTexture
-    Image {
-        texture: Option<Arc<Texture>>,
-        /// Request resolved to `texture` after parallel loading
-        key: Option<TextureKey>,
-        /// None = primary UVs
-        texcoord: Option<Input>,
-        /// Returned when the file is missing or outside the texture (constant address mode)
-        default: Input,
-        uaddress: AddressMode,
-        vaddress: AddressMode,
-        /// tiledimage `uvtiling` / `uvoffset`
-        tiling: [f32; 2],
-        offset: [f32; 2],
-        /// UsdUVTexture `scale` / `bias`
-        scale: Nv,
-        bias: Nv,
-    },
-    /// ND_multiply_*
-    Multiply(Input, Input),
-    /// ND_add_*
-    Add(Input, Input),
-    /// ND_subtract_*
-    Subtract(Input, Input),
-    /// ND_mix_*: bg·(1−mix) + fg·mix
-    Mix { fg: Input, bg: Input, mix: Input },
-    /// ND_extract_*: one channel, broadcast
-    Extract { input: Input, index: usize },
-    /// ND_dot_*, ND_convert_*: pass the value through
-    Passthrough(Input),
-    /// ND_place2d_vector2 / UsdTransform2d on texture coordinates
-    Transform2d { input: Input, scale: [f32; 2], rotation_deg: f32, translation: [f32; 2], pivot: [f32; 2] },
 }
 
 /// OpenPBR parameters a network can drive (names = MaterialX/OpenPBR input names).
@@ -147,180 +76,143 @@ params! {
 
 #[derive(Clone, Debug, Default)]
 pub struct ShadingNetwork {
-    pub nodes: Vec<Node>,
-    /// Parameter ← input bindings, applied in order
-    pub bindings: Vec<(Param, Input)>,
+    pub program: Program,
+    /// Parameter driven by each program output (outputs with unknown names: `None`)
+    params: Vec<Option<Param>>,
+    /// Loaded texture per program texture slot
+    textures: Vec<Option<Arc<Texture>>>,
 }
 
-const MAX_DEPTH: usize = 64;
+fn address(a: Address) -> AddressMode {
+    match a {
+        Address::Periodic => AddressMode::Periodic,
+        Address::Clamp => AddressMode::Clamp,
+        Address::Mirror => AddressMode::Mirror,
+        Address::Constant => AddressMode::Constant,
+    }
+}
 
-fn map2(a: Nv, b: Nv, f: impl Fn(f32, f32) -> f32) -> Nv {
-    std::array::from_fn(|i| f(a[i], b[i]))
+/// Binds a network's loaded textures to its program's texture slots.
+struct Slots<'a> {
+    slots: &'a [TextureSlot],
+    textures: &'a [Option<Arc<Texture>>],
+}
+
+impl TextureSampler for Slots<'_> {
+    #[inline]
+    fn sample(&self, slot: u32, uv: [f32; 2], footprint: f32) -> Option<Nv> {
+        let (s, t) = (self.slots.get(slot as usize)?, self.textures.get(slot as usize)?.as_ref()?);
+        t.sample(uv, footprint, address(s.uaddress), address(s.vaddress))
+    }
 }
 
 impl ShadingNetwork {
+    /// Wrap a compiled program; outputs are matched to parameters by name.
+    pub fn from_program(program: Program) -> Self {
+        let params = program.outputs.iter().map(|(n, _)| Param::from_name(n)).collect();
+        let textures = vec![None; program.textures.len()];
+        Self { program, params, textures }
+    }
+
     /// One texture driving one parameter (used by the "Texture…" button).
     pub fn single_image(param: Param, texture: Arc<Texture>) -> Self {
-        Self {
-            nodes: vec![Node::Image {
-                texture: Some(texture),
-                key: None,
-                texcoord: None,
-                default: Input::Const([0.0, 0.0, 0.0, 1.0]),
-                uaddress: AddressMode::Periodic,
-                vaddress: AddressMode::Periodic,
-                tiling: [1.0, 1.0],
-                offset: [0.0, 0.0],
-                scale: [1.0; 4],
-                bias: [0.0; 4],
+        let program = Program {
+            registers: 3,
+            consts: vec![(1, [0.0, 0.0, 0.0, 1.0])],
+            ops: vec![Op::TexCoord { dst: 0 }, Op::Image { dst: 2, slot: 0, uv: 0, footprint_scale: 1.0, default: 1 }],
+            outputs: vec![(param.name().to_string(), 2)],
+            textures: vec![TextureSlot {
+                file: texture.name.clone(),
+                srgb: true,
+                uaddress: Address::Periodic,
+                vaddress: Address::Periodic,
             }],
-            bindings: vec![(param, Input::Node(0, Channel::All))],
-        }
+            surface: None,
+        };
+        Self { params: vec![Some(param)], textures: vec![Some(texture)], program }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.bindings.is_empty()
+        !self.params.iter().any(Option::is_some) && self.program.surface.is_none()
+    }
+
+    /// The closure surface (MaterialX pbrlib BSDF tree), if this is a closure material.
+    pub fn surface(&self) -> Option<&Surface> {
+        self.program.surface.as_ref()
+    }
+
+    /// Run the program and return every output value (a closure material's
+    /// parameters at this hit).
+    pub fn run_outputs(&self, ctx: &EvalContext) -> Vec<Nv> {
+        let slots = Slots { slots: &self.program.textures, textures: &self.textures };
+        let mut outs = vec![[0.0f32; 4]; self.program.outputs.len()];
+        self.program.run(&Context { uv: ctx.uv, footprint: ctx.footprint }, &slots, |i, v| {
+            if let Some(o) = outs.get_mut(i) {
+                *o = v;
+            }
+        });
+        outs
     }
 
     /// Overwrite the bound parameters of `m` with the network's values at this hit.
     pub fn apply(&self, m: &mut Material, ctx: &EvalContext) {
-        for (param, input) in &self.bindings {
-            param.apply(m, self.eval_input(input, ctx, 0));
-        }
+        let slots = Slots { slots: &self.program.textures, textures: &self.textures };
+        let params = &self.params;
+        self.program.run(&Context { uv: ctx.uv, footprint: ctx.footprint }, &slots, |i, v| {
+            if let Some(Some(p)) = params.get(i) {
+                p.apply(m, v);
+            }
+        });
     }
 
-    fn eval_input(&self, input: &Input, ctx: &EvalContext, depth: usize) -> Nv {
-        match input {
-            Input::Const(v) => *v,
-            Input::Node(i, ch) => {
-                let v = if depth < MAX_DEPTH { self.eval_node(*i, ctx, depth + 1) } else { [0.0; 4] };
-                match ch {
-                    Channel::All => v,
-                    Channel::R => [v[0]; 4],
-                    Channel::G => [v[1]; 4],
-                    Channel::B => [v[2]; 4],
-                    Channel::A => [v[3]; 4],
-                }
-            }
-        }
-    }
-
-    fn eval_node(&self, i: usize, ctx: &EvalContext, depth: usize) -> Nv {
-        let Some(node) = self.nodes.get(i) else { return [0.0; 4] };
-        let ev = |inp: &Input| self.eval_input(inp, ctx, depth);
-        match node {
-            Node::Constant(v) => ev(v),
-            Node::TexCoord => [ctx.uv[0], ctx.uv[1], 0.0, 0.0],
-            Node::Image { texture, texcoord, default, uaddress, vaddress, tiling, offset, scale, bias, .. } => {
-                let uv = match texcoord {
-                    Some(t) => {
-                        let v = ev(t);
-                        [v[0], v[1]]
-                    }
-                    None => ctx.uv,
-                };
-                let uv = [uv[0] * tiling[0] + offset[0], uv[1] * tiling[1] + offset[1]];
-                let footprint = ctx.footprint * tiling[0].abs().max(tiling[1].abs());
-                match texture.as_ref().and_then(|t| t.sample(uv, footprint, *uaddress, *vaddress)) {
-                    Some(s) => std::array::from_fn(|c| s[c] * scale[c] + bias[c]),
-                    None => ev(default),
-                }
-            }
-            Node::Multiply(a, b) => map2(ev(a), ev(b), |x, y| x * y),
-            Node::Add(a, b) => map2(ev(a), ev(b), |x, y| x + y),
-            Node::Subtract(a, b) => map2(ev(a), ev(b), |x, y| x - y),
-            Node::Mix { fg, bg, mix } => {
-                let (f, b, t) = (ev(fg), ev(bg), ev(mix)[0]);
-                map2(f, b, |x, y| y + (x - y) * t)
-            }
-            Node::Extract { input, index } => [ev(input)[(*index).min(3)]; 4],
-            Node::Passthrough(input) => ev(input),
-            Node::Transform2d { input, scale, rotation_deg, translation, pivot } => {
-                let v = ev(input);
-                let (s, c) = rotation_deg.to_radians().sin_cos();
-                let (x, y) = ((v[0] - pivot[0]) * scale[0], (v[1] - pivot[1]) * scale[1]);
-                [c * x - s * y + pivot[0] + translation[0], s * x + c * y + pivot[1] + translation[1], v[2], v[3]]
-            }
-        }
+    /// Parameters this network drives.
+    pub fn bound_params(&self) -> impl Iterator<Item = Param> + '_ {
+        self.params.iter().flatten().copied()
     }
 
     /// Human-readable binding list for the UI, e.g. "base_color ← wood_diffuse.png (2048×2048)".
     pub fn describe(&self) -> Vec<String> {
-        self.bindings
+        let deps = self.program.textures_per_output();
+        self.params
             .iter()
-            .map(|(p, input)| {
-                let mut textures = Vec::new();
-                self.collect_textures(input, &mut textures, 0);
-                let src = if textures.is_empty() { "node graph".to_string() } else { textures.join(", ") };
-                format!("{} ← {}", p.name(), src)
+            .zip(deps)
+            .filter_map(|(p, slots)| {
+                let p = (*p)?;
+                let names: Vec<String> = slots
+                    .iter()
+                    .map(|&s| match (self.textures.get(s as usize).and_then(Option::as_ref), self.program.textures.get(s as usize)) {
+                        (Some(t), _) => t.describe(),
+                        (None, Some(slot)) => format!("{} (missing)", slot.file.rsplit('/').next().unwrap_or(&slot.file)),
+                        (None, None) => "(no file)".to_string(),
+                    })
+                    .collect();
+                let src = if names.is_empty() { "node graph".to_string() } else { names.join(", ") };
+                Some(format!("{} ← {}", p.name(), src))
             })
             .collect()
-    }
-
-    fn collect_textures(&self, input: &Input, out: &mut Vec<String>, depth: usize) {
-        let Input::Node(i, _) = input else { return };
-        if depth > MAX_DEPTH {
-            return;
-        }
-        let Some(node) = self.nodes.get(*i) else { return };
-        let d = depth + 1;
-        match node {
-            Node::Image { texture, key, texcoord, default, .. } => {
-                let name = match (texture, key) {
-                    (Some(t), _) => t.describe(),
-                    (None, Some(k)) => format!("{} (missing)", k.path.rsplit('/').next().unwrap_or(&k.path)),
-                    (None, None) => "(no file)".to_string(),
-                };
-                if !out.contains(&name) {
-                    out.push(name);
-                }
-                if let Some(t) = texcoord {
-                    self.collect_textures(t, out, d);
-                }
-                self.collect_textures(default, out, d);
-            }
-            Node::Constant(a) | Node::Passthrough(a) | Node::Extract { input: a, .. } | Node::Transform2d { input: a, .. } => {
-                self.collect_textures(a, out, d)
-            }
-            Node::Multiply(a, b) | Node::Add(a, b) | Node::Subtract(a, b) => {
-                self.collect_textures(a, out, d);
-                self.collect_textures(b, out, d);
-            }
-            Node::Mix { fg, bg, mix } => {
-                self.collect_textures(fg, out, d);
-                self.collect_textures(bg, out, d);
-                self.collect_textures(mix, out, d);
-            }
-            Node::TexCoord => {}
-        }
     }
 
     /// Every loaded texture this network uses (for memory accounting).
     pub fn textures(&self) -> impl Iterator<Item = &Arc<Texture>> {
-        self.nodes.iter().filter_map(|n| match n {
-            Node::Image { texture: Some(t), .. } => Some(t),
-            _ => None,
-        })
+        self.textures.iter().flatten()
     }
 
-    /// All texture requests in this network (for parallel loading).
+    /// Texture requests not loaded yet (for parallel loading).
     pub fn texture_keys(&self) -> Vec<TextureKey> {
-        self.nodes
+        self.program
+            .textures
             .iter()
-            .filter_map(|n| match n {
-                Node::Image { key: Some(k), texture: None, .. } => Some(k.clone()),
-                _ => None,
-            })
+            .zip(&self.textures)
+            .filter(|(_, t)| t.is_none())
+            .map(|(s, _)| TextureKey { path: s.file.clone(), srgb: s.srgb })
             .collect()
     }
 
-    /// Attach loaded textures to their image nodes.
+    /// Attach loaded textures to their slots.
     pub fn resolve_textures(&mut self, lookup: impl Fn(&TextureKey) -> Option<Arc<Texture>>) {
-        for n in &mut self.nodes {
-            if let Node::Image { key: Some(k), texture, .. } = n {
-                if texture.is_none() {
-                    *texture = lookup(k);
-                }
+        for (s, t) in self.program.textures.iter().zip(self.textures.iter_mut()) {
+            if t.is_none() {
+                *t = lookup(&TextureKey { path: s.file.clone(), srgb: s.srgb });
             }
         }
     }

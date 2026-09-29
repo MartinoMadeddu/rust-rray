@@ -5,6 +5,8 @@ edition.workspace = true
 description = "OpenUSD translation for the rray renderer"
 
 [dependencies]
+rray-mtlx.workspace = true
+rray-shade.workspace = true
 rray-render.workspace = true
 openusd.workspace = true
 nalgebra.workspace = true

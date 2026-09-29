@@ -34,7 +34,8 @@ use rayon::prelude::*;
 use rray_render::geom::curves::{Basis, CurveSt, Wrap};
 use rray_render::geom::{Blas, Geom, InstanceDesc, Part, PartBuilder, P3, V3};
 use rray_render::lights::{self, LightDesc, LightKind, Shape, Shaping};
-use rray_render::shading::network::{Channel, Input, Node, Nv, Param, ShadingNetwork};
+use rray_mtlx as mtlx;
+use rray_render::shading::network::{Nv, Param, ShadingNetwork};
 use rray_render::shading::Material;
 use rray_render::texturing::{self, AddressMode, Texture, TextureKey};
 
@@ -168,6 +169,11 @@ struct Ctx<'s> {
     networks: HashMap<String, ShadingNetwork>,
     /// shader ids we don't have a node for
     unsupported_nodes: HashMap<String, usize>,
+    /// `.mtlx` references authored in the root `.usda` layer:
+    /// prim path → (MaterialX file, referenced prim path)
+    mtlx_refs: HashMap<String, (String, String)>,
+    /// MaterialX documents read so far (file → document, `None` if unreadable)
+    mtlx_docs: HashMap<String, Option<Arc<mtlx::Document>>>,
     skel_warned: bool,
     emitted: usize,
     max_triangles: usize,

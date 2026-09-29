@@ -144,6 +144,40 @@ Coat, Fuzz, Thin film, Emission and Geometry. When a texture or node graph drive
 the editor lists the binding (for example `base_color ← wood_diff.png (2048×2048)`). The bound
 value overrides the slider.
 
+## MaterialX closure materials (layered BSDF)
+
+Materials built from MaterialX's physically based closure nodes (pbrlib) are rendered with a
+**general layered BSDF** rather than being mapped onto OpenPBR. A `surface` node's BSDF graph,
+from a `.mtlx` document or authored in UsdShade as `ND_surface`, compiles into a closure tree.
+At each hit the tree is flattened into a list of weighted lobes, and that list is what gets
+evaluated and sampled.
+
+| Node | Rendered as |
+|---|---|
+| `oren_nayar_diffuse_bsdf`, `burley_diffuse_bsdf` | EON diffuse (colour, roughness) |
+| `dielectric_bsdf` | Rough dielectric: `scatter_mode` R (reflection), T (transmission) or RT (both, split by Fresnel); `tint`, `ior`, anisotropic `roughness` (GGX α), thin film |
+| `conductor_bsdf` | Rough conductor with exact complex-IOR Fresnel (`ior` + `extinction`), thin film |
+| `generalized_schlick_bsdf` | Schlick Fresnel between `color0` and `color90` with `exponent` (reflection) |
+| `sheen_bsdf` | Charlie sheen |
+| `translucent_bsdf` | Diffuse transmission |
+| `subsurface_bsdf` | Diffuse lobe with its colour (no random walk yet) |
+| `layer(top, base)` | The base is attenuated by the top's directional albedo at the view direction (albedo scaling) |
+| `mix(fg, bg, mix)`, `add`, `multiply` | Weighted combinations of whole BSDFs |
+| `surface` | `bsdf`, `edf` (`uniform_edf`) as emission, `opacity` as cutout |
+| `surface_unlit` | Emission (`emission` × `emission_color`) and opacity |
+
+Every lobe parameter can be driven by a pattern graph, compiled into the same per-hit program
+as other shader networks. Lobes with zero weight at a hit (e.g. masked out) are dropped before
+any evaluation. Sampling picks lobes by their estimated reflectance and MIS-combines all of them,
+and path regularization applies to their microfacet lobes like it does for OpenPBR.
+
+`open_pbr_surface`, `standard_surface` and `UsdPreviewSurface` keep using the OpenPBR model
+above.
+
+Current approximations: Burley and subsurface use the EON lobe; generalized-Schlick
+transmission isn't supported yet; per-lobe normal inputs (normal maps) are ignored until
+normal mapping lands, so every lobe uses the surface's shading normal.
+
 ## Converting other shading models
 
 | Source | Mapping |

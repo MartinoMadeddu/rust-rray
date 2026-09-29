@@ -1,0 +1,7 @@
+[package]
+name = "rray-shade"
+version.workspace = true
+edition.workspace = true
+description = "Compiled shading programs and their executor for the rray renderer"
+
+[dependencies]

@@ -1,0 +1,9 @@
+[package]
+name = "rray-mtlx"
+version.workspace = true
+edition.workspace = true
+description = "MaterialX documents, libraries and graph compiler for the rray renderer"
+
+[dependencies]
+rray-shade.workspace = true
+roxmltree.workspace = true
