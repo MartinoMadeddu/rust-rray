@@ -53,6 +53,8 @@ struct Hit {
     tangent: V3,
     /// The ray hit the outside (front face) of the surface
     front: bool,
+    /// Hit on a curve ribbon
+    curve: bool,
     /// Interpolated texture coordinates
     uv: [f32; 2],
     /// UV units per world unit at the hit (for texture footprints)
@@ -271,6 +273,7 @@ impl<'a> Tracer<'a> {
                     ng: sf.ng,
                     tangent: sf.tangent,
                     front: true,
+                    curve: sf.curve,
                     uv: sf.uv,
                     uv_density: sf.uv_density,
                     surf: Surf::Mat(slot),
@@ -288,6 +291,7 @@ impl<'a> Tracer<'a> {
                     // Tangents are directions: they transform with the object→world matrix
                     tangent: inst.xf.vector(&sf.tangent).normalize(),
                     front: true,
+                    curve: sf.curve,
                     uv: sf.uv,
                     uv_density: sf.uv_density * len,
                     surf: Surf::Mat(slot),
@@ -306,6 +310,7 @@ impl<'a> Tracer<'a> {
                     ng: V3::y(),
                     tangent: V3::x(),
                     front: true,
+                    curve: false,
                     uv: [0.0, 0.0],
                     uv_density: 0.0,
                     surf: Surf::Ground,
@@ -384,6 +389,44 @@ impl<'a> Tracer<'a> {
     }
 
     /// Ray origin for leaving the surface in direction `dir` (either side).
+    /// Shading normal adaptation (Keller et al. 2017, "The Iray Light Transport
+    /// Simulation and Rendering System"): if the view direction is (nearly) below
+    /// the shading hemisphere, or its mirror reflection would point below the
+    /// geometric surface, bend the shading normal toward the geometric normal, by
+    /// the smallest amount that makes both valid. Curves keep their ribbon normal.
+    fn adapt_normal(h: &mut Hit, wo: &V3) {
+        if h.curve {
+            return;
+        }
+        let (ng, n0) = (h.ng, h.n);
+        let ok = |n: &V3| {
+            let c = wo.dot(n);
+            c >= 1e-3 && (n * (2.0 * c) - wo).dot(&ng) >= 1e-3
+        };
+        if ok(&n0) {
+            return;
+        }
+        let at = |t: f32| (n0 * (1.0 - t) + ng * t).normalize();
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..12 {
+            let t = 0.5 * (lo + hi);
+            if ok(&at(t)) {
+                hi = t;
+            } else {
+                lo = t;
+            }
+        }
+        h.n = at(hi);
+    }
+
+    /// A direction is only valid if it's on the same side of the shading and the
+    /// geometric normal (Veach 1997, §5.3). Otherwise light "above" the smooth
+    /// shading normal but below the actual surface would leak through it.
+    #[inline]
+    fn consistent(h: &Hit, wi: &V3) -> bool {
+        h.curve || (wi.dot(&h.ng) > 0.0) == (wi.dot(&h.n) > 0.0)
+    }
+
     fn offset(&self, h: &Hit, dir: &V3) -> P3 {
         if dir.dot(&h.ng) >= 0.0 {
             h.p + h.ng * self.eps

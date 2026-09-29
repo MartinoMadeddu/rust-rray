@@ -36,10 +36,17 @@ impl<'a> Tracer<'a> {
         let n_ls = self.s.light_samples.max(1) as f32;
         // Has the path bounced off a non-specular surface yet? (regularization)
         let mut any_non_specular = false;
-        // Add a contribution; light arriving after at least one bounce is clamped
+        // Past the last shading vertex: this ray only collects what it sees directly
+        // (environment, area lights, emission), completing the MIS of the previous
+        // vertex's light sampling, then the path ends
+        let mut terminal = false;
+        // Add light arriving at shading vertex `vertex` (0 = the camera hit). Light at
+        // vertex ≥ 1 has already bounced once before reaching the camera: clamp it.
+        // Light sampling at vertex k passes k; light found by the ray leaving vertex k
+        // (environment, area lights, emission) also belongs to vertex k, i.e. depth − 1.
         let clamp = self.s.clamp;
-        let add = |radiance: &mut V3, c: V3, depth: u32| {
-            if depth >= 1 && clamp > 0.0 {
+        let add = |radiance: &mut V3, c: V3, vertex: u32| {
+            if vertex >= 1 && clamp > 0.0 {
                 let m = c.max();
                 if m > clamp {
                     *radiance += c * (clamp / m);
@@ -68,11 +75,11 @@ impl<'a> Tracer<'a> {
                             }
                             _ => 1.0,
                         };
-                        add(&mut radiance, throughput.component_mul(&le) * w, depth);
+                        add(&mut radiance, throughput.component_mul(&le) * w, depth.saturating_sub(1));
                     }
                 }
             }
-            let Some(h) = hit else {
+            let Some(mut h) = hit else {
                 let d = ray.direction;
                 if depth == 0 {
                     radiance += throughput.component_mul(&self.camera_background(&d));
@@ -80,7 +87,7 @@ impl<'a> Tracer<'a> {
                     // MIS against environment sampling (balance heuristic)
                     let env_pdf = self.env.pdf(&self.to_env(&d)) * n_env as f32;
                     let w = if last_pdf > 0.0 { last_pdf / (last_pdf + env_pdf) } else { 1.0 };
-                    add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, depth);
+                    add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, depth.saturating_sub(1));
                 }
                 break;
             };
@@ -111,6 +118,8 @@ impl<'a> Tracer<'a> {
             if depth == 0 {
                 covered = true;
             }
+            // Keep the shading normal consistent with the view and the real surface
+            Self::adapt_normal(&mut h, &-ray.direction);
             let state = State::new(h.p, h.n, -ray.direction, h.front);
             let bsdf = OpenPbrBsdf::prepare(&mat, &state, channel, ps.get1(dim::CHANNEL));
             if let Some(w) = bsdf.channel_weight {
@@ -119,15 +128,26 @@ impl<'a> Tracer<'a> {
             channel = bsdf.selected_channel;
 
             // Emissive surfaces are not light-sampled, so no MIS weight here
-            add(&mut radiance, throughput.component_mul(&bsdf.emission), depth);
+            add(&mut radiance, throughput.component_mul(&bsdf.emission), depth.saturating_sub(1));
+            if terminal {
+                break;
+            }
 
             add(&mut radiance, throughput.component_mul(&self.direct_light(&bsdf, &h, n_env, ps, stats)), depth);
+            // Last vertex: still sample the BSDF and trace that ray, so light sampling's
+            // MIS partner (BSDF sampling) contributes; without it the MIS-weighted light
+            // samples here would be missing their other half (energy loss + noise)
             if depth >= max_depth {
-                break;
+                terminal = true;
             }
 
             let [u1, u2] = ps.get2(dim::BSDF);
             let Some(sample) = bsdf.sample([ps.get1(dim::LOBE), u1, u2, ps.get1(dim::REFRACT)]) else { break };
+            // A sampled direction on opposite sides of the shading and geometric
+            // normals would pass through the surface: end the path
+            if !Self::consistent(&h, &sample.wi) {
+                break;
+            }
             prev = Some((h.p, h.n));
             any_non_specular |= !sample.specular;
             throughput = throughput.component_mul(&sample.weight);
@@ -140,8 +160,8 @@ impl<'a> Tracer<'a> {
             ray = Ray::new(self.offset(&h, &sample.wi), sample.wi);
             depth += 1;
 
-            // Russian roulette
-            if depth >= 3 {
+            // Russian roulette (not needed for the final, emission-only ray)
+            if depth >= 3 && !terminal {
                 let q = throughput.max().clamp(0.05, 0.95);
                 if ps.get1(dim::RR) > q {
                     break;
@@ -159,7 +179,7 @@ impl<'a> Tracer<'a> {
     fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, n_env: u32, ps: &mut PathSampler, stats: &mut Stats) -> V3 {
         let mut sum = V3::zeros();
 
-        if self.s.sun_enabled {
+        if self.s.sun_enabled && Self::consistent(h, &self.light_dir) {
             let l = self.light_dir;
             let f = bsdf.eval(&l);
             if f.max() > 0.0 && !(self.s.shadows && self.occluded(self.offset(h, &l), l, stats)) {
@@ -171,6 +191,9 @@ impl<'a> Tracer<'a> {
         for (li, dl) in self.lights.distant.iter().enumerate() {
             let u = ps.get2(dim::DISTANT + 2 * li as u32);
             let l = if dl.angle > 0.0 { cone_sample(&dl.dir, dl.angle * 0.5, u) } else { dl.dir };
+            if !Self::consistent(h, &l) {
+                continue;
+            }
             let f = bsdf.eval(&l);
             if f.max() <= 0.0 || (self.s.shadows && self.occluded(self.offset(h, &l), l, stats)) {
                 continue;
@@ -186,6 +209,9 @@ impl<'a> Tracer<'a> {
                 let us = ps.get1(dim::LIGHTS + 3 * k);
                 let u = ps.get2(dim::LIGHTS + 3 * k + 1);
                 let Some(ls) = self.lights.sample_local(&h.p, &h.n, us, u) else { continue };
+                if !Self::consistent(h, &ls.wi) {
+                    continue;
+                }
                 let f = bsdf.eval(&ls.wi);
                 if f.max() <= 0.0 {
                     continue;
@@ -209,6 +235,9 @@ impl<'a> Tracer<'a> {
             let [e1, e2] = ps.get2(dim::ENV + 2 * k);
             let Some((d_env, env_pdf)) = self.env.sample(e1, e2) else { continue };
             let wi = self.from_env(&d_env);
+            if !Self::consistent(h, &wi) {
+                continue;
+            }
             let f = bsdf.eval(&wi);
             if f.max() <= 0.0 || self.occluded(self.offset(h, &wi), wi, stats) {
                 continue;

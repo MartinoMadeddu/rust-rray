@@ -55,6 +55,8 @@ pub struct Surface {
     pub uv: [f32; 2],
     /// UV units per (local) length unit
     pub uv_density: f32,
+    /// Hit on a curve (ribbon normals are shading constructs; skip normal fix-ups)
+    pub curve: bool,
 }
 
 /// Bottom-level acceleration structure: indexed geometry stored once in local
@@ -370,7 +372,7 @@ impl Blas {
                     [(s as f32 + u) / nseg.max(1) as f32, v]
                 }
             };
-            return Surface { n, ng, tangent, uv, uv_density: 0.0 };
+            return Surface { n, ng, tangent, uv, uv_density: 0.0, curve: true };
         }
         if pr.v[0] == SPHERE {
             let s = self.sphere_data[pr.v[1] as usize];
@@ -378,7 +380,7 @@ impl Blas {
             let uv = [0.5 + n.z.atan2(n.x) / std::f32::consts::TAU, 0.5 + n.y.clamp(-1.0, 1.0).asin() / std::f32::consts::PI];
             let tangent = V3::y().cross(&n);
             let tangent = if tangent.norm_squared() > 1e-12 { tangent.normalize() } else { V3::x() };
-            return Surface { n, ng: n, tangent, uv, uv_density: 1.0 / (4.44 * s[3].max(1e-6)) };
+            return Surface { n, ng: n, tangent, uv, uv_density: 1.0 / (4.44 * s[3].max(1e-6)), curve: false };
         }
         let [i0, i1, i2] = pr.v;
         let a = self.pos(i0);
@@ -404,7 +406,7 @@ impl Blas {
         };
         let e1 = self.pos(i1) - a;
         let tangent = if e1.norm_squared() > 0.0 { e1.normalize() } else { V3::x() };
-        Surface { n, ng, tangent, uv, uv_density }
+        Surface { n, ng, tangent, uv, uv_density, curve: false }
     }
 
     /// (geometry bytes, BVH node bytes)

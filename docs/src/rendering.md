@@ -13,6 +13,10 @@ Full renders use a **unidirectional path tracer**:
 - **BSDF sampling** of the OpenPBR lobe stack to continue the path; lobes are picked by estimated
   albedo and MIS-combined.
 - **Russian roulette** after three bounces; **Max bounces** / `-max-depth` caps path length.
+  At the last vertex the BSDF is still sampled and that one ray traced, collecting only what it
+  sees directly (environment, area lights, emission). That completes the MIS of the vertex's
+  light sampling, whose weights expect a BSDF-sampled partner. `-max-depth 0` therefore gives
+  complete direct lighting.
 - **Media**: glass interiors absorb by Beer's law; dispersive materials lock a path to one RGB
   channel.
 - **Path regularization** and an **indirect firefly clamp** keep caustic paths from turning into
@@ -56,11 +60,30 @@ reflections, and chains of specular bounces from the camera (glass, mirrors), ar
 
 ### Indirect clamp
 
-Light arriving after **at least one bounce** is clamped to **Indirect clamp** / `-clamp`
+Light arriving after **at least one bounce** (at shading vertex ≥ 1; light found by a BSDF ray
+counts toward the vertex it left) is clamped to **Indirect clamp** / `-clamp`
 (default 20; 0 = off), per contribution, before it's accumulated. Direct lighting, emission seen
 by the camera and highlights are never clamped. The previous clamp applied to whole camera
 samples, which also dimmed legitimate direct highlights. Clamping is biased (energy is lost in
 the brightest indirect paths), so keep the value well above the scene's normal brightness.
+
+### Shading normal consistency
+
+Smooth (interpolated) shading normals don't match the actual triangle, and at grazing angles the
+difference lets light through surfaces. A light direction can be "above" the shading normal
+yet below the real surface; its shadow ray then starts on the wrong side and can leak through
+thin parts of the model, showing up as bright speckles in shadowed areas. Two corrections apply
+to every non-curve hit (they're exact, not approximations):
+
+- **Consistency** (Veach 1997, §5.3): a light sample or BSDF sample counts only if its direction
+  is on the same side of the shading and the geometric normal. Failing light samples are
+  skipped, and a failing BSDF sample ends the path.
+- **Shading normal adaptation** (Keller et al. 2017, *The Iray Light Transport Simulation and
+  Rendering System*): when the view direction is almost tangent to the shading normal, or its
+  mirror reflection would point below the real surface, the shading normal is bent toward the
+  geometric normal by the smallest amount (found by bisection) that makes both valid.
+
+Curves are exempt: their rounded ribbon normal is deliberately tilted away from the ribbon.
 
 ### Measuring noise
 

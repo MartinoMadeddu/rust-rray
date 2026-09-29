@@ -8,6 +8,7 @@
 | Geometry | Subdivision is uniform (no adaptive refinement), UVs refine linearly, no displacement. |
 | Curves | Shaded with OpenPBR; no hair BSDF yet. No round-tube mode for thick curves. Curve leaves use axis-aligned boxes (split into up to 3 pieces). Oriented bounding boxes, as Embree uses for hair, would traverse faster but build slower; they're planned once load times match other renderers. |
 | Materials | Subsurface renders as diffuse; transmission scattering is ignored; no normal or bump maps; anisotropy direction is arbitrary without tangents. |
+| Ray offsets | Secondary rays start a fixed, scene-scaled distance off the surface. The robust offset of Wächter & Binder 2019 needs hit points reconstructed from barycentrics, planned together. |
 | Lights | No mesh or portal lights, RectLight textures, IES profiles or light linking. Shadow rays treat glass as opaque. |
 | Camera | No depth of field or motion blur; clipping range isn't applied. |
 | Output | Beauty only: no AOVs, no denoising. |
