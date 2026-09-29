@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use rray_render::camera::Camera;
 use rray_render::film::display::ViewTransform;
+use rray_render::film::PixelFilter;
 use rray_render::film::output;
 use rray_render::render::RenderSettings;
 use rray_render::sampling::SamplerKind;
@@ -31,6 +32,8 @@ Options:
     -spp n                  Samples per pixel (default 16).
     -max-depth n            Maximum path depth (default 4).
     -sampler name           zsobol (default) or random.
+    -filter name            Pixel filter: box (default) or mitchell.
+    -filter-width w         Filter width in pixels (default: box 1, mitchell 4).
     -bucket n               Bucket size in pixels (default 32).
     -threads n              Number of threads (all by default).
     -max-triangles m        Import guard in millions of triangles (0 = unlimited, default).
@@ -60,6 +63,8 @@ struct Args {
     spp: u32,
     max_depth: u32,
     sampler: SamplerKind,
+    filter: PixelFilter,
+    filter_width: f32,
     bucket: u32,
     threads: Option<usize>,
     max_triangles_m: usize,
@@ -86,6 +91,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         spp: 16,
         max_depth: 4,
         sampler: SamplerKind::ZSobol,
+        filter: PixelFilter::Box,
+        filter_width: 0.0,
         bucket: 32,
         threads: None,
         max_triangles_m: 0,
@@ -130,6 +137,14 @@ fn parse_args() -> Result<Option<Args>, String> {
                     other => return Err(format!("-sampler: unknown sampler `{other}` (zsobol, random)")),
                 }
             }
+            "-filter" => {
+                a.filter = match value(&mut it, "-filter")?.to_ascii_lowercase().as_str() {
+                    "box" => PixelFilter::Box,
+                    "mitchell" => PixelFilter::Mitchell,
+                    other => return Err(format!("-filter: unknown filter `{other}` (box, mitchell)")),
+                }
+            }
+            "-filter-width" => a.filter_width = num(value(&mut it, "-filter-width")?, "-filter-width")?,
             "-bucket" => a.bucket = num(value(&mut it, "-bucket")?, "-bucket")?,
             "-threads" => a.threads = Some(num(value(&mut it, "-threads")?, "-threads")?),
             "-max-triangles" => a.max_triangles_m = num(value(&mut it, "-max-triangles")?, "-max-triangles")?,
@@ -272,6 +287,8 @@ fn main() -> ExitCode {
         spp: args.spp.max(1),
         max_bounces: args.max_depth,
         sampler: args.sampler,
+        filter: args.filter,
+        filter_width: args.filter_width.max(0.0),
         bucket_size: args.bucket.max(8),
         ..RenderSettings::default()
     };
@@ -282,10 +299,11 @@ fn main() -> ExitCode {
         settings.clamp = c.max(0.0);
     }
     log(&format!(
-        "Rendering {w}×{h}, {} spp, depth {}, {} sampler",
+        "Rendering {w}×{h}, {} spp, depth {}, {} sampler, {} filter",
         settings.spp,
         settings.max_bounces,
-        settings.sampler.label()
+        settings.sampler.label(),
+        settings.filter.label()
     ));
 
     let t_render = Instant::now();

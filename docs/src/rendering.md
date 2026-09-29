@@ -113,6 +113,26 @@ roulette, and each light and environment sample. Branching can't shift the seque
 | **Z-Sobol** (default) | Z sampling (Ahmed & Wonka 2020) as in pbrt-v4's `ZSobolSampler`: pixels in Morton order with per-digit random permutations index an Owen-scrambled Sobol sequence. Lower error at the same sample count, spread as fine blue-noise grain. |
 | **Random** | Independent samples: the baseline, for comparison. |
 
+## Pixel filtering
+
+A pixel's value is reconstructed from its samples with a **pixel filter**:
+
+| Filter | Default width | Character |
+|---|---|---|
+| **Box** (default) | 1 px | Each sample counts only for the pixel it lands in, with equal weight. Sharpest, but thin features (hair, distant edges, fine texture) alias and shimmer more. At width 1 it's exactly the previous behaviour. |
+| **Mitchell** (B = C = ⅓) | 4 px | Samples up to 2 px away contribute, weighted by the Mitchell–Netravali cubic. Smoother edges and subpixel detail with slight sharpening; a faint ring (and small negative values in the EXR) can appear next to very high-contrast edges. |
+
+Width is the filter's full width in pixels. **Pixel filter** in the GUI; `-filter` / `-filter-width`
+in `rray`.
+
+Filters are applied by **filter importance sampling** (Ernst et al. 2006, as in PBRT-v4). Instead
+of splatting each sample into every pixel the filter covers, each pixel draws its sample
+positions from the filter's shape and weights them by its sign (about 3% of Mitchell's samples
+fall in the negative lobe). The pixel is the weighted mean of its own samples, so the image
+matches a splatted one, but samples never touch other pixels. Buckets, the Z-Sobol sampler and
+future adaptive sampling are unaffected. Filtering costs no extra rays. Single-sample
+interaction previews and the diagnostic modes (normals, heatmaps) always use a 1-px box.
+
 ## Buckets
 
 Full renders are split into buckets (16–128 px, default 32) rendered in a **square spiral from

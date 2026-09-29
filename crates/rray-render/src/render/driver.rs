@@ -7,6 +7,7 @@ use std::time::Instant;
 use bvh::ray::Ray;
 use rayon::prelude::*;
 
+use crate::film::{FilterSampler, PixelFilter};
 use crate::geom::V3;
 use crate::integrator::{Stats, Tracer};
 use crate::lights::LightSet;
@@ -63,24 +64,37 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
 
     // One pixel: spp camera paths, average. Linear RGBA out. (The firefly clamp is
     // applied to indirect light inside the path tracer.)
+    // Reconstruction filter, applied by filter importance sampling: sample positions
+    // follow the filter's shape (possibly beyond the pixel) and carry its sign; the
+    // pixel is the weighted mean of its own samples. Diagnostic modes use a 1-px box.
+    let filter = if shaded { FilterSampler::new(s.filter, s.filter_width) } else { FilterSampler::new(PixelFilter::Box, 1.0) };
     let pixel = |x: usize, y: usize, stats: &mut Stats| -> [f32; 4] {
-        let mut acc = V3::zeros();
-        let mut coverage = 0.0f32;
+        let (mut acc, mut coverage, mut wsum) = (V3::zeros(), 0.0f32, 0.0f32);
+        // Unweighted sums, in case negative lobes cancel the weights out (rare)
+        let (mut acc_u, mut cov_u) = (V3::zeros(), 0.0f32);
         for si in 0..spp {
             let mut ps = PathSampler::new(&sampler, x as u32, y as u32, si);
-            let [jx, jy] = if spp == 1 { [0.5, 0.5] } else { ps.camera() };
-            let sx = 2.0 * (x as f32 + jx) / w as f32 - 1.0;
-            let sy = 1.0 - 2.0 * (y as f32 + jy) / h as f32;
+            let (off, wt) = if spp == 1 { ([0.0, 0.0], 1.0) } else { filter.sample(ps.camera()) };
+            let sx = 2.0 * (x as f32 + 0.5 + off[0]) / w as f32 - 1.0;
+            let sy = 1.0 - 2.0 * (y as f32 + 0.5 + off[1]) / h as f32;
             let ray = Ray::new(view.eye, view.direction(sx, sy));
             let (mut c, hit) = tracer.radiance(&ray, &mut ps, stats);
-            coverage += hit;
             if !c.iter().all(|v| v.is_finite()) {
                 c = V3::zeros();
             }
-            acc += c;
+            acc += c * wt;
+            coverage += hit * wt;
+            wsum += wt;
+            acc_u += c;
+            cov_u += hit;
         }
-        let c = acc / spp as f32;
-        [c.x, c.y, c.z, coverage / spp as f32]
+        if wsum > 1e-3 * spp as f32 {
+            let c = acc / wsum;
+            [c.x, c.y, c.z, (coverage / wsum).clamp(0.0, 1.0)]
+        } else {
+            let c = acc_u / spp as f32;
+            [c.x, c.y, c.z, cov_u / spp as f32]
+        }
     };
 
     let linear: Vec<f32> = match &job.buckets {

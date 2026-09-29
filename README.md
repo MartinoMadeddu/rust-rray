@@ -53,6 +53,7 @@ Options use MoonRay's single-dash style (`--long` also works; `_` and `-` are in
 | `-bucket n` / `-threads n` | bucket size / thread count |
 | `-max-triangles m` | import guard in millions (0 = unlimited) |
 | `-no-curves` | skip BasisCurves (hair, fur, grass) at import |
+| `-filter box\|mitchell` / `-filter-width w` | pixel reconstruction filter (default box 1 px; mitchell 4 px) |
 | `-clamp v` / `-no-regularize` | indirect firefly clamp (default 20) / disable path regularization |
 | `-compare ref.exr` / `-diff a.exr ref.exr` | print RMSE / relMSE against a reference |
 | `-no-dome` | ignore the stage's DomeLight |

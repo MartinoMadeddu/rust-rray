@@ -2,6 +2,7 @@
 //! camera; plus the OpenPBR material editor.
 
 use crate::*;
+use rray_render::film::PixelFilter;
 
 impl App {
     /// Left panel: render, lighting and output settings.
@@ -136,6 +137,29 @@ impl App {
         })
         .response
         .on_hover_text("Z-Sobol: Z-ordered Owen-scrambled Sobol (Ahmed & Wonka 2020, as in pbrt-v4). Random: independent samples (baseline).");
+        ui.horizontal(|ui| {
+            ui.label("Pixel filter");
+            for f in [PixelFilter::Box, PixelFilter::Mitchell] {
+                if ui.selectable_value(&mut self.settings.filter, f, f.label()).changed() {
+                    self.settings.filter_width = 0.0; // the new filter's default width
+                }
+            }
+            let mut width = if self.settings.filter_width > 0.0 {
+                self.settings.filter_width
+            } else {
+                self.settings.filter.default_width()
+            };
+            if ui.add(egui::DragValue::new(&mut width).range(0.5..=8.0).speed(0.05).suffix(" px")).changed() {
+                self.settings.filter_width = width;
+            }
+        })
+        .response
+        .on_hover_text(
+            "Pixel reconstruction filter (applied by filter importance sampling).\n\
+             Box 1 px: each sample counts for its own pixel (sharpest, most aliasing).\n\
+             Mitchell 4 px: smoother edges and fine detail with slight sharpening; tiny ringing\n\
+             at very high-contrast edges. Width is the full filter width in pixels.",
+        );
         ui.horizontal(|ui| {
             ui.label("Bucket size");
             for b in [16u32, 32, 64, 128] {

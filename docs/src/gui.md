@@ -66,6 +66,7 @@ Viewport options, shown in Viewport mode:
 | **Ground plane** | A helper checkerboard ground under the scene (switched off automatically for USD stages). |
 | **Path regularization** | Roughen near-specular lobes after a diffuse or rough bounce, removing caustic fireflies (on by default). See [Noise reduction](rendering.md#noise-reduction). |
 | **Sampler** | **Z-Sobol** (default) or **Random**; see [Sampling](rendering.md#sampling). |
+| **Pixel filter** | **Box** or **Mitchell**, with its width in pixels (defaults 1 and 4). See [Pixel filtering](rendering.md#pixel-filtering). |
 | **Bucket size** | 16 / 32 / 64 / 128 pixels. |
 
 ## Lighting

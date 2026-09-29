@@ -1,5 +1,6 @@
 //! Render settings.
 
+use crate::film::PixelFilter;
 use crate::sampling::SamplerKind;
 
 // ---------------------------------------------------------------------------
@@ -64,6 +65,9 @@ pub struct RenderSettings {
     // Film (render-side; the display transform lives in `display::ViewTransform`)
     /// Firefly clamp on *indirect* light (0 = off): contributions arriving after at
     /// least one bounce are limited to this value, direct lighting is untouched
+    /// Pixel reconstruction filter and its width in pixels (0 = the filter's default)
+    pub filter: PixelFilter,
+    pub filter_width: f32,
     pub clamp: f32,
     /// Path regularization: roughen near-specular lobes after a non-specular bounce
     pub regularize: bool,
@@ -100,6 +104,8 @@ impl Default for RenderSettings {
             light_samples: 1,
             lights_camera_visible: false,
             usd_light_scale: 1.0,
+            filter: PixelFilter::Box,
+            filter_width: 0.0,
             clamp: 20.0,
             regularize: true,
             heatmap_max: 64,
