@@ -43,8 +43,10 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     let tracer = Tracer::new(&job.scene, &job.materials, &job.networks, s, job.env.as_deref(), lights, job.fast, pixel_spread);
 
     let spp = s.spp.max(1);
-    // Ray differentials span one pixel / √spp (PBRT's scaling), at least ⅛ pixel
-    let diff_scale = (1.0 / (spp.max(1) as f32).sqrt()).max(0.125);
+    // Ray differentials span the texture footprint (1 pixel by default). No 1/√spp
+    // shrinking as in PBRT: that reads much finer mip levels at high sample counts,
+    // which makes large textures slow; production renderers keep ~1 pixel too
+    let diff_scale = s.texture_footprint.clamp(0.05, 8.0);
     let shaded = s.mode == RenderMode::Shaded;
     let sampler = SamplerSetup::new(s.sampler, spp, w, h, 0x5eed_1234_abcd_0001);
 
@@ -80,8 +82,7 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
             let sx = 2.0 * (x as f32 + 0.5 + off[0]) / w as f32 - 1.0;
             let sy = 1.0 - 2.0 * (y as f32 + 0.5 + off[1]) / h as f32;
             let ray = Ray::new(view.eye, view.direction(sx, sy));
-            // Ray differential: one pixel step, shrunk for the sample count (each
-            // sample stands for a smaller area; clamped so textures never over-sharpen)
+            // Ray differential: one texture-footprint step (see `diff_scale`)
             let diff = view.differential(sx, sy, w, h, diff_scale);
             let (mut c, hit) = tracer.radiance(&ray, Some(&diff), &mut ps, stats);
             if !c.iter().all(|v| v.is_finite()) {

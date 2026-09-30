@@ -9,8 +9,13 @@ use crate::sampling::SamplerKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderMode {
+    /// The beauty render
     Shaded,
+    /// Diagnostic views of the closest hit (no materials): world position P,
+    /// shading normal N (before normal maps) as N·½ + ½, and (u, v, 0)
+    Position,
     Normals,
+    Uv,
     /// Colors each pixel by how many primitives its camera ray tested
     BvhHeatmap,
     /// Colors each pixel by how many BVH nodes its camera ray visited
@@ -68,6 +73,10 @@ pub struct RenderSettings {
     /// Pixel reconstruction filter and its width in pixels (0 = the filter's default)
     pub filter: PixelFilter,
     pub filter_width: f32,
+    /// Width of a texture footprint at camera hits, in pixels (ray differentials).
+    /// 1 = one pixel, as production renderers use; smaller is sharper but reads
+    /// finer mip levels (slower with large textures)
+    pub texture_footprint: f32,
     pub clamp: f32,
     /// Path regularization: roughen near-specular lobes after a non-specular bounce
     pub regularize: bool,
@@ -106,6 +115,7 @@ impl Default for RenderSettings {
             usd_light_scale: 1.0,
             filter: PixelFilter::Box,
             filter_width: 0.0,
+            texture_footprint: 1.0,
             clamp: 20.0,
             regularize: true,
             heatmap_max: 64,

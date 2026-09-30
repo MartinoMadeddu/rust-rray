@@ -156,6 +156,14 @@ impl<'a> Tracer<'a> {
                 Some(h) => ((h.N + V3::repeat(1.0)) * 0.5, 1.0),
                 None => (V3::repeat(0.05), 0.0),
             },
+            RenderMode::Position => match self.closest_hit(ray, stats) {
+                Some(h) => (h.P.coords, 1.0),
+                None => (V3::zeros(), 0.0),
+            },
+            RenderMode::Uv => match self.closest_hit(ray, stats) {
+                Some(h) => (V3::new(h.uv[0], h.uv[1], 0.0), 1.0),
+                None => (V3::zeros(), 0.0),
+            },
             RenderMode::BvhHeatmap => {
                 let before = stats.rt.tri_tests;
                 let hit = self.closest_hit(ray, stats).is_some();
@@ -448,7 +456,10 @@ impl<'a> Tracer<'a> {
                 // width, √(|∂uv/∂x|·|∂uv/∂y|); anisotropic filtering will use both axes
                 let ax = (dudx * dudx + dvdx * dvdx).sqrt();
                 let ay = (dudy * dudy + dvdy * dvdy).sqrt();
-                h.uv_footprint = (ax * ay).sqrt();
+                let f = (ax * ay).sqrt();
+                // Degenerate UVs give no UV derivatives: a zero footprint would mean the
+                // finest mip level, so fall back to the cone there
+                h.uv_footprint = if f.is_finite() && f > 0.0 { f } else { cone_width * h.uv_density };
                 h.diff_exact = true;
             }
             None => {

@@ -147,9 +147,12 @@ plane, giving the exact pixel footprint `dPdx`/`dPdy`. That's solved against ∂
 derivatives, and against the triangle's edges for the normal derivatives `dNdx`/`dNdy` (from the
 smooth vertex normals, so meshes without UVs work too).
 
-- **Sample count:** each sample stands for part of a pixel, so differentials span
-  1/√spp of a pixel (at least ⅛), as in PBRT. Textures sharpen as samples increase instead of
-  staying at one-pixel blur. The pixel filter's sample offsets don't affect the differential.
+- **Footprint width:** differentials span **one pixel** by default (**Texture footprint** /
+  `-texture-footprint`, in pixels), as production renderers do. PBRT instead shrinks them by
+  1/√spp, which reads much finer mip levels at high sample counts. With large or UDIM textures
+  that can make a render roughly twice as slow for little visible gain, so it's opt-in: lower the
+  footprint (e.g. 0.25) for extra texture sharpness. The pixel filter's sample offsets don't
+  affect the differential.
 - **Specular bounces:** differentials are carried exactly through mirror reflection and
   refraction (PBRT-v3's formulas). The relative IOR is recovered from the refracted direction
   itself (Snell's law), so any BSDF works. Cutout pass-throughs keep them too.
@@ -157,7 +160,8 @@ smooth vertex normals, so meshes without UVs work too).
   widens with distance and with each rough bounce and gives an isotropic footprint. PBRT-v4,
   Cycles and Arnold similarly stop tracking exact differentials after rough bounces, where they
   would spread too fast to mean anything.
-- **Fallbacks:** curves, spheres, grazing tangent-plane hits and degenerate UVs use the cone.
+- **Fallbacks:** curves, spheres, grazing tangent-plane hits and degenerate UVs use the cone (a
+  zero footprint would otherwise select the finest mip level).
 
 The derivatives are part of the [shading point](architecture.md#shading-points-and-path-state)
 (`dPdx`, `dPdy`, `dNdx`, `dNdy`, `dudx` … `dvdy`, plus `diff_exact`), and shading programs can

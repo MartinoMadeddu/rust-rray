@@ -55,12 +55,27 @@ Viewport options, shown in Viewport mode:
 | **Resolution** | Render at a fixed pixel size (default 1280 × 720), letterboxed in the view and never enlarged past 1:1. Type a size, pick from **Presets**, or swap width and height with ⇄. Resizing the window doesn't re-render. |
 | **Free mode** | Follow the view panel's size, scaled by **Resolution scale** (in Camera & output). |
 
+## Display menu
+
+The **Display** menu at the top-right of the framebuffer switches between the **Beauty** render
+and quick diagnostic views of the closest hit:
+
+| View | Shows |
+|---|---|
+| **P** | world-space position |
+| **N** | shading normal, before normal maps (mapped to colour as N·½ + ½) |
+| **UV** | texture coordinates as (u, v, 0) |
+
+These views don't run materials and are shown raw (no viewer transform), so saving them to EXR
+keeps the actual values. They'll become proper AOVs with the AOV system.
+
 ## Render settings
 
 | Setting | Meaning |
 |---|---|
-| **Shaded / Normals / Tri heatmap / Node heatmap** | Render mode. The heatmaps show triangles tested / BVH nodes visited per camera ray (scale with **Heatmap max**). |
+| **Shaded / Tri heatmap / Node heatmap** | Render mode. The heatmaps show triangles tested / BVH nodes visited per camera ray (scale with **Heatmap max**). P, N and UV views are in the framebuffer's **Display** menu. |
 | **Samples / pixel** | Samples per pixel for Render mode. |
+| **Texture footprint (px)** | Width of the texture footprint at camera hits (default 1 pixel). Smaller is sharper but slower with large textures. See [Ray differentials](rendering.md#ray-differentials). |
 | **Max bounces** | Maximum path depth. |
 | **Shadows** | Shadow rays for lights. |
 | **Ground plane** | A helper checkerboard ground under the scene (switched off automatically for USD stages). |

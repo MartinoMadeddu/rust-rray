@@ -113,14 +113,20 @@ impl App {
         ui.heading("Render settings");
         let before = self.settings.clone();
         ui.horizontal(|ui| {
+            // P / N / UV views are chosen in the framebuffer's Display menu
             ui.selectable_value(&mut self.settings.mode, RenderMode::Shaded, "Shaded");
-            ui.selectable_value(&mut self.settings.mode, RenderMode::Normals, "Normals");
             ui.selectable_value(&mut self.settings.mode, RenderMode::BvhHeatmap, "Tri heatmap")
                 .on_hover_text("Triangles tested per camera ray");
             ui.selectable_value(&mut self.settings.mode, RenderMode::NodeHeatmap, "Node heatmap")
                 .on_hover_text("BVH nodes visited per camera ray");
         });
         ui.add(egui::Slider::new(&mut self.settings.spp, 1..=256).text("Samples / pixel"));
+        ui.add(egui::Slider::new(&mut self.settings.texture_footprint, 0.125..=2.0).logarithmic(true).text("Texture footprint (px)"))
+            .on_hover_text(
+                "Width of the texture footprint at camera hits, in pixels (ray differentials).\n\
+                 1 = one pixel, like production renderers. Smaller is sharper but reads finer\n\
+                 mip levels, which is slower with large or UDIM textures.",
+            );
         ui.add(egui::Slider::new(&mut self.settings.max_bounces, 0..=8).text("Max bounces"));
         ui.checkbox(&mut self.settings.shadows, "Shadows");
         ui.checkbox(&mut self.settings.ground, "Ground plane");

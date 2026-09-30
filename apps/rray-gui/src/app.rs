@@ -948,6 +948,32 @@ impl eframe::App for App {
                         egui::Color32::from_black_alpha(160),
                     );
                     painter.text(pos, egui::Align2::LEFT_TOP, &label, egui::FontId::monospace(12.0), egui::Color32::from_gray(230));
+
+                    // Display menu (top-right of the image): beauty or a diagnostic view
+                    const DISPLAYS: [(RenderMode, &str); 4] =
+                        [(RenderMode::Shaded, "Beauty"), (RenderMode::Position, "P"), (RenderMode::Normals, "N"), (RenderMode::Uv, "UV")];
+                    let combo_rect = egui::Rect::from_min_size(
+                        egui::pos2(img_rect.right() - 128.0, img_rect.top() + 4.0),
+                        egui::vec2(120.0, 22.0),
+                    );
+                    let mut mode = self.settings.mode;
+                    let current = DISPLAYS.iter().find(|(m, _)| *m == mode).map_or("Beauty", |(_, l)| *l);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(combo_rect), |ui| {
+                        egui::ComboBox::from_id_salt("framebuffer_display")
+                            .width(110.0)
+                            .selected_text(format!("Display: {current}"))
+                            .show_ui(ui, |ui| {
+                                for (m, l) in DISPLAYS {
+                                    ui.selectable_value(&mut mode, m, l);
+                                }
+                            })
+                            .response
+                            .on_hover_text("P: world position · N: shading normal (before normal maps) · UV: (u, v, 0). Shown raw, without the viewer transform.");
+                    });
+                    if mode != self.settings.mode {
+                        self.settings.mode = mode;
+                        self.dirty = true;
+                    }
                 } else {
                     painter.text(
                         rect.center(),

@@ -34,6 +34,8 @@ Options:
     -sampler name           zsobol (default) or random.
     -filter name            Pixel filter: box (default) or mitchell.
     -filter-width w         Filter width in pixels (default: box 1, mitchell 4).
+    -texture-footprint px   Texture footprint at camera hits in pixels (default 1; smaller is
+                            sharper but reads finer mip levels, slower with large textures).
     -bucket n               Bucket size in pixels (default 32).
     -threads n              Number of threads (all by default).
     -max-triangles m        Import guard in millions of triangles (0 = unlimited, default).
@@ -65,6 +67,7 @@ struct Args {
     sampler: SamplerKind,
     filter: PixelFilter,
     filter_width: f32,
+    texture_footprint: f32,
     bucket: u32,
     threads: Option<usize>,
     max_triangles_m: usize,
@@ -93,6 +96,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         sampler: SamplerKind::ZSobol,
         filter: PixelFilter::Box,
         filter_width: 0.0,
+        texture_footprint: 1.0,
         bucket: 32,
         threads: None,
         max_triangles_m: 0,
@@ -145,6 +149,7 @@ fn parse_args() -> Result<Option<Args>, String> {
                 }
             }
             "-filter-width" => a.filter_width = num(value(&mut it, "-filter-width")?, "-filter-width")?,
+            "-texture-footprint" => a.texture_footprint = num(value(&mut it, "-texture-footprint")?, "-texture-footprint")?,
             "-bucket" => a.bucket = num(value(&mut it, "-bucket")?, "-bucket")?,
             "-threads" => a.threads = Some(num(value(&mut it, "-threads")?, "-threads")?),
             "-max-triangles" => a.max_triangles_m = num(value(&mut it, "-max-triangles")?, "-max-triangles")?,
@@ -289,6 +294,7 @@ fn main() -> ExitCode {
         sampler: args.sampler,
         filter: args.filter,
         filter_width: args.filter_width.max(0.0),
+        texture_footprint: args.texture_footprint.clamp(0.05, 8.0),
         bucket_size: args.bucket.max(8),
         ..RenderSettings::default()
     };
