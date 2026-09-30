@@ -3,13 +3,19 @@
 //! * [`image`]: decoding and compact texel storage (8/16-bit or float), sRGB decode
 //! * [`texture`]: a texture = one image or a set of UDIM tiles; filtered sampling
 //!   with MaterialX address modes
-//! * [`cache`]: de-duplicated, parallel loading of everything a scene references
+//! * [`cache`]: de-duplicated, parallel opening of everything a scene references
+//! * [`tiled`]: tiled, mipmapped OpenEXR files read one tile at a time
+//! * [`tilecache`]: the shared tile cache (memory budget, LRU-style eviction, stats)
 //!
-//! All I/O happens at scene-import time. The renderer only samples resident data.
+//! Tiled EXRs are read on demand during rendering, only the tiles and mip levels
+//! lookups touch; other images are decoded whole at load.
 
 pub mod cache;
 pub mod image;
 pub mod texture;
+pub mod tilecache;
+pub mod tiled;
 
 pub use cache::{load_all, TextureKey};
+pub use tilecache::{set_budget_mb, stats as cache_stats, CacheStats};
 pub use texture::{AddressMode, Texture};

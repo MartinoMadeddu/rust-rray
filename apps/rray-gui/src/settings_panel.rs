@@ -121,6 +121,11 @@ impl App {
                 .on_hover_text("BVH nodes visited per camera ray");
         });
         ui.add(egui::Slider::new(&mut self.settings.spp, 1..=256).text("Samples / pixel"));
+        ui.add(egui::Slider::new(&mut self.settings.texture_cache_mb, 256..=32768).logarithmic(true).text("Texture cache (MB)"))
+            .on_hover_text(
+                "Memory budget for tiles of tiled EXRs, read on demand. Beyond it the\n\
+                 least-recently-used tiles are evicted. Untiled images are loaded whole.",
+            );
         ui.add(egui::Slider::new(&mut self.settings.texture_footprint, 0.125..=2.0).logarithmic(true).text("Texture footprint (px)"))
             .on_hover_text(
                 "Width of the texture footprint at camera hits, in pixels (ray differentials).\n\

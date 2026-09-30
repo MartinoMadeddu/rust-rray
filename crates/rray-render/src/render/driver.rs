@@ -32,6 +32,11 @@ pub fn warm_up() {
 /// Interaction previews render by scanline; everything else renders in spiral
 /// buckets into `job.buckets`, which the UI displays as they complete.
 pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -> Option<RenderOutput> {
+    // Texture tile cache: this render's budget; statistics restart (tiles stay cached)
+    crate::texturing::set_budget_mb(job.settings.texture_cache_mb);
+    if !job.fast {
+        crate::texturing::tilecache::reset_stats();
+    }
     let start = Instant::now();
     let (w, h) = (job.width, job.height);
     let s = &job.settings;

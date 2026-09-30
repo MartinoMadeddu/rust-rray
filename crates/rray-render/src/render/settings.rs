@@ -77,6 +77,9 @@ pub struct RenderSettings {
     /// 1 = one pixel, as production renderers use; smaller is sharper but reads
     /// finer mip levels (slower with large textures)
     pub texture_footprint: f32,
+    /// Memory budget of the texture tile cache (MB); least-recently-used tiles of
+    /// tiled EXRs are evicted beyond it
+    pub texture_cache_mb: usize,
     pub clamp: f32,
     /// Path regularization: roughen near-specular lobes after a non-specular bounce
     pub regularize: bool,
@@ -116,6 +119,7 @@ impl Default for RenderSettings {
             filter: PixelFilter::Box,
             filter_width: 0.0,
             texture_footprint: 1.0,
+            texture_cache_mb: 2048,
             clamp: 20.0,
             regularize: true,
             heatmap_max: 64,

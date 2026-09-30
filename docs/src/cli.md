@@ -47,6 +47,7 @@ cargo install --path apps/rray
 | `-sampler name` | `zsobol` (Z-ordered Sobol, lower noise) or `random`. | `zsobol` |
 | `-filter name` | Pixel filter: `box` or `mitchell` (see [Pixel filtering](rendering.md#pixel-filtering)). | `box` |
 | `-filter-width w` | Filter width in pixels. | box 1, mitchell 4 |
+| `-texture-cache MB` | Texture tile cache budget; tiled EXRs are read on demand (see [Texture cache](textures.md#texture-cache)). | `2048` |
 | `-texture-footprint px` | Texture footprint at camera hits, in pixels (see [Ray differentials](rendering.md#ray-differentials)). | `1` |
 | `-bucket n` | Bucket size in pixels. Buckets render in a spiral from the centre. | `32` |
 | `-threads n` | Number of render threads. | all cores |

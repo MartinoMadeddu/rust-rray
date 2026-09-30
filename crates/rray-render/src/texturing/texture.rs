@@ -1,9 +1,17 @@
 //! Textures (single images or UDIM tile sets) and filtered sampling.
+//!
+//! Tiled OpenEXRs are read **on demand**, tile by tile and only at the mip levels
+//! lookups need, through the shared [tile cache](super::tilecache) with its
+//! memory budget. Other images (scanline EXR, PNG, JPEG, …) are decoded whole
+//! and stay resident. UDIM tiles are opened lazily, on their first lookup.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use super::image::Image;
+use super::tiled::TiledFile;
+use super::tilecache;
 
 /// Behaviour outside [0,1] (MaterialX `uaddressmode`/`vaddressmode`,
 /// UsdUVTexture `wrapS`/`wrapT`).
@@ -27,13 +35,39 @@ impl AddressMode {
     }
 }
 
-/// One image's mip chain (level 0 = full resolution).
-type Chain = Vec<Image>;
+/// One image's mip levels (level 0 = full resolution).
+enum Levels {
+    /// Decoded whole and kept in memory
+    Resident(Vec<Image>),
+    /// Tiled file read tile by tile through the cache
+    Tiled(Arc<TiledFile>),
+}
+
+/// A UDIM tile, opened on its first lookup.
+struct UdimTile {
+    path: PathBuf,
+    srgb: bool,
+    levels: OnceLock<Option<Levels>>,
+}
+
+impl UdimTile {
+    fn levels(&self) -> Option<&Levels> {
+        self.levels
+            .get_or_init(|| match load_image(&self.path, self.srgb) {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    eprintln!("rray: {e}");
+                    None
+                }
+            })
+            .as_ref()
+    }
+}
 
 enum Kind {
-    Single(Chain),
+    Single(Levels),
     /// UDIM number (1001…) → tile
-    Udim(HashMap<u32, Chain>),
+    Udim(HashMap<u32, UdimTile>),
 }
 
 pub struct Texture {
@@ -51,7 +85,18 @@ const UDIM_TOKENS: [&str; 3] = ["<UDIM>", "<udim>", "%(UDIM)d"];
 /// Extensions tried when a `.tx` (OIIO tiled TIFF) can't be decoded directly
 const TX_FALLBACKS: [&str; 8] = ["exr", "tif", "tiff", "png", "jpg", "jpeg", "tga", "hdr"];
 
-fn load_image(path: &Path, srgb: bool) -> Result<Chain, String> {
+/// Open an image: tiled EXRs by header only (tiles come later, on demand), other
+/// files decoded whole.
+fn load_image(path: &Path, srgb: bool) -> Result<Levels, String> {
+    if path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("exr")) {
+        if let Some(t) = TiledFile::open(path)? {
+            return Ok(Levels::Tiled(Arc::new(t)));
+        }
+    }
+    load_resident(path, srgb).map(Levels::Resident)
+}
+
+fn load_resident(path: &Path, srgb: bool) -> Result<Vec<Image>, String> {
     match Image::load_levels(path, srgb) {
         Ok(img) => Ok(img),
         Err(e) => {
@@ -74,44 +119,51 @@ impl Texture {
     pub fn load(path: &str, srgb: bool) -> Result<Texture, String> {
         let name = Path::new(path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
         if let Some(token) = UDIM_TOKENS.iter().find(|t| path.contains(**t)) {
+            // Only check which tiles exist; each opens on its first lookup
             let mut tiles = HashMap::new();
-            let mut first_err = None;
             for tile in 1001..=1100u32 {
                 let p = PathBuf::from(path.replace(token, &tile.to_string()));
-                let exists = p.exists() || p.with_extension("exr").exists() || p.with_extension("png").exists();
-                if !exists {
-                    continue;
-                }
-                match load_image(&p, srgb) {
-                    Ok(img) => {
-                        tiles.insert(tile, img);
-                    }
-                    Err(e) => {
-                        first_err.get_or_insert(e);
-                    }
+                let found = [p.clone(), p.with_extension("exr"), p.with_extension("png")].into_iter().find(|q| q.exists());
+                if let Some(p) = found {
+                    tiles.insert(tile, UdimTile { path: p, srgb, levels: OnceLock::new() });
                 }
             }
             if tiles.is_empty() {
-                return Err(first_err.unwrap_or_else(|| format!("{path}: no UDIM tiles found")));
+                return Err(format!("{path}: no UDIM tiles found"));
             }
             return Ok(Texture { name, kind: Kind::Udim(tiles) });
         }
         Ok(Texture { name, kind: Kind::Single(load_image(Path::new(path), srgb)?) })
     }
 
+    /// Resident memory (decoded untiled images). Tiled files live in the tile
+    /// cache, reported by [`tilecache::stats`].
     pub fn bytes(&self) -> usize {
-        let chain = |c: &Chain| c.iter().map(Image::bytes).sum::<usize>();
+        let levels = |l: &Levels| match l {
+            Levels::Resident(c) => c.iter().map(Image::bytes).sum::<usize>(),
+            Levels::Tiled(_) => 0,
+        };
         match &self.kind {
-            Kind::Single(c) => chain(c),
-            Kind::Udim(t) => t.values().map(chain).sum(),
+            Kind::Single(l) => levels(l),
+            Kind::Udim(t) => t.values().filter_map(|u| u.levels.get().and_then(|l| l.as_ref())).map(levels).sum(),
         }
     }
 
+    /// Whether this texture is read on demand (tiled) rather than resident.
+    pub fn is_tiled(&self) -> bool {
+        matches!(&self.kind, Kind::Single(Levels::Tiled(_)))
+    }
+
     pub fn describe(&self) -> String {
-        let mips = |c: &Chain| if c.len() > 1 { format!(", {} mips", c.len()) } else { String::new() };
         match &self.kind {
-            Kind::Single(c) => format!("{} ({}×{}{})", self.name, c[0].width, c[0].height, mips(c)),
-            Kind::Udim(t) => format!("{} ({} UDIM tiles)", self.name, t.len()),
+            Kind::Single(Levels::Resident(c)) => {
+                let mips = if c.len() > 1 { format!(", {} mips", c.len()) } else { String::new() };
+                format!("{} ({}×{}{}, resident)", self.name, c[0].width, c[0].height, mips)
+            }
+            Kind::Single(Levels::Tiled(t)) => {
+                format!("{} ({}×{}, {} mips, tiled {}×{}, on demand)", self.name, t.levels[0].w, t.levels[0].h, t.levels.len(), t.tile_w, t.tile_h)
+            }
+            Kind::Udim(t) => format!("{} ({} UDIM tiles, opened on demand)", self.name, t.len()),
         }
     }
 
@@ -125,18 +177,68 @@ impl Texture {
             return None;
         }
         match &self.kind {
-            Kind::Single(chain) => sample_chain(chain, u, v, footprint, ua, va),
+            Kind::Single(levels) => sample_levels(levels, u, v, footprint, ua, va),
             Kind::Udim(tiles) => {
                 let (tu, tv) = (u.floor(), v.floor());
                 if !(0.0..10.0).contains(&tu) || tv < 0.0 {
                     return None;
                 }
                 let tile = 1001 + tu as u32 + 10 * tv as u32;
-                let chain = tiles.get(&tile)?;
-                sample_chain(chain, u - tu, v - tv, footprint, AddressMode::Clamp, AddressMode::Clamp)
+                let levels = tiles.get(&tile)?.levels()?;
+                sample_levels(levels, u - tu, v - tv, footprint, AddressMode::Clamp, AddressMode::Clamp)
             }
         }
     }
+}
+
+fn sample_levels(levels: &Levels, u: f32, v: f32, footprint: f32, ua: AddressMode, va: AddressMode) -> Option<[f32; 4]> {
+    match levels {
+        Levels::Resident(chain) => sample_chain(chain, u, v, footprint, ua, va),
+        Levels::Tiled(f) => sample_tiled(f, u, v, footprint, ua, va),
+    }
+}
+
+/// Trilinear lookup in a tiled file, fetching texels through the tile cache.
+fn sample_tiled(f: &TiledFile, u: f32, v: f32, footprint: f32, ua: AddressMode, va: AddressMode) -> Option<[f32; 4]> {
+    let n = f.levels.len();
+    if n == 1 || !(footprint > 0.0) {
+        return bilinear_tiled(f, 0, u, v, ua, va);
+    }
+    let res = f.levels[0].w.max(f.levels[0].h) as f32;
+    let lod = (footprint * res).max(1e-8).log2().clamp(0.0, (n - 1) as f32);
+    let l0 = lod.floor() as usize;
+    let t = lod - l0 as f32;
+    let a = bilinear_tiled(f, l0, u, v, ua, va)?;
+    if t < 1e-3 || l0 + 1 >= n {
+        return Some(a);
+    }
+    let b = bilinear_tiled(f, l0 + 1, u, v, ua, va)?;
+    Some(std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t))
+}
+
+fn bilinear_tiled(f: &TiledFile, level: usize, u: f32, v: f32, ua: AddressMode, va: AddressMode) -> Option<[f32; 4]> {
+    if (ua == AddressMode::Constant && !(0.0..=1.0).contains(&u)) || (va == AddressMode::Constant && !(0.0..=1.0).contains(&v)) {
+        return None;
+    }
+    let lv = f.levels[level];
+    // Image rows run top→bottom while v runs bottom→top
+    let x = u * lv.w as f32 - 0.5;
+    let y = (1.0 - v) * lv.h as f32 - 0.5;
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let (x0, y0) = (x0 as i64, y0 as i64);
+    let (xa, xb) = (address(x0, lv.w, ua), address(x0 + 1, lv.w, ua));
+    let (ya, yb) = (address(y0, lv.h, va), address(y0 + 1, lv.h, va));
+    let texel = |x: usize, y: usize| -> Option<[f32; 4]> {
+        let t = tilecache::tile(f, level, x / f.tile_w, y / f.tile_h)?;
+        Some(t.texel(x % f.tile_w, y % f.tile_h))
+    };
+    let (t00, t10, t01, t11) = (texel(xa, ya)?, texel(xb, ya)?, texel(xa, yb)?, texel(xb, yb)?);
+    Some(std::array::from_fn(|c| {
+        let top = t00[c] + (t10[c] - t00[c]) * fx;
+        let bottom = t01[c] + (t11[c] - t01[c]) * fx;
+        top + (bottom - top) * fy
+    }))
 }
 
 /// Trilinear lookup across the mip chain.

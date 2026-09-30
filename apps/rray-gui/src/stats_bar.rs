@@ -41,7 +41,7 @@ impl App {
                 ("geometry", geo),
                 ("BVH", bvh + tlas_bytes),
                 ("instances", instance_bytes),
-                ("textures", textures),
+                ("textures", textures + texturing::cache_stats().bytes),
                 ("env map", env),
                 ("image", self.image_bytes),
             ],

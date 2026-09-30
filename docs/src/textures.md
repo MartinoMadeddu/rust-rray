@@ -6,7 +6,7 @@
 |---|---|
 | Formats | PNG, JPEG, TIFF, TGA, EXR, HDR. |
 | Precision | 8- and 16-bit images stay 8/16-bit in memory; float images stay float. |
-| OpenEXR | Read directly with the `exr` crate: half-float data stays half, only R/G/B/A (or Y) is kept, and **every mip level stored in the file is loaded**. |
+| OpenEXR | Read directly with the `exr` crate: half-float data stays half, and only R/G/B/A (or Y) is kept. **Tiled** EXRs are read **on demand**, tile by tile, through the [texture cache](#texture-cache); scanline EXRs are decoded whole, with every mip level stored in the file. DWAA/DWAB compression isn't supported. |
 | `.tx` files | If a `.tx` can't be decoded, a same-named `.exr` / `.tif` / `.png` / … next to it is used. |
 | UDIM | `<UDIM>`, `<udim>` and `%(UDIM)d` patterns; tiles 1001–1100. |
 | Address modes | periodic, clamp, mirror, constant (MaterialX `uaddressmode` / UsdUVTexture `wrapS`, `wrapT`). |
@@ -38,6 +38,30 @@ the mip level:
 For mip selection the footprint's area-equivalent width is used (the geometric mean of the two
 axes). Anisotropic filtering, using both axes, comes with tiled texture loading. Distant textures
 from mip-mapped EXRs don't shimmer; images without stored mips use their full resolution.
+
+## Texture cache
+
+Tiled, mipmapped OpenEXRs work like Arnold's `.tx` files with OpenImageIO's ImageCache: nothing
+but the header is read up front, and during rendering **only the tiles and mip levels lookups
+actually touch** are read and decompressed.
+
+- **Memory budget:** tiles live in a shared cache limited to **Texture cache (MB)** /
+  `-texture-cache` (default 2048). Beyond it, least-recently-used tiles are evicted (the "clock"
+  second-chance approximation, cheap with many threads). Tiles in use are never freed under a
+  running lookup.
+- **Mip levels do the heavy lifting:** the [texture footprint](#mip-selection) picks the level,
+  so distant surfaces and indirect rays (wide ray cones after rough bounces) read small, coarse
+  levels. A UDIM set only ever opens the tiles the render sees.
+- **Concurrency:** the cache is split into 64 independently locked shards. A tile that several
+  threads miss at once is read once while the others wait. Each thread also remembers its last
+  few tiles, so neighbouring texels of a lookup rarely touch a lock.
+- **Statistics:** `rray -info` prints tiles read, decoded MB, hit rate, memory in use, peak and
+  evictions after each render; the GUI's memory line counts the cache's current use under
+  *textures*. The counters restart with each final render; cached tiles are kept between renders.
+- **Untiled images** (PNG, JPEG, TIFF, scanline EXR) are decoded whole and stay resident, as
+  before. `rray maketx`, which converts them to tiled, mipmapped EXRs, is planned next.
+- **Sizing the budget:** it should hold the tiles in view. If the hit rate drops sharply and
+  evictions climb, raise it. Thrashing costs time, not correctness.
 
 ## Deferred loading
 
@@ -160,5 +184,6 @@ position across the fibre) instead. Curve hits use the finest mip level.
 
 ## Not yet supported
 
-Normal and bump maps, generating mips for images that don't contain them, multiple UV sets,
-and the rest of the MaterialX node library (in progress).
+Bump maps, converting untiled images to tiled mipmapped files (`rray maketx`, planned),
+reading OIIO `.tx` files on demand, anisotropic filtering, multiple UV sets, and the rest of the
+MaterialX node library (in progress).
