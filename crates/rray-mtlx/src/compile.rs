@@ -15,7 +15,9 @@
 //! `remap`, `range`, `contrast`); vectors (`dotproduct`, `crossproduct`,
 //! `normalize`, `magnitude`, `distance`, `combine2/3/4`, `luminance`);
 //! conditionals (`ifgreater`, `ifgreatereq`, `ifequal`); geometry (`position`,
-//! `normal`, `tangent`, `bitangent`, `viewdirection`); `normalmap`;
+//! `normal`, `tangent`, `bitangent` in object or world `space`, `viewdirection`,
+//! and `geompropvalue` built-ins `rray:Ng`, `rray:Ns`, `rray:barycentric`, `rray:instance_id`,
+//! `rray:geometry_id`, `rray:part_id`, `rray:primitive_id`); `normalmap`;
 //! `artistic_ior`. Closure nodes are compiled by [`compile_surface`].
 
 use std::collections::{BTreeMap, HashMap};
@@ -131,6 +133,21 @@ fn channel(output: Option<&str>) -> Option<u8> {
         "a" | "w" | "outa" | "outw" => Some(3),
         _ => None,
     }
+}
+
+/// Renderer-provided geometric properties readable through `geompropvalue`
+/// (`geomprop`) or `UsdPrimvarReader` (`varname`).
+fn builtin_geomprop(name: &str) -> Option<Geom> {
+    Some(match name {
+        "rray:Ng" => Geom::GeometricNormal,
+        "rray:Ns" => Geom::SmoothNormal,
+        "rray:barycentric" => Geom::Barycentric,
+        "rray:instance_id" => Geom::InstanceId,
+        "rray:geometry_id" => Geom::GeometryId,
+        "rray:part_id" => Geom::PartId,
+        "rray:primitive_id" => Geom::PrimitiveId,
+        _ => return None,
+    })
 }
 
 /// Components a vector node works on, from its type signature (default 3).
@@ -528,6 +545,11 @@ impl<'a> Compiler<'a> {
         let r = match node.category.as_str() {
             "constant" => self.get(scope, node, "value", z),
             "texcoord" => Some(self.texcoord(scope)),
+            // Built-in geometric properties (renderer data, not authored primvars)
+            "geompropvalue" | "UsdPrimvarReader" if builtin_geomprop(&self.geomprop_name(scope, node)).is_some() => {
+                let what = builtin_geomprop(&self.geomprop_name(scope, node)).unwrap_or(Geom::InstanceId);
+                Some(self.geom(scope, what))
+            }
             "geompropvalue" | "UsdPrimvarReader" if node.ty == "vector2" || node.ty.is_empty() => Some(self.texcoord(scope)),
             "image" | "tiledimage" | "UsdUVTexture" => self.image(scope, node),
             "add" | "subtract" | "multiply" | "divide" | "min" | "max" => {
@@ -675,10 +697,21 @@ impl<'a> Compiler<'a> {
             // ---- conditionals: value1 ⋄ value2 ? in1 : in2 ----
             cat @ ("ifgreater" | "ifgreatereq" | "ifequal") => self.conditional_node(scope, node, cat),
             // ---- geometry data (world space) ----
-            "position" => Some(self.geom(scope, Geom::Position)),
-            "normal" => Some(self.geom(scope, Geom::Normal)),
-            "tangent" => Some(self.geom(scope, Geom::Tangent)),
-            "bitangent" => Some(self.geom(scope, Geom::Bitangent)),
+            // `space`: MaterialX defaults to "object" for these ("model" is treated the same)
+            cat @ ("position" | "normal" | "tangent" | "bitangent") => {
+                let world = self.get_str(scope, node, "space").as_deref() == Some("world");
+                let what = match (cat, world) {
+                    ("position", true) => Geom::Position,
+                    ("position", false) => Geom::PositionObject,
+                    ("normal", true) => Geom::Normal,
+                    ("normal", false) => Geom::NormalObject,
+                    ("tangent", true) => Geom::Tangent,
+                    ("tangent", false) => Geom::TangentObject,
+                    (_, true) => Geom::Bitangent,
+                    (_, false) => Geom::BitangentObject,
+                };
+                Some(self.geom(scope, what))
+            }
             "viewdirection" => Some(self.geom(scope, Geom::View)),
             // ---- normal mapping (tangent space) ----
             "normalmap" => self.normalmap_node(scope, node),
@@ -820,6 +853,11 @@ impl<'a> Compiler<'a> {
                 Val::Reg(if want_ext { dst_ext } else { dst_ior })
             }
         })
+    }
+
+    /// The property a `geompropvalue` (`geomprop`) or `UsdPrimvarReader` (`varname`) reads.
+    fn geomprop_name(&self, scope: &Scope, node: &Node) -> String {
+        self.get_str(scope, node, "geomprop").or_else(|| self.get_str(scope, node, "varname")).unwrap_or_default()
     }
 
     // ----- fold-aware emitters for the phase-2 instructions ---------------
@@ -1117,6 +1155,22 @@ mod tests {
             <clamp name="out" type="float"><input name="in" type="float" nodename="c"/><input name="low" type="float" value="0.1"/></clamp>
         </materialx>"#);
         assert!((v[0] - 0.1).abs() < 1e-6, "{v:?}");
+    }
+
+    #[test]
+    fn geometry_space_and_needs() {
+        let needs = |xml: &str| {
+            let doc = Document::parse(xml).expect("parses");
+            let out = Input::Node { node: "out".into(), output: None };
+            compile(&doc.root, &[("value".into(), out)], None, &|f: &str| f.to_string()).program.needs()
+        };
+        // MaterialX default space is "object"
+        let n = needs(r#"<materialx version="1.39"><normal name="out" type="vector3"/></materialx>"#);
+        assert!(n.object_space && !n.ids);
+        let n = needs(r#"<materialx version="1.39"><normal name="out" type="vector3"><input name="space" type="string" value="world"/></normal></materialx>"#);
+        assert!(!n.object_space);
+        let n = needs(r#"<materialx version="1.39"><geompropvalue name="out" type="float"><input name="geomprop" type="string" value="rray:instance_id"/></geompropvalue></materialx>"#);
+        assert!(n.ids && !n.object_space);
     }
 
     #[test]

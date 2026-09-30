@@ -23,10 +23,21 @@
 
 ### Mip selection
 
-Each hit carries a *ray cone*: its width starts at one pixel and grows with distance, and
-widens after diffuse bounces. Combined with the triangle's UV density, it gives the texture
-footprint, which selects mip levels. Distant textures from mip-mapped EXRs therefore don't
-shimmer. Images without stored mips use their full resolution.
+Each hit knows its texture **footprint**, the area of texture one pixel covers, and it selects
+the mip level:
+
+- **Camera rays and specular chains** (mirrors, clear glass, polished metal) carry **ray
+  differentials**: the exact projection of the pixel onto the surface, giving the UV
+  derivatives `dudx`, `dudy`, `dvdx`, `dvdy`. A floor at a grazing angle gets a long, thin
+  footprint instead of a blurry circle, and a textured wall seen in a mirror is filtered for its
+  distance through the mirror. See [Rendering › Ray differentials](rendering.md#ray-differentials).
+- **After a diffuse or rough bounce**, the path switches to a **ray cone**, which widens with
+  distance and with each rough bounce, giving an isotropic footprint. Indirect rays therefore ask
+  for coarse mip levels, which is what makes on-demand texture tiles efficient.
+
+For mip selection the footprint's area-equivalent width is used (the geometric mean of the two
+axes). Anisotropic filtering, using both axes, comes with tiled texture loading. Distant textures
+from mip-mapped EXRs don't shimmer; images without stored mips use their full resolution.
 
 ## Deferred loading
 
@@ -76,7 +87,8 @@ Natively implemented nodes so far:
 | ranges | `clamp`, `smoothstep`, `remap`, `range`, `contrast` |
 | vectors | `dotproduct`, `crossproduct`, `normalize`, `magnitude`, `distance`, `combine2`, `combine3`, `combine4`, `luminance` |
 | conditionals | `ifgreater`, `ifgreatereq`, `ifequal` |
-| geometry | `position`, `normal`, `tangent`, `bitangent`, `viewdirection` (world space) |
+| geometry | `position`, `normal`, `tangent`, `bitangent` (`space`: `object` by default as in MaterialX, `model` = object, or `world`), `viewdirection` (world) |
+| renderer data | `geompropvalue` / `UsdPrimvarReader` with a built-in name (see below) |
 | normal mapping | `normalmap` (tangent space, `scale`) |
 | conductor colours | `artistic_ior` (`ior` and `extinction` outputs) |
 
@@ -89,6 +101,26 @@ Still to come from the standard library: procedural noises and patterns, colour-
 colour-adjustment nodes (`hsvadjust`, `colorcorrect`, …), compositing, matrices, and
 `bump` / `heighttonormal`. Unknown nodes are listed in the import notes, and
 the parameter keeps its constant value.
+
+### Built-in geometric properties
+
+Renderer data that MaterialX has no dedicated node for is read with `geompropvalue`
+(`geomprop`) or `UsdPrimvarReader` (`varname`) using these names:
+
+| Name | Value |
+|---|---|
+| `rray:Ng` | geometric normal (world, facing the viewer) |
+| `rray:Ns` | smooth interpolated normal before normal maps (world) |
+| `rray:barycentric` | barycentrics in the primitive (bu, bv, 0) |
+| `rray:instance_id` | stable instance id (plain objects: object id; USD instances: their index) |
+| `rray:geometry_id`, `rray:part_id`, `rray:primitive_id` | the geometry (BLAS), part within it, primitive within it |
+
+Ids are exact as floats up to 2²⁴. They're typically used to vary a material per object or
+instance, e.g. feeding a random or ramp node.
+
+**Cost:** object-space vectors (a transform per hit), barycentrics and ids are only computed when
+a material's compiled program reads them. Each program records what it needs when it's
+compiled.
 
 ### MaterialX libraries
 

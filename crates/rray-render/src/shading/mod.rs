@@ -40,5 +40,5 @@ pub mod tables;
 pub use frame::Frame;
 pub use material::Material;
 pub use openpbr::OpenPbrBsdf;
-pub use point::{LobeClass, PathState, RayType, ShadingPoint, Surf};
+pub use point::{LobeClass, PathState, RayDiff, RayType, ShadingPoint, Surf};
 pub use state::State;

@@ -14,7 +14,7 @@ impl<'a> Tracer<'a> {
     /// * firefly clamp on indirect light only (contributions after ≥ 1 bounce)
     /// * path regularization: near-specular lobes are roughened once the path has
     ///   bounced off a non-specular surface (PBRT-v4 §13.4.1)
-    pub(super) fn trace_path(&self, primary: &Ray<f32, 3>, ps: &mut PathSampler, stats: &mut Stats) -> (V3, f32) {
+    pub(super) fn trace_path(&self, primary: &Ray<f32, 3>, diff: Option<RayDiff>, ps: &mut PathSampler, stats: &mut Stats) -> (V3, f32) {
         let max_depth = self.s.max_bounces;
         let n_env = self.s.ibl_samples.max(1);
         let mut ray = Ray::new(primary.origin, primary.direction);
@@ -25,7 +25,7 @@ impl<'a> Tracer<'a> {
         let mut channel: Option<usize> = None;
         let mut cutouts = 0;
         // Path state: ray type, depths by lobe class, ray cone, non-specular bounce seen
-        let mut path = PathState::camera(self.pixel_spread);
+        let mut path = PathState::camera(self.pixel_spread, diff);
         // Alpha: did the camera ray land on a (non-cutout) surface?
         let mut covered = false;
 
@@ -55,7 +55,7 @@ impl<'a> Tracer<'a> {
             let hit = self.closest_hit(&ray, stats);
             // Area lights along this ray (they don't occlude; the ray carries on)
             if self.lights.has_area_lights() {
-                let t_scene = hit.as_ref().map_or(f32::INFINITY, |h| h.t);
+                let t_scene = hit.as_ref().map_or(f32::INFINITY, |h| h.Rl);
                 if let Some(lh) = self.lights.intersect(&ray.origin, &ray.direction, t_scene) {
                     let le = self.lights.hit_radiance(&lh, &ray.direction) * self.s.usd_light_scale;
                     if path.depth == 0 && cutouts == 0 {
@@ -90,10 +90,12 @@ impl<'a> Tracer<'a> {
 
             // Absorption inside a dielectric medium
             if let Some(mu) = medium {
-                throughput = throughput.component_mul(&mu.map(|m| (-m * h.t).exp()));
+                throughput = throughput.component_mul(&mu.map(|m| (-m * h.Rl).exp()));
             }
 
-            path.cone_width += path.cone_spread * h.t;
+            path.cone_width += path.cone_spread * h.Rl;
+            // Image derivatives: exact from the ray differential, else from the cone
+            Self::differentials(&mut h, path.diff.as_ref(), path.cone_width);
             let (mut mat, closure) = self.shade(&mut h, path.cone_width);
             if self.s.regularize && path.non_specular {
                 mat.regularize();
@@ -108,6 +110,8 @@ impl<'a> Tracer<'a> {
                     break;
                 }
                 ray = Ray::new(self.offset(&h, &ray.direction), ray.direction);
+                // Straight through: the differential's origin moves to the hit
+                path.diff = path.diff.filter(|_| h.diff_exact).map(|d| RayDiff { dodx: h.dPdx, dody: h.dPdy, ..d });
                 continue;
             }
 
@@ -116,7 +120,7 @@ impl<'a> Tracer<'a> {
             }
             // Keep the shading normal consistent with the view and the real surface
             Self::adapt_normal(&mut h, &-ray.direction);
-            let state = State::new(h.p, h.n, -ray.direction, h.front);
+            let state = State::new(h.P, h.N, -ray.direction, h.front);
             let bsdf = match &closure {
                 // Closure material: the closure tree flattened into a layered lobe list
                 Some((net, outs)) => match net.surface() {
@@ -151,7 +155,7 @@ impl<'a> Tracer<'a> {
             if !Self::consistent(&h, &sample.wi) {
                 break;
             }
-            prev = Some((h.p, h.n));
+            prev = Some((h.P, h.N));
             throughput = throughput.component_mul(&sample.weight);
             last_pdf = sample.pdf;
             // Secondary rays see textures through wider cones (cheap ray-cone heuristic)
@@ -159,6 +163,11 @@ impl<'a> Tracer<'a> {
             if sample.transmitted && !bsdf.thin_walled() {
                 medium = if h.front { bsdf.interior_absorption } else { None };
             }
+            // Ray differentials survive specular bounces only; afterwards the cone is used
+            path.diff = match path.diff {
+                Some(d) if sample.specular && h.diff_exact => Self::propagate(&h, &d, &sample.wi, sample.transmitted),
+                _ => None,
+            };
             ray = Ray::new(self.offset(&h, &sample.wi), sample.wi);
             path.bounce(sample.lobe, sample.specular);
 
@@ -210,7 +219,7 @@ impl<'a> Tracer<'a> {
             for k in 0..n_ls {
                 let us = ps.get1(dim::LIGHTS + 3 * k);
                 let u = ps.get2(dim::LIGHTS + 3 * k + 1);
-                let Some(ls) = self.lights.sample_local(&h.p, &h.n, us, u) else { continue };
+                let Some(ls) = self.lights.sample_local(&h.P, &h.N, us, u) else { continue };
                 if !Self::consistent(h, &ls.wi) {
                     continue;
                 }

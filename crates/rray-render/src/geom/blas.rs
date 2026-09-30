@@ -59,6 +59,11 @@ pub struct Surface {
     /// Unnormalized ∂P/∂u, ∂P/∂v of the UV parameterization (zero without UVs)
     pub dpdu: V3,
     pub dpdv: V3,
+    /// ∂P and ∂N (unit smooth normal) with respect to the two barycentrics
+    /// (triangle edges; vertex-normal differences). Zero for non-triangles:
+    /// ray differentials fall back to the ray cone there
+    pub dpdb: [V3; 2],
+    pub dndb: [V3; 2],
     pub uv: [f32; 2],
     /// UV units per (local) length unit
     pub uv_density: f32,
@@ -379,7 +384,19 @@ impl Blas {
                     [(s as f32 + u) / nseg.max(1) as f32, v]
                 }
             };
-            return Surface { n, ng, tangent, bitangent: n.cross(&tangent), dpdu: V3::zeros(), dpdv: V3::zeros(), uv, uv_density: 0.0, curve: true };
+            return Surface {
+                n,
+                ng,
+                tangent,
+                bitangent: n.cross(&tangent),
+                dpdu: V3::zeros(),
+                dpdv: V3::zeros(),
+                dpdb: [V3::zeros(); 2],
+                dndb: [V3::zeros(); 2],
+                uv,
+                uv_density: 0.0,
+                curve: true,
+            };
         }
         if pr.v[0] == SPHERE {
             let s = self.sphere_data[pr.v[1] as usize];
@@ -394,6 +411,8 @@ impl Blas {
                 bitangent: n.cross(&tangent),
                 dpdu: V3::zeros(),
                 dpdv: V3::zeros(),
+                dpdb: [V3::zeros(); 2],
+                dndb: [V3::zeros(); 2],
                 uv,
                 uv_density: 1.0 / (4.44 * s[3].max(1e-6)),
                 curve: false,
@@ -405,13 +424,22 @@ impl Blas {
         let world_area = cross.norm();
         let ng = if world_area > 0.0 { cross / world_area } else { V3::y() };
         let w = 1.0 - u - v;
-        let n = if self.normals.is_empty() {
-            ng
+        // Smooth normal and its derivatives with respect to the barycentrics
+        // (derivative of the normalized interpolation: (I − nnᵀ)·∂s / |s|)
+        let (n, dndb) = if self.normals.is_empty() {
+            (ng, [V3::zeros(); 2])
         } else {
             let f = |k: u32| V3::from(self.normals[k as usize]);
-            let s = f(i0) * w + f(i1) * u + f(i2) * v;
+            let (n0, n1, n2) = (f(i0), f(i1), f(i2));
+            let s = n0 * w + n1 * u + n2 * v;
             let len = s.norm();
-            if len > 1e-8 { s / len } else { ng }
+            if len > 1e-8 {
+                let n = s / len;
+                let d = |ds: V3| (ds - n * n.dot(&ds)) / len;
+                (n, [d(n1 - n0), d(n2 - n0)])
+            } else {
+                (ng, [V3::zeros(); 2])
+            }
         };
         let (e1, e2) = (self.pos(i1) - a, self.pos(i2) - a);
         // Fallback frame: along the first edge
@@ -438,7 +466,7 @@ impl Blas {
             }
             (st, if world_area > 0.0 { (det.abs() / world_area).sqrt() } else { 0.0 })
         };
-        Surface { n, ng, tangent, bitangent, dpdu, dpdv, uv, uv_density, curve: false }
+        Surface { n, ng, tangent, bitangent, dpdu, dpdv, dpdb: [e1, e2], dndb, uv, uv_density, curve: false }
     }
 
     /// (geometry bytes, BVH node bytes)

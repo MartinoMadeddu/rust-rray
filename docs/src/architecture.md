@@ -214,21 +214,26 @@ data follows MoonRay's `Intersection` → `shading::State`.
 
 | Field | Arnold | Meaning |
 |---|---|---|
-| `p`, `po` | `P`, `Po` | hit position in world and object space |
-| `n` | `N` | final shading normal (after normal maps and adaptation), facing the viewer |
-| `ns` | `Ns` | smooth interpolated normal, before normal maps |
-| `ng` | `Ng` | geometric normal, facing the viewer |
-| `tangent`, `bitangent` | — | unit UV frame, orthonormal to `n` (mirrored UVs keep their handedness) |
-| `dpdu`, `dpdv` | `dPdu`, `dPdv` | unnormalized UV derivatives |
+| `P`, `Po` | `P`, `Po` | hit position in world and object space |
+| `N` | `N` | final shading normal (after normal maps and adaptation), facing the viewer |
+| `Ns` | `Ns` | smooth interpolated normal, before normal maps |
+| `Ng` | `Ng` | geometric normal, facing the viewer |
+| `tangent`, `bitangent` | — | unit UV frame, orthonormal to `N` (mirrored UVs keep their handedness) |
+| `dPdu`, `dPdv` | `dPdu`, `dPdv` | unnormalized UV derivatives |
 | `uv` | `u`, `v` | primary texture coordinates |
 | `bu`, `bv` | `bu`, `bv` | barycentrics in the primitive |
-| `uv_density`, `uv_footprint` | — | UV units per world unit; ray-cone width in UV units |
-| `ro`, `rd`, `t` | `Ro`, `Rd`, `Rl` | ray origin, unit direction, hit distance |
+| `uv_density`, `uv_footprint` | — | UV units per world unit; texture footprint in UV units (selects the mip level) |
+| `dPdx`, `dPdy`, `dNdx`, `dNdy` | same | derivatives with respect to the image (exact from ray differentials on camera and specular paths, else from the ray cone; `diff_exact` says which) |
+| `dudx`, `dudy`, `dvdx`, `dvdy` | same | UV derivatives, the texture footprint's two axes |
+| `Ro`, `Rd`, `Rl` | `Ro`, `Rd`, `Rl` | ray origin, unit direction, hit distance |
 | `front` | — | the ray hit the outside (MoonRay `isEntering`) |
 | `instance` | `Op` | stable instance id: a plain object's id, or `INSTANCED \| n` for the n-th USD instance (unaffected by BVH reordering) |
 | `geometry`, `part`, `primitive` | `fi` | BLAS index, part within it (prim / material chunk), primitive within it |
 | `surf` | — | material slot, or the helper ground plane |
 | `object_to_world`, `world_to_object` | `M`, `Minv` | the instance's transforms |
+
+Field names follow OSL / Arnold capitalisation (`P`, `N`, `dPdx`, …), so the struct carries
+`#[allow(non_snake_case)]`.
 
 Path-level data lives in **`PathState`**, carried from bounce to bounce:
 
@@ -237,14 +242,18 @@ Path-level data lives in **`PathState`**, carried from bounce to bounce:
 | `ray_type` | camera, diffuse, glossy or transmission |
 | `depth`, `diffuse_depth`, `glossy_depth`, `transmission_depth` | bounces so far, in total and by the class of lobe sampled |
 | `non_specular` | the path has bounced off a non-specular surface (path regularization) |
-| `cone_width`, `cone_spread` | the ray cone used for texture filtering |
+| `cone_width`, `cone_spread` | the ray cone, used for texture footprints after non-specular bounces |
+| `diff` | the ray differential while the path is exact (camera ray and specular chains) |
 
 BSDF samples report the class of the lobe they came from (`LobeClass`), which drives the ray type
 and depth counters.
 
-Planned next: exposing more of these to shading programs (object-space position and normals,
-barycentrics, ids), derivatives with respect to the image (`dPdx`, `dNdx`, `dudx`, …),
-named-primvar lookup, and AOVs, all read from these two records.
+Shading programs see a read-only view of the shading point (`rray_shade::Context`): the world
+and object-space frames, `Ng`, `Ns`, barycentrics and ids. Each compiled program records the
+costly data it reads (`Program::needs`: object-space vectors, barycentrics, ids), and the renderer
+computes only those per hit.
+
+Planned next: named-primvar lookup and AOVs, both read from these two records.
 
 ## Threading
 

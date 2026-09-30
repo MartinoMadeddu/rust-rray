@@ -20,14 +20,14 @@ impl<'a> Tracer<'a> {
                 let bg = if pass == 0 { self.camera_background(&ray.direction) } else { self.env_light(&ray.direction) };
                 return (color + throughput.component_mul(&bg), if covered { 1.0 } else { 0.0 });
             };
-            travelled += h.t;
+            travelled += h.Rl;
             let (mat, closure) = self.shade(&mut h, travelled * self.pixel_spread);
             if mat.geometry_opacity < 0.5 {
                 ray = Ray::new(self.offset(&h, &ray.direction), ray.direction);
                 continue;
             }
             covered = true;
-            let state = State::new(h.p, h.n, -ray.direction, h.front);
+            let state = State::new(h.P, h.N, -ray.direction, h.front);
             let bsdf = match closure.as_ref().and_then(|(net, outs)| net.surface().map(|s| (s, outs))) {
                 Some((surface, outs)) => OpenPbrBsdf::prepare_layered(surface, outs, &state, false),
                 None => OpenPbrBsdf::prepare(&mat, &state, None, 0.5),
@@ -48,7 +48,7 @@ impl<'a> Tracer<'a> {
                 }
             }
             // Local lights approximated as points at their centres (first 256)
-            for (l, dist, e) in self.lights.viewport_iter(&h.p) {
+            for (l, dist, e) in self.lights.viewport_iter(&h.P) {
                 let f = bsdf.eval(&l);
                 if f.max() > 0.0 && !(shadows && self.occluded_dist(self.offset(&h, &l), l, dist * 0.999, stats)) {
                     c += f.component_mul(&e) * self.s.usd_light_scale;
@@ -58,7 +58,7 @@ impl<'a> Tracer<'a> {
             // Environment without shadow rays: irradiance map + blurred mirror lookup
             let p = bsdf.preview;
             let irradiance = |d: &V3| self.env.irradiance(&self.to_env(d)) * self.env_scale;
-            c += p.diffuse.component_mul(&irradiance(&h.n));
+            c += p.diffuse.component_mul(&irradiance(&h.N));
             let r = bsdf.reflect_dir();
             let spec_env = self.env_light(&r) * (1.0 - p.roughness) + irradiance(&r) * p.roughness;
             c += p.specular.component_mul(&spec_env);

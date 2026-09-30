@@ -9,25 +9,54 @@
 
 use std::sync::Arc;
 
-use rray_shade::{Address, Context, Op, Program, Surface, TextureSampler, TextureSlot};
+use rray_shade::{Address, Context, Needs, Op, Program, Surface, TextureSampler, TextureSlot};
 
 use super::{Material, ShadingPoint};
 use crate::texturing::{AddressMode, Texture, TextureKey};
 
 pub type Nv = [f32; 4];
 
-/// The program's view of a shading point.
-fn program_context(sp: &ShadingPoint) -> Context {
+/// The program's view of a shading point. Optional data (object space,
+/// barycentrics, ids) is only computed when the program `needs` it.
+fn program_context(sp: &ShadingPoint, needs: Needs) -> Context {
     let v = |x: &crate::geom::V3| [x.x, x.y, x.z];
-    Context {
+    let mut c = Context {
         uv: sp.uv,
         footprint: sp.uv_footprint,
-        position: [sp.p.x, sp.p.y, sp.p.z],
-        normal: v(&sp.n),
+        position: [sp.P.x, sp.P.y, sp.P.z],
+        normal: v(&sp.N),
         tangent: v(&sp.tangent),
         bitangent: v(&sp.bitangent),
-        view: v(&sp.rd),
+        view: v(&sp.Rd),
+        geometric_normal: v(&sp.Ng),
+        smooth_normal: v(&sp.Ns),
+        dudx: sp.dudx,
+        dudy: sp.dudy,
+        dvdx: sp.dvdx,
+        dvdy: sp.dvdy,
+        ..Context::default()
+    };
+    if needs.object_space {
+        let w2o = &sp.world_to_object;
+        // Normals go back through the inverse-transpose: (object→world)ᵀ
+        let n_o = (sp.object_to_world.m.transpose() * sp.N).try_normalize(1e-12).unwrap_or(sp.N);
+        let t_o = w2o.vector(&sp.tangent).try_normalize(1e-12).unwrap_or(sp.tangent);
+        let b_o = w2o.vector(&sp.bitangent).try_normalize(1e-12).unwrap_or(sp.bitangent);
+        c.position_object = [sp.Po.x, sp.Po.y, sp.Po.z];
+        c.normal_object = v(&n_o);
+        c.tangent_object = v(&t_o);
+        c.bitangent_object = v(&b_o);
     }
+    if needs.barycentric {
+        c.barycentric = [sp.bu, sp.bv];
+    }
+    if needs.ids {
+        c.instance_id = sp.instance & !crate::geom::INSTANCED;
+        c.geometry_id = sp.geometry;
+        c.part_id = sp.part;
+        c.primitive_id = sp.primitive;
+    }
+    c
 }
 
 /// Output name that overrides the shading normal (OpenPBR `geometry_normal`).
@@ -91,6 +120,8 @@ pub struct ShadingNetwork {
     textures: Vec<Option<Arc<Texture>>>,
     /// Output index driving the shading normal (normal maps), if any
     normal_out: Option<usize>,
+    /// Optional hit data the program reads
+    needs: Needs,
 }
 
 fn address(a: Address) -> AddressMode {
@@ -122,7 +153,8 @@ impl ShadingNetwork {
         let params = program.outputs.iter().map(|(n, _)| Param::from_name(n)).collect();
         let textures = vec![None; program.textures.len()];
         let normal_out = if program.surface.is_none() { program.outputs.iter().position(|(n, _)| n == NORMAL_OUTPUT) } else { None };
-        Self { program, params, textures, normal_out }
+        let needs = program.needs();
+        Self { program, params, textures, normal_out, needs }
     }
 
     /// One texture driving one parameter (used by the "Texture…" button).
@@ -140,7 +172,7 @@ impl ShadingNetwork {
             }],
             surface: None,
         };
-        Self { params: vec![Some(param)], textures: vec![Some(texture)], program, normal_out: None }
+        Self { params: vec![Some(param)], textures: vec![Some(texture)], program, normal_out: None, needs: Needs::default() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -157,7 +189,7 @@ impl ShadingNetwork {
     pub fn run_outputs(&self, sp: &ShadingPoint) -> Vec<Nv> {
         let slots = Slots { slots: &self.program.textures, textures: &self.textures };
         let mut outs = vec![[0.0f32; 4]; self.program.outputs.len()];
-        self.program.run(&program_context(sp), &slots, |i, v| {
+        self.program.run(&program_context(sp, self.needs), &slots, |i, v| {
             if let Some(o) = outs.get_mut(i) {
                 *o = v;
             }
@@ -171,7 +203,7 @@ impl ShadingNetwork {
         let slots = Slots { slots: &self.program.textures, textures: &self.textures };
         let (params, normal_out) = (&self.params, self.normal_out);
         let mut normal = None;
-        self.program.run(&program_context(sp), &slots, |i, v| {
+        self.program.run(&program_context(sp, self.needs), &slots, |i, v| {
             if let Some(Some(p)) = params.get(i) {
                 p.apply(m, v);
             }

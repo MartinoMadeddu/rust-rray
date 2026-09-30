@@ -4,25 +4,30 @@
 //! Modelled on Arnold's `AtShaderGlobals` and MoonRay's `Intersection` →
 //! `shading::State` split, with OSL / Arnold naming:
 //!
-//! | here | Arnold | MoonRay | meaning |
+//! | field | Arnold | MoonRay | meaning |
 //! |---|---|---|---|
-//! | `p` | `P` | `getP()` | hit position (world) |
-//! | `po` | `Po` | — | hit position in the object's space |
-//! | `n` | `N` | `getN()` | final shading normal (normal-mapped, adapted), facing the viewer |
-//! | `ns` | `Ns` | — | smooth interpolated normal, before normal maps |
-//! | `ng` | `Ng` / `Ngf` | `getNg()` | geometric normal, facing the viewer |
-//! | `tangent`, `bitangent` | `dPdu`, `dPdv` normalized | `getdPds()`… | unit UV frame, orthonormal to `n` |
-//! | `dpdu`, `dpdv` | `dPdu`, `dPdv` | `getdPds()`, `getdPdt()` | unnormalized UV derivatives |
+//! | `P` | `P` | `getP()` | hit position (world) |
+//! | `Po` | `Po` | — | hit position in the object's space |
+//! | `N` | `N` | `getN()` | final shading normal (normal-mapped, adapted), facing the viewer |
+//! | `Ns` | `Ns` | — | smooth interpolated normal, before normal maps |
+//! | `Ng` | `Ng` / `Ngf` | `getNg()` | geometric normal, facing the viewer |
+//! | `tangent`, `bitangent` | — | — | unit UV frame, orthonormal to `N` |
+//! | `dPdu`, `dPdv` | `dPdu`, `dPdv` | `getdPds()`, `getdPdt()` | unnormalized UV derivatives |
 //! | `uv` | `u`, `v` (st) | `getSt()` | primary texture coordinates |
 //! | `bu`, `bv` | `bu`, `bv` | — | barycentric coordinates in the primitive |
-//! | `ro`, `rd`, `t` | `Ro`, `Rd`, `Rl` | — | ray origin, unit direction, hit distance |
+//! | `Ro`, `Rd`, `Rl` | `Ro`, `Rd`, `Rl` | — | ray origin, unit direction, hit distance |
 //! | `front` | — | `isEntering()` | the ray hit the outside of the surface |
 //! | `instance`, `geometry`, `part`, `primitive` | `Op`, `fi` | — | identity (see fields) |
 //! | `object_to_world`, `world_to_object` | `M`, `Minv` | — | the instance's transforms |
+//! | `dPdx`, `dPdy`, `dNdx`, `dNdy` | same | — | derivatives with respect to the image |
+//! | `dudx` … `dvdy` | same | `getdSdx()`… | UV derivatives (texture footprint) |
 //!
-//! Path-level data (ray type, depths, ray cone) is in [`PathState`], not here.
-//! Derivatives with respect to the image (`dPdx`, …), primvar lookup and motion
-//! (`time`) come in later steps.
+//! Image derivatives are exact (ray differentials, Igehy 1999) on camera rays and
+//! along chains of specular bounces; after the first non-specular bounce they're
+//! approximated from the ray cone (isotropic), as PBRT-v4 and Cycles do.
+//!
+//! Path-level data (ray type, depths, ray cone, ray differential) is in
+//! [`PathState`], not here. Primvar lookup and motion (`time`) come later.
 
 use crate::geom::{Affine, P3, V3};
 
@@ -35,25 +40,27 @@ pub enum Surf {
     Ground,
 }
 
-/// Everything known about one shaded hit.
+/// Everything known about one shaded hit. Field names follow OSL / Arnold
+/// (`P`, `N`, `Ng`, …), hence the non-snake-case names.
+#[allow(non_snake_case)]
 #[derive(Clone, Copy, Debug)]
 pub struct ShadingPoint {
     // ---- geometry ----
-    pub p: P3,
+    pub P: P3,
     /// Hit position in object space (the instance's inverse transform applied)
-    pub po: P3,
+    pub Po: P3,
     /// Final shading normal (after normal maps and adaptation), facing the viewer
-    pub n: V3,
+    pub N: V3,
     /// Smooth interpolated shading normal, before normal maps, facing the viewer
-    pub ns: V3,
+    pub Ns: V3,
     /// Geometric normal, facing the viewer
-    pub ng: V3,
-    /// Unit UV tangent frame, orthonormal to `n` (curves: along the fibre)
+    pub Ng: V3,
+    /// Unit UV tangent frame, orthonormal to `N` (curves: along the fibre)
     pub tangent: V3,
     pub bitangent: V3,
     /// Unnormalized ∂P/∂u and ∂P/∂v (zero without UVs)
-    pub dpdu: V3,
-    pub dpdv: V3,
+    pub dPdu: V3,
+    pub dPdv: V3,
     /// The ray hit the outside (front face) of the surface
     pub front: bool,
     /// Hit on a curve ribbon (its normal is a shading construct)
@@ -68,15 +75,32 @@ pub struct ShadingPoint {
     pub bv: f32,
     /// UV units per world unit at the hit (texture footprints)
     pub uv_density: f32,
-    /// Ray-cone width at the hit in UV units (set when the hit is shaded)
+    /// Texture footprint at the hit in UV units (from the ray differentials, else
+    /// the ray cone); selects the mip level
     pub uv_footprint: f32,
 
+    // ---- derivatives with respect to the image (one pixel, scaled by the sample count) ----
+    pub dPdx: V3,
+    pub dPdy: V3,
+    /// Derivatives of the smooth normal (`Ns`)
+    pub dNdx: V3,
+    pub dNdy: V3,
+    pub dudx: f32,
+    pub dudy: f32,
+    pub dvdx: f32,
+    pub dvdy: f32,
+    /// The derivatives come from true ray differentials (else from the ray cone)
+    pub diff_exact: bool,
+    /// ∂P and ∂N with respect to the barycentrics (triangles; zero otherwise)
+    pub dPdb: [V3; 2],
+    pub dNdb: [V3; 2],
+
     // ---- ray ----
-    pub ro: P3,
+    pub Ro: P3,
     /// Unit ray direction (toward the surface)
-    pub rd: V3,
+    pub Rd: V3,
     /// Hit distance along the ray (Arnold `Rl`)
-    pub t: f32,
+    pub Rl: f32,
 
     // ---- identity ----
     /// Stable instance id: a plain object's id, or `INSTANCED | n` for the n-th USD instance
@@ -98,7 +122,23 @@ impl ShadingPoint {
     /// Unit direction toward the viewer (−ray direction).
     #[inline]
     pub fn wo(&self) -> V3 {
-        -self.rd
+        -self.Rd
+    }
+}
+
+/// Ray differential (Igehy 1999): how the ray's origin and unit direction change
+/// per pixel step in x and y (already scaled for the sample count).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RayDiff {
+    pub dodx: V3,
+    pub dddx: V3,
+    pub dody: V3,
+    pub dddy: V3,
+}
+
+impl RayDiff {
+    pub fn is_finite(&self) -> bool {
+        [self.dodx, self.dddx, self.dody, self.dddy].iter().all(|v| v.iter().all(|x| x.is_finite()))
     }
 }
 
@@ -135,12 +175,16 @@ pub struct PathState {
     /// Ray cone: width at the current origin and angular spread (texture filtering)
     pub cone_width: f32,
     pub cone_spread: f32,
+    /// Ray differential, while the path is exact (camera ray and specular chains);
+    /// dropped at the first non-specular bounce, after which the cone is used
+    pub diff: Option<RayDiff>,
 }
 
 impl PathState {
-    /// A camera path whose ray cone starts with the pixel's angular spread.
-    pub fn camera(pixel_spread: f32) -> Self {
-        Self { cone_spread: pixel_spread, ..Self::default() }
+    /// A camera path whose ray cone starts with the pixel's angular spread, and
+    /// whose differential (if any) is the camera's.
+    pub fn camera(pixel_spread: f32, diff: Option<RayDiff>) -> Self {
+        Self { cone_spread: pixel_spread, diff, ..Self::default() }
     }
 
     /// Record a bounce: the lobe class it was sampled from and whether that lobe

@@ -71,6 +71,38 @@ pub struct Context {
     pub bitangent: [f32; 3],
     /// Direction of the incoming ray, toward the surface (MaterialX `viewdirection`)
     pub view: [f32; 3],
+    /// Geometric normal, and the smooth interpolated normal before normal maps
+    /// (world space, facing the viewer; always filled)
+    pub geometric_normal: [f32; 3],
+    pub smooth_normal: [f32; 3],
+    /// Object-space position, normal and tangent frame (only filled when the
+    /// program [`Needs`] them)
+    pub position_object: [f32; 3],
+    pub normal_object: [f32; 3],
+    pub tangent_object: [f32; 3],
+    pub bitangent_object: [f32; 3],
+    /// Barycentric coordinates in the primitive
+    pub barycentric: [f32; 2],
+    /// Texture-coordinate derivatives per pixel (ray differentials; isotropic
+    /// ray-cone estimate after non-specular bounces)
+    pub dudx: f32,
+    pub dudy: f32,
+    pub dvdx: f32,
+    pub dvdy: f32,
+    /// Instance (flag bit cleared), geometry, part and primitive ids
+    pub instance_id: u32,
+    pub geometry_id: u32,
+    pub part_id: u32,
+    pub primitive_id: u32,
+}
+
+/// Which optional hit data a program reads (so the renderer only computes that).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    /// Object-space position / normal / tangent frame
+    pub object_space: bool,
+    pub barycentric: bool,
+    pub ids: bool,
 }
 
 /// Per-component unary functions.
@@ -177,11 +209,27 @@ impl Cmp {
 /// Hit data readable by a program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Geom {
+    /// World space
     Position,
     Normal,
     Tangent,
     Bitangent,
     View,
+    /// Geometric normal / smooth normal before normal maps (world space)
+    GeometricNormal,
+    SmoothNormal,
+    /// Object space
+    PositionObject,
+    NormalObject,
+    TangentObject,
+    BitangentObject,
+    /// (bu, bv, 0)
+    Barycentric,
+    /// Ids, as floats (exact up to 2²⁴)
+    InstanceId,
+    GeometryId,
+    PartId,
+    PrimitiveId,
 }
 
 /// MaterialX `artistic_ior` (Gulbrandsen 2014): reflectivity and edge colour →
@@ -385,6 +433,22 @@ pub fn normalize_n(v: V4, n: u8) -> V4 {
 const STACK_REGS: usize = 64;
 
 impl Program {
+    /// The optional hit data this program reads.
+    pub fn needs(&self) -> Needs {
+        let mut n = Needs::default();
+        for op in &self.ops {
+            if let Op::Geom { what, .. } = op {
+                match what {
+                    Geom::PositionObject | Geom::NormalObject | Geom::TangentObject | Geom::BitangentObject => n.object_space = true,
+                    Geom::Barycentric => n.barycentric = true,
+                    Geom::InstanceId | Geom::GeometryId | Geom::PartId | Geom::PrimitiveId => n.ids = true,
+                    _ => {}
+                }
+            }
+        }
+        n
+    }
+
     pub fn is_empty(&self) -> bool {
         self.outputs.is_empty()
     }
@@ -476,6 +540,17 @@ impl Program {
                         Geom::Tangent => ctx.tangent,
                         Geom::Bitangent => ctx.bitangent,
                         Geom::View => ctx.view,
+                        Geom::GeometricNormal => ctx.geometric_normal,
+                        Geom::SmoothNormal => ctx.smooth_normal,
+                        Geom::PositionObject => ctx.position_object,
+                        Geom::NormalObject => ctx.normal_object,
+                        Geom::TangentObject => ctx.tangent_object,
+                        Geom::BitangentObject => ctx.bitangent_object,
+                        Geom::Barycentric => [ctx.barycentric[0], ctx.barycentric[1], 0.0],
+                        Geom::InstanceId => [ctx.instance_id as f32; 3],
+                        Geom::GeometryId => [ctx.geometry_id as f32; 3],
+                        Geom::PartId => [ctx.part_id as f32; 3],
+                        Geom::PrimitiveId => [ctx.primitive_id as f32; 3],
                     };
                     r[dst as usize] = [v[0], v[1], v[2], 0.0];
                 }

@@ -18,7 +18,7 @@ use crate::lights::LightSet;
 use crate::render::{RenderMode, RenderSettings};
 use crate::sampling::{dim, PathSampler};
 use crate::shading::network::ShadingNetwork;
-use crate::shading::{maps, Frame, Material, OpenPbrBsdf, PathState, ShadingPoint, State, Surf};
+use crate::shading::{maps, Frame, Material, OpenPbrBsdf, PathState, RayDiff, ShadingPoint, State, Surf};
 
 mod path;
 mod viewport;
@@ -146,12 +146,14 @@ impl<'a> Tracer<'a> {
     }
 
     /// Linear radiance along a camera ray, plus coverage (1 if it hit geometry).
-    pub(crate) fn radiance(&self, ray: &Ray<f32, 3>, ps: &mut PathSampler, stats: &mut Stats) -> (V3, f32) {
+    /// Radiance along a camera ray. `diff` is its ray differential (texture
+    /// filtering); without one, footprints come from the ray cone.
+    pub(crate) fn radiance(&self, ray: &Ray<f32, 3>, diff: Option<&RayDiff>, ps: &mut PathSampler, stats: &mut Stats) -> (V3, f32) {
         match self.s.mode {
             RenderMode::Shaded if self.fast => self.shade_viewport(ray, stats),
-            RenderMode::Shaded => self.trace_path(ray, ps, stats),
+            RenderMode::Shaded => self.trace_path(ray, diff.copied(), ps, stats),
             RenderMode::Normals => match self.closest_hit(ray, stats) {
-                Some(h) => ((h.n + V3::repeat(1.0)) * 0.5, 1.0),
+                Some(h) => ((h.N + V3::repeat(1.0)) * 0.5, 1.0),
                 None => (V3::repeat(0.05), 0.0),
             },
             RenderMode::BvhHeatmap => {
@@ -242,9 +244,9 @@ impl<'a> Tracer<'a> {
                 .unwrap_or(HIDDEN);
             // Shading data only for the final hit; instanced hits go back to world
             // space (normals through the inverse-transpose, directions through the transform)
-            let (po, sf, n, ng, tangent, bitangent, dpdu, dpdv, uv_density) = if inst.identity {
+            let (po, sf, n, ng, tangent, bitangent, dpdu, dpdv, uv_density, dpdb, dndb) = if inst.identity {
                 let sf = blas.surface(j, &p, u, v, &ray.direction);
-                (p, sf, sf.n, sf.ng, sf.tangent, sf.bitangent, sf.dpdu, sf.dpdv, sf.uv_density)
+                (p, sf, sf.n, sf.ng, sf.tangent, sf.bitangent, sf.dpdu, sf.dpdv, sf.uv_density, sf.dpdb, sf.dndb)
             } else {
                 let pl = inst.inv.point(&p);
                 let dl = inst.inv.vector(&ray.direction).normalize();
@@ -260,18 +262,21 @@ impl<'a> Tracer<'a> {
                     inst.xf.vector(&sf.dpdu),
                     inst.xf.vector(&sf.dpdv),
                     sf.uv_density * len,
+                    [inst.xf.vector(&sf.dpdb[0]), inst.xf.vector(&sf.dpdb[1])],
+                    // Normal derivatives follow the normal transform (renormalization ignored)
+                    [nm * sf.dndb[0], nm * sf.dndb[1]],
                 )
             };
             Hit {
-                p,
-                po,
-                n,
-                ns: n,
-                ng,
+                P: p,
+                Po: po,
+                N: n,
+                Ns: n,
+                Ng: ng,
                 tangent,
                 bitangent,
-                dpdu,
-                dpdv,
+                dPdu: dpdu,
+                dPdv: dpdv,
                 front: true,
                 curve: sf.curve,
                 uv: sf.uv,
@@ -279,9 +284,20 @@ impl<'a> Tracer<'a> {
                 bv: v,
                 uv_density,
                 uv_footprint: 0.0,
-                ro: ray.origin,
-                rd: ray.direction,
-                t: best_t,
+                dPdx: V3::zeros(),
+                dPdy: V3::zeros(),
+                dNdx: V3::zeros(),
+                dNdy: V3::zeros(),
+                dudx: 0.0,
+                dudy: 0.0,
+                dvdx: 0.0,
+                dvdy: 0.0,
+                diff_exact: false,
+                dPdb: dpdb,
+                dNdb: dndb,
+                Ro: ray.origin,
+                Rd: ray.direction,
+                Rl: best_t,
                 instance: inst.id,
                 geometry: inst.blas,
                 part,
@@ -298,15 +314,15 @@ impl<'a> Tracer<'a> {
             if t > 0.0 && t < best_t {
                 let p = ray.origin + ray.direction * t;
                 hit = Some(Hit {
-                    p,
-                    po: p,
-                    n: V3::y(),
-                    ns: V3::y(),
-                    ng: V3::y(),
+                    P: p,
+                    Po: p,
+                    N: V3::y(),
+                    Ns: V3::y(),
+                    Ng: V3::y(),
                     tangent: V3::x(),
                     bitangent: V3::z(),
-                    dpdu: V3::zeros(),
-                    dpdv: V3::zeros(),
+                    dPdu: V3::zeros(),
+                    dPdv: V3::zeros(),
                     front: true,
                     curve: false,
                     uv: [0.0, 0.0],
@@ -314,9 +330,20 @@ impl<'a> Tracer<'a> {
                     bv: 0.0,
                     uv_density: 0.0,
                     uv_footprint: 0.0,
-                    ro: ray.origin,
-                    rd: ray.direction,
-                    t,
+                    dPdx: V3::zeros(),
+                    dPdy: V3::zeros(),
+                    dNdx: V3::zeros(),
+                    dNdy: V3::zeros(),
+                    dudx: 0.0,
+                    dudy: 0.0,
+                    dvdx: 0.0,
+                    dvdy: 0.0,
+                    diff_exact: false,
+                    dPdb: [V3::zeros(); 2],
+                    dNdb: [V3::zeros(); 2],
+                    Ro: ray.origin,
+                    Rd: ray.direction,
+                    Rl: t,
                     instance: u32::MAX,
                     geometry: u32::MAX,
                     part: 0,
@@ -329,14 +356,14 @@ impl<'a> Tracer<'a> {
         }
 
         hit.map(|mut h| {
-            h.front = h.ng.dot(&ray.direction) < 0.0;
+            h.front = h.Ng.dot(&ray.direction) < 0.0;
             if !h.front {
-                h.ng = -h.ng;
+                h.Ng = -h.Ng;
             }
-            if h.n.dot(&h.ng) < 0.0 {
-                h.n = -h.n;
+            if h.N.dot(&h.Ng) < 0.0 {
+                h.N = -h.N;
             }
-            h.ns = h.n;
+            h.Ns = h.N;
             Self::orthonormalize_frame(&mut h);
             h
         })
@@ -382,10 +409,100 @@ impl<'a> Tracer<'a> {
         self.occluded_dist(origin, dir, f32::INFINITY, stats)
     }
 
+    /// Image derivatives at a hit (PBRT's `ComputeDifferentials`). With a ray
+    /// differential, the offset rays are intersected with the hit's tangent plane
+    /// to get the exact pixel footprint `dPdx`/`dPdy`, then solved against ∂P/∂u,v
+    /// for the UV derivatives and against the triangle edges for the barycentric
+    /// ones (which give `dNdx`/`dNdy`). Without one, or on curves, spheres and
+    /// degenerate hits, an isotropic footprint of the ray cone's width is used.
+    fn differentials(h: &mut Hit, diff: Option<&RayDiff>, cone_width: f32) {
+        let exact = diff.filter(|_| !h.curve && h.dPdb[0].norm_squared() > 0.0).and_then(|d| {
+            let n = h.Ng;
+            let plane = n.dot(&h.P.coords);
+            // Offset ray (o + dO, d + dD) ∩ tangent plane, relative to p
+            let hit = |d_o: &V3, d_d: &V3| -> Option<V3> {
+                let dir = h.Rd + *d_d;
+                let den = n.dot(&dir);
+                if den.abs() < 1e-8 {
+                    return None;
+                }
+                let o = h.Ro + *d_o;
+                let t = (plane - n.dot(&o.coords)) / den;
+                let dp = o + dir * t - h.P;
+                dp.iter().all(|x| x.is_finite()).then_some(dp)
+            };
+            Some((hit(&d.dodx, &d.dddx)?, hit(&d.dody, &d.dddy)?))
+        });
+        match exact {
+            Some((dpdx, dpdy)) => {
+                let (dudx, dvdx) = solve2(&h.dPdu, &h.dPdv, &dpdx);
+                let (dudy, dvdy) = solve2(&h.dPdu, &h.dPdv, &dpdy);
+                let (b0x, b1x) = solve2(&h.dPdb[0], &h.dPdb[1], &dpdx);
+                let (b0y, b1y) = solve2(&h.dPdb[0], &h.dPdb[1], &dpdy);
+                h.dPdx = dpdx;
+                h.dPdy = dpdy;
+                h.dNdx = h.dNdb[0] * b0x + h.dNdb[1] * b1x;
+                h.dNdy = h.dNdb[0] * b0y + h.dNdb[1] * b1y;
+                (h.dudx, h.dvdx, h.dudy, h.dvdy) = (dudx, dvdx, dudy, dvdy);
+                // Mip selection (isotropic for now): the footprint's area-equivalent
+                // width, √(|∂uv/∂x|·|∂uv/∂y|); anisotropic filtering will use both axes
+                let ax = (dudx * dudx + dvdx * dvdx).sqrt();
+                let ay = (dudy * dudy + dvdy * dvdy).sqrt();
+                h.uv_footprint = (ax * ay).sqrt();
+                h.diff_exact = true;
+            }
+            None => {
+                let w = cone_width;
+                h.dPdx = h.tangent * w;
+                h.dPdy = h.bitangent * w;
+                h.dNdx = V3::zeros();
+                h.dNdy = V3::zeros();
+                let f = w * h.uv_density;
+                (h.dudx, h.dvdx, h.dudy, h.dvdy) = (f, 0.0, 0.0, f);
+                h.uv_footprint = f;
+                h.diff_exact = false;
+            }
+        }
+    }
+
+    /// Carry a ray differential through a specular bounce (PBRT-v3's
+    /// `SpecularReflect` / `SpecularTransmit` differentials, Igehy 1999). `wi` is
+    /// the new direction. The relative IOR of a refraction is recovered from the
+    /// directions themselves (Snell: sinθt / sinθi), so no BSDF state is needed.
+    fn propagate(h: &Hit, d: &RayDiff, wi: &V3, transmitted: bool) -> Option<RayDiff> {
+        let wo = -h.Rd;
+        let (dwodx, dwody) = (-d.dddx, -d.dddy);
+        let (mut n, mut dndx, mut dndy) = (h.N, h.dNdx, h.dNdy);
+        let (dddx, dddy) = if !transmitted {
+            let dnx = dwodx.dot(&n) + wo.dot(&dndx);
+            let dny = dwody.dot(&n) + wo.dot(&dndy);
+            let c = wo.dot(&n);
+            (-dwodx + (dndx * c + n * dnx) * 2.0, -dwody + (dndy * c + n * dny) * 2.0)
+        } else {
+            if wo.dot(&n) < 0.0 {
+                n = -n;
+                dndx = -dndx;
+                dndy = -dndy;
+            }
+            let sin_i = (wo - n * wo.dot(&n)).norm();
+            let sin_t = (wi - n * wi.dot(&n)).norm();
+            // η_i / η_t; at normal incidence the ratio is undefined and bending vanishes
+            let eta = if sin_i > 1e-4 { sin_t / sin_i } else { 1.0 };
+            let (cos_o, cos_i) = (wo.dot(&n), wi.dot(&n).abs().max(1e-6));
+            let mu = eta * cos_o - cos_i;
+            let dnx = dwodx.dot(&n) + wo.dot(&dndx);
+            let dny = dwody.dot(&n) + wo.dot(&dndy);
+            let k = eta - eta * eta * cos_o / cos_i;
+            (-dwodx * eta + dndx * mu + n * (k * dnx), -dwody * eta + dndy * mu + n * (k * dny))
+        };
+        let out = RayDiff { dodx: h.dPdx, dddx, dody: h.dPdy, dddy };
+        out.is_finite().then_some(out)
+    }
+
     /// Make the UV tangent frame orthonormal to the shading normal, keeping the
     /// bitangent's handedness (mirrored UVs).
     fn orthonormalize_frame(h: &mut Hit) {
-        let n = h.n;
+        let n = h.N;
         let mut t = h.tangent - n * n.dot(&h.tangent);
         if t.norm_squared() < 1e-12 {
             t = Frame::from_normal(n).t;
@@ -398,11 +515,13 @@ impl<'a> Tracer<'a> {
 
     /// The material at a hit, and (for closure materials) the network with its
     /// parameter values, from which the layered BSDF is built. A network driving
-    /// the shading normal (normal map) updates `h.n` (`h.ns` keeps the smooth one).
+    /// the shading normal (normal map) updates `h.N` (`h.Ns` keeps the smooth one).
     /// `cone_width` is the ray cone's world-space width at the hit; with the UV
     /// density it gives the texture footprint (`h.uv_footprint`) for mip selection.
     fn shade(&self, h: &mut Hit, cone_width: f32) -> (Material, Option<(&'a ShadingNetwork, Vec<[f32; 4]>)>) {
-        h.uv_footprint = cone_width * h.uv_density;
+        if !h.diff_exact {
+            h.uv_footprint = cone_width * h.uv_density;
+        }
         match h.surf {
             Surf::Mat(i) => {
                 let mut m = self.materials.get(i as usize).copied().unwrap_or_default();
@@ -422,7 +541,7 @@ impl<'a> Tracer<'a> {
                             if n.norm_squared() > 1e-12 {
                                 // Normal map: keep it on the viewer's side of the surface
                                 let n = n.normalize();
-                                h.n = if n.dot(&h.ng) < 0.0 { -n } else { n };
+                                h.N = if n.dot(&h.Ng) < 0.0 { -n } else { n };
                                 Self::orthonormalize_frame(h);
                             }
                         }
@@ -430,7 +549,7 @@ impl<'a> Tracer<'a> {
                 }
                 (m, None)
             }
-            Surf::Ground => (maps::ground_material(&h.p, self.checker), None),
+            Surf::Ground => (maps::ground_material(&h.P, self.checker), None),
         }
     }
 
@@ -444,7 +563,7 @@ impl<'a> Tracer<'a> {
         if h.curve {
             return;
         }
-        let (ng, n0) = (h.ng, h.n);
+        let (ng, n0) = (h.Ng, h.N);
         let ok = |n: &V3| {
             let c = wo.dot(n);
             c >= 1e-3 && (n * (2.0 * c) - wo).dot(&ng) >= 1e-3
@@ -462,7 +581,7 @@ impl<'a> Tracer<'a> {
                 lo = t;
             }
         }
-        h.n = at(hi);
+        h.N = at(hi);
     }
 
     /// A direction is only valid if it's on the same side of the shading and the
@@ -470,14 +589,14 @@ impl<'a> Tracer<'a> {
     /// shading normal but below the actual surface would leak through it.
     #[inline]
     fn consistent(h: &Hit, wi: &V3) -> bool {
-        h.curve || (wi.dot(&h.ng) > 0.0) == (wi.dot(&h.n) > 0.0)
+        h.curve || (wi.dot(&h.Ng) > 0.0) == (wi.dot(&h.N) > 0.0)
     }
 
     fn offset(&self, h: &Hit, dir: &V3) -> P3 {
-        if dir.dot(&h.ng) >= 0.0 {
-            h.p + h.ng * self.eps
+        if dir.dot(&h.Ng) >= 0.0 {
+            h.P + h.Ng * self.eps
         } else {
-            h.p - h.ng * self.eps
+            h.P - h.Ng * self.eps
         }
     }
 
@@ -528,4 +647,20 @@ fn heat(t: f32) -> V3 {
         (1.5 - (t - 2.0).abs()).clamp(0.0, 1.0),
         (1.5 - (t - 1.0).abs()).clamp(0.0, 1.0),
     )
+}
+
+/// Least-squares (x, y) with p ≈ a·x + b·y; (0, 0) when a and b are degenerate.
+fn solve2(a: &V3, b: &V3, p: &V3) -> (f32, f32) {
+    let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
+    let det = aa * bb - ab * ab;
+    if det.abs() < 1e-20 {
+        return (0.0, 0.0);
+    }
+    let (ap, bp) = (a.dot(p), b.dot(p));
+    let (x, y) = ((bb * ap - ab * bp) / det, (aa * bp - ab * ap) / det);
+    if x.is_finite() && y.is_finite() {
+        (x, y)
+    } else {
+        (0.0, 0.0)
+    }
 }

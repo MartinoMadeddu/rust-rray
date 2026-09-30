@@ -139,11 +139,29 @@ Full renders are split into buckets (16–128 px, default 32) rendered in a **sq
 the centre**. Finished buckets appear immediately; active ones are outlined in orange;
 unfinished areas show the last preview scaled up. Interaction previews render by scanline.
 
-## Ray cones
+## Ray differentials
 
-Each camera ray carries a cone one pixel wide, which widens with distance and after diffuse
-bounces. It's used to select texture mip levels (see
-[Textures › Mip selection](textures.md#mip-selection)).
+Each camera ray carries a **ray differential** (Igehy 1999): how its origin and direction change
+per pixel step in x and y. At a hit, the offset rays are intersected with the surface's tangent
+plane, giving the exact pixel footprint `dPdx`/`dPdy`. That's solved against ∂P/∂u,v for the UV
+derivatives, and against the triangle's edges for the normal derivatives `dNdx`/`dNdy` (from the
+smooth vertex normals, so meshes without UVs work too).
+
+- **Sample count:** each sample stands for part of a pixel, so differentials span
+  1/√spp of a pixel (at least ⅛), as in PBRT. Textures sharpen as samples increase instead of
+  staying at one-pixel blur. The pixel filter's sample offsets don't affect the differential.
+- **Specular bounces:** differentials are carried exactly through mirror reflection and
+  refraction (PBRT-v3's formulas). The relative IOR is recovered from the refracted direction
+  itself (Snell's law), so any BSDF works. Cutout pass-throughs keep them too.
+- **Non-specular bounces:** the differential is dropped and the **ray cone** takes over. It
+  widens with distance and with each rough bounce and gives an isotropic footprint. PBRT-v4,
+  Cycles and Arnold similarly stop tracking exact differentials after rough bounces, where they
+  would spread too fast to mean anything.
+- **Fallbacks:** curves, spheres, grazing tangent-plane hits and degenerate UVs use the cone.
+
+The derivatives are part of the [shading point](architecture.md#shading-points-and-path-state)
+(`dPdx`, `dPdy`, `dNdx`, `dNdy`, `dudx` … `dvdy`, plus `diff_exact`), and shading programs can
+read the UV derivatives. The viewport integrator uses cones only.
 
 ## Linear output and the viewer transform
 

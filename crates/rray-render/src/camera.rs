@@ -91,4 +91,18 @@ impl View {
     pub fn direction(&self, sx: f32, sy: f32) -> V3 {
         self.fwd + self.right * (sx * self.tan_x + self.offset[0]) + self.up * (sy * self.tan_y + self.offset[1])
     }
+
+    /// Ray differential of the primary ray through film coordinates (sx, sy) for a
+    /// `w`×`h` image: the change of origin and *unit* direction per pixel step,
+    /// multiplied by `scale` (1/√spp in the renderer). Pinhole: origins don't move.
+    pub fn differential(&self, sx: f32, sy: f32, w: usize, h: usize, scale: f32) -> crate::shading::RayDiff {
+        let d = self.direction(sx, sy);
+        // Film step per pixel: sx spans 2 over w pixels, sy decreases with image y
+        let ddx = self.right * (self.tan_x * 2.0 / w.max(1) as f32 * scale);
+        let ddy = self.up * (-self.tan_y * 2.0 / h.max(1) as f32 * scale);
+        // Derivative of d/|d|: (dD·|d|² − d·(d·dD)) / |d|³
+        let dd = d.dot(&d);
+        let unit = |dd_: V3| (dd_ * dd - d * d.dot(&dd_)) / (dd * dd.sqrt());
+        crate::shading::RayDiff { dodx: V3::zeros(), dddx: unit(ddx), dody: V3::zeros(), dddy: unit(ddy) }
+    }
 }
