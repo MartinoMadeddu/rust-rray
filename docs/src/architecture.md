@@ -28,7 +28,7 @@ same way. Another scene format (Alembic, MaterialX documents) would be a sibling
 | `accel/` | Compact BVH (32-byte nodes, multi-primitive leaves) and allocation-free traversal | `rt` (Embree) |
 | `camera.rs` | `View` (renderer camera) and the orbit `Camera` controller | `rndr` camera |
 | `shading/` | `ShadingPoint` and `PathState` (`point.rs`), OpenPBR `Material`, the lobe stack (`openpbr.rs`), the general layered BSDF for MaterialX closure trees (`layered.rs`), lobes (`microfacet`, `fresnel`, `diffuse`, `fuzz`), albedo `tables`, `network` (a compiled `rray-shade` program bound to OpenPBR parameters, plus its textures), procedural `maps` | `shading` + material shaders |
-| `texturing/` | Image decoding, textures (UDIM, mips), tiled EXR reads (`tiled.rs`) and the tile cache with its memory budget (`tilecache.rs`), parallel loading | `texturing` |
+| `texturing/` | Image decoding, textures (UDIM, mips), tiled EXR and `.tx` reads (`tiled.rs`, the TIFF reader in `tiff.rs`), the tile cache with its memory budget (`tilecache.rs`), anisotropic filtering, parallel loading | `texturing` |
 | `lights/` | `LightSet`, light `shapes`, the light `bvh`, `environment` maps | `pbr/light` |
 | `sampling/` | `PathSampler` with fixed dimensions; Random and Z-Sobol | `pbr` samplers |
 | `integrator/` | `Tracer`: shared state and two-level traversal (`mod.rs`), the path tracer (`path.rs`), viewport shading (`viewport.rs`) | `pbr` integrator |

@@ -126,6 +126,12 @@ impl App {
                 "Memory budget for tiles of tiled EXRs, read on demand. Beyond it the\n\
                  least-recently-used tiles are evicted. Untiled images are loaded whole.",
             );
+        ui.add(egui::Slider::new(&mut self.settings.texture_max_aniso, 1..=16).text("Max anisotropy"))
+            .on_hover_text(
+                "Texture filtering along stretched footprints (surfaces at grazing angles):\n\
+                 up to this many trilinear probes along the footprint's long axis, with the\n\
+                 mip level from the short axis. 1 = isotropic trilinear (faster, blurrier).",
+            );
         ui.add(egui::Slider::new(&mut self.settings.texture_footprint, 0.125..=2.0).logarithmic(true).text("Texture footprint (px)"))
             .on_hover_text(
                 "Width of the texture footprint at camera hits, in pixels (ray differentials).\n\

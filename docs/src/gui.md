@@ -76,6 +76,7 @@ keeps the actual values. They'll become proper AOVs with the AOV system.
 | **Shaded / Tri heatmap / Node heatmap** | Render mode. The heatmaps show triangles tested / BVH nodes visited per camera ray (scale with **Heatmap max**). P, N and UV views are in the framebuffer's **Display** menu. |
 | **Samples / pixel** | Samples per pixel for Render mode. |
 | **Texture cache (MB)** | Memory budget for tiles of tiled EXRs, read on demand (default 2048). See [Texture cache](textures.md#texture-cache). |
+| **Max anisotropy** | Texture probes along stretched footprints (default 8; 1 = isotropic trilinear). See [Mip selection](textures.md#mip-selection). |
 | **Texture footprint (px)** | Width of the texture footprint at camera hits (default 1 pixel). Smaller is sharper but slower with large textures. See [Ray differentials](rendering.md#ray-differentials). |
 | **Max bounces** | Maximum path depth. |
 | **Shadows** | Shadow rays for lights. |

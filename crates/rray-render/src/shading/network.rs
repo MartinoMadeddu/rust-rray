@@ -141,9 +141,9 @@ struct Slots<'a> {
 
 impl TextureSampler for Slots<'_> {
     #[inline]
-    fn sample(&self, slot: u32, uv: [f32; 2], footprint: f32) -> Option<Nv> {
+    fn sample(&self, slot: u32, uv: [f32; 2], fp: rray_shade::Footprint) -> Option<Nv> {
         let (s, t) = (self.slots.get(slot as usize)?, self.textures.get(slot as usize)?.as_ref()?);
-        t.sample(uv, footprint, address(s.uaddress), address(s.vaddress))
+        t.sample_footprint(uv, fp.width, fp.dx, fp.dy, address(s.uaddress), address(s.vaddress))
     }
 }
 

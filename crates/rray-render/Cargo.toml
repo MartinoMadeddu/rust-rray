@@ -11,5 +11,7 @@ nalgebra.workspace = true
 rayon.workspace = true
 image.workspace = true
 exr.workspace = true
+flate2.workspace = true
+weezl.workspace = true
 tobj.workspace = true
 stl_io.workspace = true

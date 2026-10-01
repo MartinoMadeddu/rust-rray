@@ -1118,7 +1118,7 @@ mod tests {
         use rray_shade::{Context, TextureSampler};
         struct NoTex;
         impl TextureSampler for NoTex {
-            fn sample(&self, _: u32, _: [f32; 2], _: f32) -> Option<V4> {
+            fn sample(&self, _: u32, _: [f32; 2], _: rray_shade::Footprint) -> Option<V4> {
                 None
             }
         }
@@ -1185,7 +1185,7 @@ mod tests {
 
     struct Flat(V4);
     impl TextureSampler for Flat {
-        fn sample(&self, _slot: u32, _uv: [f32; 2], _fp: f32) -> Option<V4> {
+        fn sample(&self, _slot: u32, _uv: [f32; 2], _fp: rray_shade::Footprint) -> Option<V4> {
             Some(self.0)
         }
     }

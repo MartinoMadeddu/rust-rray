@@ -3044,12 +3044,14 @@ version = "0.1.0"
 dependencies = [
  "bvh",
  "exr",
+ "flate2",
  "image",
  "nalgebra",
  "rayon",
  "rray-shade",
  "stl_io",
  "tobj",
+ "weezl",
 ]
 
 [[package]]

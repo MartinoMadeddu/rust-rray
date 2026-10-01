@@ -34,6 +34,7 @@ pub fn warm_up() {
 pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -> Option<RenderOutput> {
     // Texture tile cache: this render's budget; statistics restart (tiles stay cached)
     crate::texturing::set_budget_mb(job.settings.texture_cache_mb);
+    crate::texturing::set_max_anisotropy(job.settings.texture_max_aniso);
     if !job.fast {
         crate::texturing::tilecache::reset_stats();
     }

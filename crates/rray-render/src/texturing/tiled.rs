@@ -1,13 +1,18 @@
-//! Tiled, mipmapped OpenEXR files read one tile at a time.
+//! Tiled, mipmapped texture files read one tile at a time: OpenEXR, and tiled
+//! TIFF (OpenImageIO `.tx` files, see [`super::tiff`]).
 //!
-//! At open only the header is parsed (tile size, mip levels, which layer and
-//! channels to use). Tiles are read and decompressed on request through `exr`'s
-//! block API, and stored compactly (half floats stay half) by the tile cache.
+//! At open only the header / directories are parsed (tile size, mip levels,
+//! channels). Tiles are read and decompressed on request and stored compactly
+//! by the tile cache: half floats stay half, 8-bit stays 8-bit (sRGB-decoded
+//! when fetched, for colour textures).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use exr::prelude::f16;
+
+use super::image::srgb_to_linear;
+use super::tiff::{self, TiffInfo, TileSamples};
 
 /// One decoded tile: `w`×`h` texels of `channels` samples (R, G, B, A order, or
 /// Y, A for grey). Edge tiles may be smaller than the file's tile size.
@@ -16,11 +21,21 @@ pub struct Tile {
     pub h: usize,
     pub channels: usize,
     data: TileData,
+    /// Integer colour samples are sRGB-encoded (decoded to linear on fetch)
+    srgb: bool,
 }
 
 enum TileData {
     F16(Vec<f16>),
     F32(Vec<f32>),
+    U8(Vec<u8>),
+    U16(Vec<u16>),
+}
+
+/// 8-bit sRGB → linear lookup.
+fn srgb_lut() -> &'static [f32; 256] {
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0)))
 }
 
 impl Tile {
@@ -28,15 +43,33 @@ impl Tile {
         let data = match &self.data {
             TileData::F16(d) => d.len() * 2,
             TileData::F32(d) => d.len() * 4,
+            TileData::U8(d) => d.len(),
+            TileData::U16(d) => d.len() * 2,
         };
         data + std::mem::size_of::<Tile>()
     }
 
+    /// Sample `i`; `color` channels of sRGB integer data are decoded to linear.
     #[inline]
-    fn value(&self, i: usize) -> f32 {
+    fn value(&self, i: usize, color: bool) -> f32 {
         match &self.data {
             TileData::F16(d) => d[i].to_f32(),
             TileData::F32(d) => d[i],
+            TileData::U8(d) => {
+                if color && self.srgb {
+                    srgb_lut()[d[i] as usize]
+                } else {
+                    d[i] as f32 / 255.0
+                }
+            }
+            TileData::U16(d) => {
+                let v = d[i] as f32 / 65535.0;
+                if color && self.srgb {
+                    srgb_to_linear(v)
+                } else {
+                    v
+                }
+            }
         }
     }
 
@@ -46,42 +79,57 @@ impl Tile {
         let i = (y.min(self.h - 1) * self.w + x.min(self.w - 1)) * self.channels;
         match self.channels {
             1 => {
-                let l = self.value(i);
+                let l = self.value(i, true);
                 [l, l, l, 1.0]
             }
             2 => {
-                let l = self.value(i);
-                [l, l, l, self.value(i + 1)]
+                let l = self.value(i, true);
+                [l, l, l, self.value(i + 1, false)]
             }
-            3 => [self.value(i), self.value(i + 1), self.value(i + 2), 1.0],
-            _ => [self.value(i), self.value(i + 1), self.value(i + 2), self.value(i + 3)],
+            3 => [self.value(i, true), self.value(i + 1, true), self.value(i + 2, true), 1.0],
+            _ => [self.value(i, true), self.value(i + 1, true), self.value(i + 2, true), self.value(i + 3, false)],
         }
     }
 }
 
-/// Size of one mip level.
+/// Size and tiling of one mip level.
 #[derive(Clone, Copy, Debug)]
 pub struct Level {
     pub w: usize,
     pub h: usize,
+    pub tile_w: usize,
+    pub tile_h: usize,
     pub tiles_x: usize,
     pub tiles_y: usize,
 }
 
-/// A tiled EXR file ready for on-demand tile reads.
+/// Where tiles come from.
+enum Source {
+    Exr {
+        /// Header (layer / part) holding the colour channels
+        layer: usize,
+        /// Indices into the header's channel list for R, G, B, (A) or Y, (A)
+        picked: Vec<usize>,
+        /// Every picked channel is half float
+        half: bool,
+    },
+    Tiff(TiffInfo),
+}
+
+/// A tiled texture file ready for on-demand tile reads.
 pub struct TiledFile {
     pub path: PathBuf,
     /// Process-unique id (part of tile cache keys)
     pub id: u32,
-    /// Header (layer / part) holding the colour channels
-    layer: usize,
+    /// Level-0 tile size (for reporting; each level has its own)
     pub tile_w: usize,
     pub tile_h: usize,
     pub levels: Vec<Level>,
-    /// Indices into the header's channel list for R, G, B, (A) or Y, (A)
-    picked: Vec<usize>,
-    /// Every picked channel is half float
-    half: bool,
+    source: Source,
+    /// Integer colour data is sRGB-encoded
+    srgb: bool,
+    /// File format, for reporting
+    pub format: &'static str,
 }
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
@@ -98,9 +146,32 @@ fn level_count(w: usize, h: usize, round_up: bool) -> usize {
 }
 
 impl TiledFile {
+    /// Open a tiled TIFF (`.tx`); `Ok(None)` if it isn't tiled or uses something
+    /// the reader doesn't support (decoded whole instead). Only directories are
+    /// read. `srgb` applies to 8/16-bit colour data.
+    pub fn open_tiff(path: &Path, srgb: bool) -> Result<Option<TiledFile>, String> {
+        let Some(info) = tiff::open(path)? else { return Ok(None) };
+        let levels: Vec<Level> = info
+            .levels
+            .iter()
+            .map(|l| Level { w: l.w, h: l.h, tile_w: l.tile_w, tile_h: l.tile_h, tiles_x: l.tiles_x(), tiles_y: l.tiles_y() })
+            .collect();
+        let integer = matches!(info.samples, tiff::Samples::U8 | tiff::Samples::U16);
+        Ok(Some(TiledFile {
+            path: path.to_path_buf(),
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            tile_w: levels[0].tile_w,
+            tile_h: levels[0].tile_h,
+            levels,
+            source: Source::Tiff(info),
+            srgb: srgb && integer,
+            format: "TIFF",
+        }))
+    }
+
     /// Open `path` if it's a tiled OpenEXR; `Ok(None)` for scanline EXRs (read
     /// whole instead). Only the header is read.
-    pub fn open(path: &Path) -> Result<Option<TiledFile>, String> {
+    pub fn open_exr(path: &Path) -> Result<Option<TiledFile>, String> {
         use exr::math::RoundingMode;
         use exr::meta::attribute::{LevelMode, SampleType};
         use exr::meta::BlockDescription;
@@ -134,7 +205,7 @@ impl TiledFile {
         let levels = (0..n_levels)
             .map(|l| {
                 let (lw, lh) = (level_extent(w, l, round_up), level_extent(h, l, round_up));
-                Level { w: lw, h: lh, tiles_x: lw.div_ceil(tw), tiles_y: lh.div_ceil(th) }
+                Level { w: lw, h: lh, tile_w: tw, tile_h: th, tiles_x: lw.div_ceil(tw), tiles_y: lh.div_ceil(th) }
             })
             .collect();
         let (r, g, b, a) = (find(header, "R"), find(header, "G"), find(header, "B"), find(header, "A"));
@@ -149,24 +220,39 @@ impl TiledFile {
         Ok(Some(TiledFile {
             path: path.to_path_buf(),
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            layer,
             tile_w: tw,
             tile_h: th,
             levels,
-            picked,
-            half,
+            source: Source::Exr { layer, picked, half },
+            srgb: false,
+            format: "EXR",
         }))
     }
 
     /// Read and decode tile (tx, ty) of `level`.
     pub fn read_tile(&self, level: usize, tx: usize, ty: usize) -> Result<Tile, String> {
+        match &self.source {
+            Source::Exr { layer, picked, half } => self.read_exr_tile(*layer, picked, *half, level, tx, ty),
+            Source::Tiff(info) => {
+                let (w, h, samples) = tiff::read_tile(&self.path, info, level, tx, ty)?;
+                let data = match samples {
+                    TileSamples::U8(v) => TileData::U8(v),
+                    TileSamples::U16(v) => TileData::U16(v),
+                    TileSamples::F16(v) => TileData::F16(v.into_iter().map(f16::from_bits).collect()),
+                    TileSamples::F32(v) => TileData::F32(v),
+                };
+                Ok(Tile { w, h, channels: info.channels, data, srgb: self.srgb })
+            }
+        }
+    }
+
+    fn read_exr_tile(&self, layer: usize, picked: &[usize], half: bool, level: usize, tx: usize, ty: usize) -> Result<Tile, String> {
         use exr::block::reader::ChunksReader;
         use exr::meta::attribute::SampleType;
 
         let err = |e: exr::error::Error| format!("{}: {e}", self.path.display());
         let file = std::fs::File::open(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
         let reader = exr::block::read(std::io::BufReader::new(file), false).map_err(err)?;
-        let layer = self.layer;
         let chunks = reader
             .filter_chunks(false, |_meta, tile, block| {
                 block.layer == layer
@@ -177,8 +263,6 @@ impl TiledFile {
             })
             .map_err(err)?;
         let mut out: Option<Result<Tile, String>> = None;
-        let picked = &self.picked;
-        let half = self.half;
         chunks
             .decompress_sequential(false, |meta, block| {
                 let header = &meta.headers[block.index.layer];
@@ -235,7 +319,7 @@ impl TiledFile {
                     }
                     TileData::F32(v)
                 };
-                out = Some(Ok(Tile { w: bw, h: bh, channels: picked.len(), data }));
+                out = Some(Ok(Tile { w: bw, h: bh, channels: picked.len(), data, srgb: false }));
                 Ok(())
             })
             .map_err(err)?;

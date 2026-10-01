@@ -1,9 +1,11 @@
 //! Textures (single images or UDIM tile sets) and filtered sampling.
 //!
-//! Tiled OpenEXRs are read **on demand**, tile by tile and only at the mip levels
-//! lookups need, through the shared [tile cache](super::tilecache) with its
-//! memory budget. Other images (scanline EXR, PNG, JPEG, …) are decoded whole
-//! and stay resident. UDIM tiles are opened lazily, on their first lookup.
+//! Tiled OpenEXRs and tiled TIFFs (OpenImageIO `.tx`) are read **on demand**,
+//! tile by tile and only at the mip levels lookups need, through the shared
+//! [tile cache](super::tilecache) with its memory budget. Other images (scanline
+//! EXR, PNG, JPEG, …) are decoded whole and stay resident. UDIM tiles are opened
+//! lazily, on their first lookup. With ray-differential footprints, lookups are
+//! **anisotropic**: several trilinear probes along the footprint's long axis.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -89,7 +91,12 @@ const TX_FALLBACKS: [&str; 8] = ["exr", "tif", "tiff", "png", "jpg", "jpeg", "tg
 /// files decoded whole.
 fn load_image(path: &Path, srgb: bool) -> Result<Levels, String> {
     if path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("exr")) {
-        if let Some(t) = TiledFile::open(path)? {
+        if let Some(t) = TiledFile::open_exr(path)? {
+            return Ok(Levels::Tiled(Arc::new(t)));
+        }
+    } else if super::tiff::is_tiff(path) {
+        // OIIO `.tx` (and any tiled TIFF): on demand when the reader supports it
+        if let Some(t) = TiledFile::open_tiff(path, srgb)? {
             return Ok(Levels::Tiled(Arc::new(t)));
         }
     }
@@ -160,9 +167,16 @@ impl Texture {
                 let mips = if c.len() > 1 { format!(", {} mips", c.len()) } else { String::new() };
                 format!("{} ({}×{}{}, resident)", self.name, c[0].width, c[0].height, mips)
             }
-            Kind::Single(Levels::Tiled(t)) => {
-                format!("{} ({}×{}, {} mips, tiled {}×{}, on demand)", self.name, t.levels[0].w, t.levels[0].h, t.levels.len(), t.tile_w, t.tile_h)
-            }
+            Kind::Single(Levels::Tiled(t)) => format!(
+                "{} ({}×{}, {} mips, tiled {} {}×{}, on demand)",
+                self.name,
+                t.levels[0].w,
+                t.levels[0].h,
+                t.levels.len(),
+                t.format,
+                t.tile_w,
+                t.tile_h
+            ),
             Kind::Udim(t) => format!("{} ({} UDIM tiles, opened on demand)", self.name, t.len()),
         }
     }
@@ -188,6 +202,52 @@ impl Texture {
                 sample_levels(levels, u - tu, v - tv, footprint, AddressMode::Clamp, AddressMode::Clamp)
             }
         }
+    }
+}
+
+/// Maximum anisotropy (probes along the footprint's long axis); 1 = isotropic.
+static MAX_ANISO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(8);
+
+/// Set the maximum anisotropy for texture lookups (1 = isotropic trilinear).
+pub fn set_max_anisotropy(n: u32) {
+    MAX_ANISO.store(n.clamp(1, 64), std::sync::atomic::Ordering::Relaxed);
+}
+
+impl Texture {
+    /// Filtered lookup with a full UV footprint: `width` is the isotropic size,
+    /// `dx`/`dy` the per-pixel UV derivatives. Anisotropic footprints take
+    /// several trilinear probes along the long axis (OpenImageIO-style), with the
+    /// mip level set by the short axis; isotropic ones a single trilinear lookup.
+    pub fn sample_footprint(&self, uv: [f32; 2], width: f32, dx: [f32; 2], dy: [f32; 2], ua: AddressMode, va: AddressMode) -> Option<[f32; 4]> {
+        let max_aniso = MAX_ANISO.load(std::sync::atomic::Ordering::Relaxed) as f32;
+        let (lx, ly) = ((dx[0] * dx[0] + dx[1] * dx[1]).sqrt(), (dy[0] * dy[0] + dy[1] * dy[1]).sqrt());
+        if max_aniso <= 1.0 || !(lx > 0.0 || ly > 0.0) || !lx.is_finite() || !ly.is_finite() {
+            return self.sample(uv, width, ua, va);
+        }
+        let (major, l_major) = if lx >= ly { (dx, lx) } else { (dy, ly) };
+        // Short extent = footprint area / long extent (robust for non-perpendicular axes)
+        let area = (dx[0] * dy[1] - dx[1] * dy[0]).abs();
+        let minor = area / l_major;
+        let ratio = l_major / minor.max(1e-12);
+        let n = ratio.min(max_aniso).ceil().max(1.0) as usize;
+        if n <= 1 {
+            return self.sample(uv, width, ua, va);
+        }
+        // Mip level from the short axis, but never sharper than long / max_aniso
+        let probe_width = minor.max(l_major / max_aniso);
+        let mut acc = [0.0f32; 4];
+        let mut count = 0usize;
+        for i in 0..n {
+            let t = (i as f32 + 0.5) / n as f32 - 0.5;
+            let p = [uv[0] + major[0] * t, uv[1] + major[1] * t];
+            if let Some(c) = self.sample(p, probe_width, ua, va) {
+                for k in 0..4 {
+                    acc[k] += c[k];
+                }
+                count += 1;
+            }
+        }
+        (count > 0).then(|| acc.map(|x| x / count as f32))
     }
 }
 
@@ -230,8 +290,8 @@ fn bilinear_tiled(f: &TiledFile, level: usize, u: f32, v: f32, ua: AddressMode, 
     let (xa, xb) = (address(x0, lv.w, ua), address(x0 + 1, lv.w, ua));
     let (ya, yb) = (address(y0, lv.h, va), address(y0 + 1, lv.h, va));
     let texel = |x: usize, y: usize| -> Option<[f32; 4]> {
-        let t = tilecache::tile(f, level, x / f.tile_w, y / f.tile_h)?;
-        Some(t.texel(x % f.tile_w, y % f.tile_h))
+        let t = tilecache::tile(f, level, x / lv.tile_w, y / lv.tile_h)?;
+        Some(t.texel(x % lv.tile_w, y % lv.tile_h))
     };
     let (t00, t10, t01, t11) = (texel(xa, ya)?, texel(xb, ya)?, texel(xa, yb)?, texel(xb, yb)?);
     Some(std::array::from_fn(|c| {

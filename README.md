@@ -1,9 +1,30 @@
 # Rray Render
 
-A CPU path tracer for OpenUSD scenes, written in Rust and parallelized with rayon, with an egui
-window for loading and viewing scenes and the `rray` command-line tool for rendering. It started on
-the [`bvh`](https://crates.io/crates/bvh) crate; it now has its own parallel BVH builder and
-traversal, and uses `bvh` only for its bounding-box and ray types.
+A production-oriented CPU path tracer for OpenUSD scenes, written in Rust and parallelized with
+rayon. It comes as a renderer library, an egui GUI (`rray-gui`) for loading, inspecting and
+look-developing scenes, and a command-line renderer (`rray`). It's pure Rust end to end: no C++
+dependencies, including its USD, MaterialX, OpenEXR and TIFF support.
+
+**Highlights**
+
+- **OpenUSD:** meshes, subdivision surfaces, BasisCurves (grooms), gprims, native and point
+  instancing, UsdLux lights, cameras, RenderSettings, time samples.
+- **Materials:** the full OpenPBR Surface 1.1 model, plus a **general layered BSDF** for MaterialX
+  closure materials (pbrlib `surface` graphs with layer / mix / dielectric / conductor / sheen …).
+- **MaterialX:** a pure-Rust pipeline that compiles graphs into compact per-hit programs:
+  `.mtlx` documents, UsdShade graphs, MaterialX library loading, about 70 standard nodes, **normal
+  maps** (per lobe for closure materials).
+- **Textures like Arnold:** **tiled, mipmapped EXR and `.tx` files streamed on demand** through a
+  memory-bounded tile cache, **ray differentials** for exact texture footprints, and
+  **anisotropic filtering**. UDIM sets open only the tiles the render sees.
+- **Path tracing:** Z-Sobol sampling, a light BVH, MIS-compensated HDRI sampling, path
+  regularization, an indirect firefly clamp, shading-normal consistency, and complete MIS at every
+  path vertex. Plus Box and Mitchell pixel filters.
+- **Speed:** its own parallel binned-SAH BVH builder (hybrid Morton + SAH for multi-million-
+  primitive grooms), a two-level acceleration structure, compact traversal.
+- **Production plumbing:** a `ShadingPoint` / `PathState` record of everything known at a hit
+  (P, N, Ng, Ns, dPdx, dudx, …, OSL naming), noise measurement against references
+  (`-compare`), texture and load statistics.
 
 ## Build and run
 
@@ -50,18 +71,21 @@ Options use MoonRay's single-dash style (`--long` also works; `_` and `-` are in
 | `-out`, `-o image.exr` | output. `.exr` = linear half-float RGBA; `.png` / `.tif` / `.jpg` = display-transformed. Default `<scene>.exr` |
 | `-camera path` | camera prim path, or a suffix of it. Default: the RenderSettings camera, else the first camera |
 | `-frame n` | USD time code. Default: the frame number in the output name (`name.1001.exr`), else the stage start |
-| `-size W H` | resolution. Default: RenderSettings `resolution`, else 1280 720 |
-| `-res d` | resolution divisor |
+| `-size W H` / `-res d` | resolution (default: RenderSettings `resolution`, else 1280 720) / resolution divisor |
 | `-spp n` / `-max-depth n` | samples per pixel (16) / path depth (4) |
 | `-sampler zsobol\|random` | sample generator |
-| `-bucket n` / `-threads n` | bucket size / thread count |
-| `-max-triangles m` | import guard in millions (0 = unlimited) |
-| `-no-curves` | skip BasisCurves (hair, fur, grass) at import |
 | `-filter box\|mitchell` / `-filter-width w` | pixel reconstruction filter (default box 1 px; mitchell 4 px) |
-| `-clamp v` / `-no-regularize` | indirect firefly clamp (default 20) / disable path regularization |
-| `-compare ref.exr` / `-diff a.exr ref.exr` | print RMSE / relMSE against a reference |
-| `-no-dome` | ignore the stage's DomeLight |
-| `-info` | verbose progress and statistics |
+| `-clamp v` / `-no-regularize` | indirect firefly clamp (default 20, 0 = off) / disable path regularization |
+| `-texture-cache MB` | texture tile cache budget (default 2048); tiled EXR / `.tx` are read on demand |
+| `-texture-aniso n` | maximum texture anisotropy (default 8; 1 = isotropic trilinear) |
+| `-texture-footprint px` | texture footprint at camera hits (default 1 pixel; smaller is sharper but slower) |
+| `-bucket n` / `-threads n` | bucket size (32) / thread count (all) |
+| `-max-triangles m` | import guard in millions (0 = unlimited) |
+| `-subd-max n` | cap on per-mesh subdivision levels (default 3, 0 = never subdivide) |
+| `-no-curves` | skip BasisCurves (hair, fur, grass) at import |
+| `-no-dome` / `-dome-rotate deg` / `-dome-pole auto\|y\|z` | ignore the DomeLight / extra rotation / pole axis |
+| `-compare ref.exr` / `-diff a.exr ref.exr` | print RMSE / relMSE / relMSE × time against a reference |
+| `-info` | verbose progress and statistics: load-time breakdown, ray counts, texture cache |
 
 - **Cameras** are exact USD cameras: full transform (including roll), focal length, apertures
   and aperture offsets. When the image aspect differs from the film back, the aperture is
@@ -130,7 +154,7 @@ Supported:
     reused.
   - **Stats:** the stats bar shows triangles as rays see them, how many are actually stored, and
     the instance and prototype counts.
-- **Max triangles** (Scene panel, default 200 M, 0 = unlimited) guards memory on huge stages. It
+- **Max triangles** (Scene panel, default 0 = unlimited) guards memory on huge stages. It
   counts triangles actually stored: flat geometry plus each prototype once.
 - **Curves (`BasisCurves`):** hair, fur, grass, stored like MoonRay and Embree store them.
   - **Native storage:** control vertices stay in their original basis (linear, bezier, bspline,
@@ -166,7 +190,7 @@ Supported:
   - **Level, per mesh:** `primvars:rray:subdivLevel` or Arnold's
     `primvars:arnold:subdiv_iterations` if authored. Otherwise adaptive: about 20k refined faces,
     levels 1–3, so a 12-face backdrop gets level 3 and a dense asset gets level 1.
-  - **Cap:** **USD: max subdivision level** in the GUI, `-subd-max` in `rray`. Default 3; 0
+  - **Cap:** **USD: max subdivision level** in the GUI (default 2), `-subd-max` in `rray` (default 3); 0
     disables subdivision. It limits levels but never sets one for the whole scene.
 - **Time samples:** evaluated at the stage start frame. Pick another frame and hit
   **Reload at frame**.
@@ -215,6 +239,8 @@ scaling.
   BVH, memory (process total plus geometry, BVH, textures, environment map and image), last-frame
   timing and throughput, render progress and messages.
 - **Right:** Viewport/Render, output size, render settings, lighting, camera and output.
+- **Display menu** (top-right of the image): **Beauty**, or quick views of **P**, **N** and **UV**,
+  shown raw (no viewer transform).
 
 ## Materials: OpenPBR Surface
 
@@ -239,59 +265,91 @@ The material editor groups parameters like the spec and has presets (metals, gla
 paint, velvet, soap bubble, …). USD import maps UsdPreviewSurface, OmniPBR, Autodesk Standard
 Surface and MaterialX `open_pbr_surface` shaders onto OpenPBR.
 
+### MaterialX closure materials: a general layered BSDF
+
+Materials built from MaterialX's physically based closure nodes (a `surface` node fed by pbrlib
+BSDFs, from `.mtlx` documents or UsdShade `ND_surface` shaders) are rendered as authored, not
+mapped onto OpenPBR. The closure tree (`layer`, `mix`, `add`, `multiply` over
+`oren_nayar_diffuse_bsdf`, `burley_diffuse_bsdf`, `dielectric_bsdf` with R / T / RT scattering,
+`conductor_bsdf` with exact complex-IOR Fresnel, `generalized_schlick_bsdf`, `sheen_bsdf`,
+`translucent_bsdf`, `subsurface_bsdf`, `uniform_edf`) is flattened at each hit into up to 12
+weighted lobes:
+- **Layering:** a `layer` attenuates its base by the top's directional albedo.
+- **Pruning:** zero-weight lobes are dropped before any evaluation.
+- **Sampling:** lobes are picked by estimated reflectance and MIS-combined.
+- **Per-lobe normals:** each lobe can have its own shading frame (its own normal map).
+
+### Normal maps
+
+Tangent-space normal maps (`normalmap`, with `scale`) are decoded in UV-aligned tangent frames
+computed per triangle from ∂P/∂u and ∂P/∂v (mirrored UVs keep their handedness). They replace
+the shading normal of OpenPBR-path materials (UsdPreviewSurface / standard_surface `normal`,
+open_pbr `geometry_normal`), or a single lobe's normal in closure materials.
+
 Known approximations:
 
 - Subsurface is rendered as diffuse; there is no volumetric random walk yet.
 - `transmission_scatter` is ignored, so glass interiors only absorb.
 - Fuzz uses the Charlie sheen lobe, not the Zeltner LTC fit.
 - Thin film uses an RGB Airy model, not the spectral Belcour-Barla model.
-- Without mesh tangents, the anisotropy direction is arbitrary.
+- Anisotropy direction doesn't follow UV tangents yet; generalized-Schlick transmission isn't
+  supported.
 - Shadow rays treat glass and cutouts as opaque.
 
 ## Textures and shader networks
 
-Texturing follows MoonRay's split. A texturing library holds the images. Shader nodes ("Maps")
-are bound to material attributes. The USD translation layer builds these networks from the
-stage.
+### MaterialX pipeline
 
-- **Texturing (`rray-render/src/texturing/`):**
-  - Formats: PNG, JPEG, TIFF, TGA, EXR and HDR.
-  - OpenEXR is read with the `exr` crate directly, not through `image`. Half-float files stay
-    half in memory, only R/G/B/A (or Y) are kept, and every mip level in the file is loaded.
-  - 8- and 16-bit images keep their native precision; float images stay float.
-  - sRGB is decoded on fetch.
-  - Sampling is bilinear, with MaterialX address modes (periodic, clamp, mirror, constant) and
-    UDIM tiles (`<UDIM>`).
-  - For a `.tx` file that can't be read, the same-named `.exr`/`.tif`/`.png`/… next to it is used.
-  - Every texture is loaded once, in parallel, at import.
-- **Shader networks (`rray-render/src/shading/network.rs`):** nodes named after MaterialX. They are
-  `image`, `tiledimage`, `texcoord`, `constant`, `multiply`, `add`, `subtract`, `mix`, `extract`,
-  `dot`/`convert` and `place2d`, plus UsdPreviewSurface's `UsdUVTexture`,
-  `UsdPrimvarReader_float2` and `UsdTransform2d`. Network outputs are bound to OpenPBR
-  parameters and evaluated at every hit before the BSDF is built.
-- **USD translation:** connected inputs of MaterialX OpenPBR, Standard Surface and
-  UsdPreviewSurface shaders are followed through NodeGraphs and interface inputs.
-  - Color space comes from the `colorSpace` metadata or `sourceColorSpace`; otherwise color
-    outputs are sRGB and float/vector outputs are raw data.
-  - UVs come from `primvars:st` (or a common alias) with any interpolation and indices.
-  - Unknown node types and missing textures are listed under *Import notes*.
-- **UVs elsewhere:** OBJ files use their `vt` coordinates, and spheres get a lat-long mapping.
-  **Texture…** on an OBJ or demo object binds an image to its base color.
-- **Mip filtering:** each hit's texture footprint comes from a ray cone (pixel spread × distance,
-  widened after diffuse bounces) and the triangle's UV density. Mip-mapped EXRs are sampled
-  trilinearly; other images use their single level.
-- **Deferred loading:** USD import builds the networks but doesn't load texture pixels, which
-  keeps first load fast.
-  - **Viewport:** a **Textures** toggle, off by default, loads and shows textures on demand.
-    While textures aren't loaded, materials use their constant or fallback values.
-  - **Render mode:** always textured. Entering it loads any missing textures (the badge shows
-    LOADING TEXTURES…), and the full render starts once they're resident.
-  - **Caching:** loaded textures are cached by file and color space, so stage reloads (for
-    example Reload at frame) and mode switches never load a texture twice. Files that fail to
-    load are listed once under Import notes.
+Shader graphs compile once, at load, into compact register programs that run at every hit:
 
-Not yet supported: normal and bump maps, generating mips for images that don't contain them,
-multiple UV sets, and texture-driven displacement.
+- **`rray-mtlx`:** reads `.mtlx` documents (lenient about MaterialX-style XML such as
+  `<UDIM>` in attributes) and UsdShade graphs into one graph model. It loads MaterialX's
+  standard libraries so **compound nodes are inlined** (copy MaterialX's `libraries` folder into
+  `crates/rray-mtlx/libraries`, or set `RRAY_MTLX_LIBRARIES`), folds constants, shares common
+  subgraphs, drops unused nodes, and compiles closure surfaces into closure trees.
+- **`rray-shade`:** the program format and executor. It has no dependencies and knows neither
+  MaterialX nor the renderer; textures are reached through a trait the renderer implements.
+- **Nodes:**
+  - images and placement (`image`, `tiledimage`, `UsdUVTexture`, `place2d`, `UsdTransform2d`);
+  - math, ranges and vectors (`remap`, `range`, `contrast`, `clamp`, `smoothstep`, `power`,
+    trigonometry, `dotproduct`, `crossproduct`, `normalize`, `combine2–4`, `luminance`, …);
+  - conditionals;
+  - geometry data (`position`, `normal`, `tangent`, `bitangent` in world or object space,
+    `viewdirection`);
+  - built-in renderer data via `geompropvalue` (`rray:Ng`, `rray:Ns`, `rray:barycentric`, instance /
+    geometry / part / primitive ids);
+  - `normalmap`, `artistic_ior`.
+  Unsupported nodes are listed in the import notes.
+- **Only what's needed:** each program records which costly hit data it reads (object-space
+  vectors, ids, …), and the renderer computes only that.
+- **`.mtlx` references** in USD (`references = @look.mtlx@</…>`) are read directly (from `.usda`
+  root layers), since USD composition can't open `.mtlx` layers.
+
+### Texture system
+
+- **Formats:** PNG, JPEG, TIFF, TGA, EXR, HDR. 8/16-bit stays 8/16-bit, half stays half, sRGB is
+  decoded on fetch.
+- **On-demand tiles, like Arnold / OpenImageIO:** tiled, mipmapped **EXR** and **`.tx`** (tiled
+  TIFF, as written by `maketx`, with our own pure-Rust reader: deflate / LZW / PackBits,
+  predictors, BigTIFF) are read **tile by tile, only at the mip levels lookups need**.
+  - **Memory:** tiles live in a shared cache bounded by **Texture cache (MB)** /
+    `-texture-cache`, with least-recently-used eviction (clock).
+  - **Concurrency:** 64 locked shards, a tile missed by several threads is read once, and each
+    thread keeps its last few tiles.
+  - **Untiled images** are decoded whole.
+  - **UDIM:** tiles open lazily, on first lookup.
+- **Ray differentials:** camera rays carry exact differentials, transferred to each hit and
+  propagated through mirror reflection and refraction. They give anisotropic UV footprints and
+  `dPdx`, `dNdx`, `dudx` … After rough bounces, ray cones take over, so indirect rays read coarse
+  mip levels and touch few tiles. **Texture footprint** (default 1 pixel) trades sharpness for
+  speed.
+- **Filtering:** bilinear, trilinear across mips, and **anisotropic**: up to **Max anisotropy**
+  (default 8) trilinear probes along a stretched footprint's long axis, with the mip level set by
+  the short axis.
+- **Statistics:** `rray -info` prints tiles read, hit rate, memory in use / peak and evictions;
+  the GUI's memory line includes the cache.
+- **Deferred loading:** USD import opens no pixels; textures load when the viewport's
+  **Textures** toggle is on or a final render starts, and are cached by file and colour space.
 
 ## Viewport vs Render
 
@@ -418,34 +476,55 @@ show the same per camera ray.
 
 ## Integrator
 
-The renderer is a unidirectional path tracer:
+A unidirectional path tracer:
 
-- Next-event estimation for the sun and USD lights.
-- Importance-sampled environment lighting (the HDRI, or the procedural sky), combined with BSDF
-  sampling by MIS.
-- Russian roulette after 3 bounces.
-- **Max bounces** limits path length. Previews use 1 bounce at 1 sample per pixel.
+- **Lights:** next-event estimation through the light BVH (power heuristic MIS), distant lights
+  and the sun at every hit.
+- **Environment:** importance-sampled with an **MIS-compensated** distribution (Karlík et al. 2019:
+  sample the part brighter than the map's average; BSDF sampling covers the rest). Measured 6–28×
+  lower variance on diffuse surfaces under HDRIs.
+- **Complete MIS at the last vertex:** the final BSDF ray is still traced for emission /
+  environment / lights, so light sampling's MIS partner always contributes.
+- **Path regularization** (PBRT-v4 §13.4.1): near-specular lobes are roughened after a
+  non-specular bounce, removing caustic fireflies (`-no-regularize` to disable).
+- **Indirect firefly clamp:** light arriving after at least one bounce is clamped (**Indirect
+  clamp** / `-clamp`); direct lighting and highlights never are.
+- **Shading normals:** light and BSDF samples must be on the same side of the shading and
+  geometric normals, and the shading normal is adapted at grazing views (Keller et al. 2017).
+- **Russian roulette** after 3 bounces; **Max bounces** limits path length.
+- **`ShadingPoint` / `PathState`:** one record of everything known at a hit (P, Po, N, Ns, Ng,
+  UV frame, dPdu, dPdx, dNdx, dudx …, ray, ids, transforms), and the path's ray type, depths per
+  lobe class and ray differential. These feed shading programs and, next, AOVs.
+
+**Pixel filters:** Box (1 px, default) and Mitchell (4 px), applied by filter importance sampling,
+so buckets and the sampler are unaffected (`-filter`, `-filter-width`).
+
+**Measuring noise:** `rray -compare ref.exr` prints RMSE, relMSE and relMSE × time against a
+high-sample reference, and `-diff a.exr b.exr` compares two images.
 
 ## Project structure
 
 ```
 Cargo.toml                 workspace (shared dependency versions and build profiles)
 crates/
+  rray-shade/              shading programs: instructions, closure trees, executor (no dependencies)
+  rray-mtlx/               MaterialX: .mtlx reader, graphs, libraries, graph → program compiler
   rray-render/             the renderer library
-    geom/                  meshes (Geom, Part), curves, BLAS, instances, the two-level scene,
-                           OBJ/STL loaders, demo scene
-    accel/                 compact BVH and ray traversal
-    camera.rs              renderer View, orbit camera controller
-    shading/               OpenPBR material and lobes, albedo tables, shader networks
-    texturing/             images, textures (UDIM, mips), parallel loading
+    geom/                  meshes, curves, subdivision, BLAS, instances, the two-level scene
+    accel/                 compact BVH, parallel SAH / hybrid Morton builder, traversal
+    camera.rs              renderer View (ray differentials), orbit camera controller
+    shading/               ShadingPoint / PathState (point.rs), OpenPBR lobe stack (openpbr.rs),
+                           layered closure BSDF (layered.rs), lobes, albedo tables, networks
+    texturing/             images, UDIM, tiled EXR / .tx reads (tiled.rs, tiff.rs),
+                           tile cache (tilecache.rs), anisotropic filtering
     lights/                UsdLux light set, light BVH, shape sampling, environment maps
     sampling/              fixed-dimension samplers (random, Z-Sobol)
-    integrator/            tracer state and traversal (mod.rs), path tracer (path.rs),
+    integrator/            hits and differentials (mod.rs), path tracer (path.rs),
                            fast viewport shading (viewport.rs)
     render/                settings, jobs, the bucket/scanline render driver
-    film/                  bucket framebuffer, display transform, EXR/PNG output
+    film/                  pixel filters, framebuffer, display transform, EXR/PNG output, comparison
   rray-usd/                OpenUSD translation (the only crate depending on openusd)
-    stage.rs               entry point, traversal, hierarchy tree
+    stage.rs               entry point, traversal, hierarchy tree, load profiling
     mesh.rs, curves.rs, gprims.rs, instancing.rs, xform.rs
     materials.rs, materialx.rs, usdlux.rs, camera.rs, values.rs
     session.rs             headless load + render (used by the CLI)
@@ -453,8 +532,10 @@ apps/
   rray/                    command-line renderer
   rray-gui/                GUI: state (main.rs), behaviour (app.rs),
                            scene_panel.rs, settings_panel.rs, stats_bar.rs
+docs/                      mdBook user and developer guide
 ```
 
-Dependencies point one way: `rray-render` ← `rray-usd` ← apps. The renderer knows nothing about
-USD. It works on BLASes, instances, OpenPBR materials, shading networks and a `LightSet`, which is
-what the USD translation produces (MoonRay splits `lib/rendering` from `hdMoonray` the same way).
+Dependencies point one way: `rray-shade` ← `rray-mtlx`, `rray-render` ← `rray-usd` ← apps. The
+renderer knows nothing about USD or MaterialX. It works on BLASes, instances, OpenPBR materials,
+compiled shading programs and a `LightSet`, which is what the USD translation produces (MoonRay
+splits `lib/rendering` from `hdMoonray` the same way).

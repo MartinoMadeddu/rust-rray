@@ -20,6 +20,9 @@ rayon = "1.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "tga", "hdr", "exr"] }
 # OpenEXR read directly: half-float storage, channel selection, mip levels
 exr = "1.72"
+# Tiled TIFF (.tx) tiles: deflate and LZW decompression (pure Rust; already used by `image`)
+flate2 = "1"
+weezl = "0.1"
 tobj = "4"
 stl_io = "0.8"
 # Read-only XML DOM for .mtlx documents (pure Rust, no dependencies)

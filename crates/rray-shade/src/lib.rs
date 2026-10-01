@@ -266,7 +266,18 @@ pub fn normal_map(texel: [f32; 3], scale: f32, t: [f32; 3], b: [f32; 3], n: [f32
 pub trait TextureSampler {
     /// Sample texture `slot`; `None` if it isn't loaded or `uv` falls outside a
     /// constant-address texture (the image node then returns its default).
-    fn sample(&self, slot: u32, uv: [f32; 2], footprint: f32) -> Option<V4>;
+    fn sample(&self, slot: u32, uv: [f32; 2], footprint: Footprint) -> Option<V4>;
+}
+
+/// A texture lookup's footprint in UV space: an isotropic width (mip selection
+/// when nothing better is known) and the per-pixel UV derivatives `dx` =
+/// (∂u/∂x, ∂v/∂x), `dy` = (∂u/∂y, ∂v/∂y), whose two axes allow anisotropic
+/// filtering. Zero axes mean "isotropic only".
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Footprint {
+    pub width: f32,
+    pub dx: [f32; 2],
+    pub dy: [f32; 2],
 }
 
 /// One instruction. Operands are registers; constants live in registers too.
@@ -501,8 +512,13 @@ impl Program {
                 }
                 Op::Image { dst, slot, uv, footprint_scale, default } => {
                     let t = r[uv as usize];
-                    r[dst as usize] =
-                        textures.sample(slot, [t[0], t[1]], ctx.footprint * footprint_scale).unwrap_or(r[default as usize]);
+                    let s = footprint_scale;
+                    let fp = Footprint {
+                        width: ctx.footprint * s,
+                        dx: [ctx.dudx * s, ctx.dvdx * s],
+                        dy: [ctx.dudy * s, ctx.dvdy * s],
+                    };
+                    r[dst as usize] = textures.sample(slot, [t[0], t[1]], fp).unwrap_or(r[default as usize]);
                 }
                 Op::Unary { dst, src, f } => r[dst as usize] = r[src as usize].map(|x| f.apply(x)),
                 Op::Binary { dst, a, b, f } => r[dst as usize] = map2(r[a as usize], r[b as usize], |x, y| f.apply(x, y)),

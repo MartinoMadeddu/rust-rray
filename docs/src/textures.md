@@ -6,11 +6,12 @@
 |---|---|
 | Formats | PNG, JPEG, TIFF, TGA, EXR, HDR. |
 | Precision | 8- and 16-bit images stay 8/16-bit in memory; float images stay float. |
+| TIFF / `.tx` | Tiled TIFFs (OpenImageIO `.tx`) are read **on demand** through the [texture cache](#texture-cache). Other TIFFs are decoded whole by the `image` crate. |
 | OpenEXR | Read directly with the `exr` crate: half-float data stays half, and only R/G/B/A (or Y) is kept. **Tiled** EXRs are read **on demand**, tile by tile, through the [texture cache](#texture-cache); scanline EXRs are decoded whole, with every mip level stored in the file. DWAA/DWAB compression isn't supported. |
-| `.tx` files | If a `.tx` can't be decoded, a same-named `.exr` / `.tif` / `.png` / … next to it is used. |
+| `.tx` fallback | If a `.tx` can't be read (unsupported encoding), a same-named `.exr` / `.tif` / `.png` / … next to it is used. |
 | UDIM | `<UDIM>`, `<udim>` and `%(UDIM)d` patterns; tiles 1001–1100. |
 | Address modes | periodic, clamp, mirror, constant (MaterialX `uaddressmode` / UsdUVTexture `wrapS`, `wrapT`). |
-| Filtering | Bilinear, trilinear across mip levels when the file has them. |
+| Filtering | Bilinear; trilinear across mip levels when the file has them; **anisotropic** (several probes along stretched footprints, see [Mip selection](#mip-selection)). |
 
 ### Color spaces
 
@@ -35,15 +36,30 @@ the mip level:
   distance and with each rough bounce, giving an isotropic footprint. Indirect rays therefore ask
   for coarse mip levels, which is what makes on-demand texture tiles efficient.
 
-For mip selection the footprint's area-equivalent width is used (the geometric mean of the two
-axes). Anisotropic filtering, using both axes, comes with tiled texture loading. Distant textures
-from mip-mapped EXRs don't shimmer; images without stored mips use their full resolution.
+**Anisotropic filtering:** when the footprint is stretched (a floor at a grazing angle), the
+lookup takes several trilinear **probes** along its long axis and averages them, with the mip
+level chosen by the short axis, as OpenImageIO does for Arnold. The number of probes is the
+footprint's anisotropy, capped by **Max anisotropy** / `-texture-aniso` (default 8). 1 gives a
+single isotropic trilinear lookup sized by the footprint's area-equivalent width (the geometric
+mean of the two axes). Round footprints, and everything after a rough bounce (ray cones), always
+take one lookup. In a test on high-frequency stripes seen at 8:1, anisotropic probes were about
+19× closer to the exact footprint average than isotropic trilinear, which has to either blur
+along one axis or alias along the other. Images without stored mips use their full resolution.
 
 ## Texture cache
 
-Tiled, mipmapped OpenEXRs work like Arnold's `.tx` files with OpenImageIO's ImageCache: nothing
-but the header is read up front, and during rendering **only the tiles and mip levels lookups
-actually touch** are read and decompressed.
+Tiled, mipmapped **OpenEXRs** and **`.tx` files** (OpenImageIO's tiled TIFFs, as written by
+`maketx`) work like Arnold's texture system with OpenImageIO's ImageCache: nothing but the header
+is read up front, and during rendering **only the tiles and mip levels lookups actually touch**
+are read and decompressed.
+
+`.tx` / tiled TIFF support covers what `maketx` writes: classic TIFF and BigTIFF in either byte
+order, mip levels as reduced-resolution directories, contiguous or separate planes, 8/16-bit
+unsigned, half and float samples, no / LZW / deflate (ZIP) / PackBits compression, and the
+horizontal and floating-point predictors. 8-bit tiles stay 8-bit in the cache and are
+sRGB-decoded when fetched, for colour textures. Files outside that set (stripped TIFFs, JPEG
+compression, …) are decoded whole instead. TIFFs are recognised by their signature, so `.tx`,
+`.tif` and `.tiff` all work.
 
 - **Memory budget:** tiles live in a shared cache limited to **Texture cache (MB)** /
   `-texture-cache` (default 2048). Beyond it, least-recently-used tiles are evicted (the "clock"
@@ -58,8 +74,8 @@ actually touch** are read and decompressed.
 - **Statistics:** `rray -info` prints tiles read, decoded MB, hit rate, memory in use, peak and
   evictions after each render; the GUI's memory line counts the cache's current use under
   *textures*. The counters restart with each final render; cached tiles are kept between renders.
-- **Untiled images** (PNG, JPEG, TIFF, scanline EXR) are decoded whole and stay resident, as
-  before. `rray maketx`, which converts them to tiled, mipmapped EXRs, is planned next.
+- **Untiled images** (PNG, JPEG, stripped TIFF, scanline EXR) are decoded whole and stay
+  resident, as before. Convert them with OpenImageIO's `maketx` to get on-demand loading.
 - **Sizing the budget:** it should hold the tiles in view. If the hit rate drops sharply and
   evictions climb, raise it. Thrashing costs time, not correctness.
 
@@ -184,6 +200,4 @@ position across the fibre) instead. Curve hits use the finest mip level.
 
 ## Not yet supported
 
-Bump maps, converting untiled images to tiled mipmapped files (`rray maketx`, planned),
-reading OIIO `.tx` files on demand, anisotropic filtering, multiple UV sets, and the rest of the
-MaterialX node library (in progress).
+Bump maps, multiple UV sets, and the rest of the MaterialX node library (in progress).

@@ -36,8 +36,9 @@ Options:
     -filter-width w         Filter width in pixels (default: box 1, mitchell 4).
     -texture-footprint px   Texture footprint at camera hits in pixels (default 1; smaller is
                             sharper but reads finer mip levels, slower with large textures).
-    -texture-cache MB       Texture tile cache budget (default 2048). Tiled EXRs are read
-                            on demand; least-recently-used tiles are evicted beyond it.
+    -texture-cache MB       Texture tile cache budget (default 2048). Tiled EXRs and .tx
+                            files are read on demand; least-recently-used tiles are evicted.
+    -texture-aniso n        Maximum texture anisotropy (default 8; 1 = isotropic trilinear).
     -bucket n               Bucket size in pixels (default 32).
     -threads n              Number of threads (all by default).
     -max-triangles m        Import guard in millions of triangles (0 = unlimited, default).
@@ -71,6 +72,7 @@ struct Args {
     filter_width: f32,
     texture_footprint: f32,
     texture_cache_mb: usize,
+    texture_max_aniso: u32,
     bucket: u32,
     threads: Option<usize>,
     max_triangles_m: usize,
@@ -101,6 +103,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         filter_width: 0.0,
         texture_footprint: 1.0,
         texture_cache_mb: 2048,
+        texture_max_aniso: 8,
         bucket: 32,
         threads: None,
         max_triangles_m: 0,
@@ -154,6 +157,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "-filter-width" => a.filter_width = num(value(&mut it, "-filter-width")?, "-filter-width")?,
             "-texture-footprint" => a.texture_footprint = num(value(&mut it, "-texture-footprint")?, "-texture-footprint")?,
+            "-texture-aniso" => a.texture_max_aniso = num::<u32>(value(&mut it, "-texture-aniso")?, "-texture-aniso")?.clamp(1, 64),
             "-texture-cache" => a.texture_cache_mb = num::<f32>(value(&mut it, "-texture-cache")?, "-texture-cache")?.max(16.0) as usize,
             "-bucket" => a.bucket = num(value(&mut it, "-bucket")?, "-bucket")?,
             "-threads" => a.threads = Some(num(value(&mut it, "-threads")?, "-threads")?),
@@ -301,6 +305,7 @@ fn main() -> ExitCode {
         filter_width: args.filter_width.max(0.0),
         texture_footprint: args.texture_footprint.clamp(0.05, 8.0),
         texture_cache_mb: args.texture_cache_mb,
+        texture_max_aniso: args.texture_max_aniso,
         bucket_size: args.bucket.max(8),
         ..RenderSettings::default()
     };

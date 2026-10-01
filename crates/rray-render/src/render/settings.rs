@@ -80,6 +80,9 @@ pub struct RenderSettings {
     /// Memory budget of the texture tile cache (MB); least-recently-used tiles of
     /// tiled EXRs are evicted beyond it
     pub texture_cache_mb: usize,
+    /// Maximum texture anisotropy: trilinear probes along the footprint's long
+    /// axis (1 = isotropic trilinear)
+    pub texture_max_aniso: u32,
     pub clamp: f32,
     /// Path regularization: roughen near-specular lobes after a non-specular bounce
     pub regularize: bool,
@@ -120,6 +123,7 @@ impl Default for RenderSettings {
             filter_width: 0.0,
             texture_footprint: 1.0,
             texture_cache_mb: 2048,
+            texture_max_aniso: 8,
             clamp: 20.0,
             regularize: true,
             heatmap_max: 64,
