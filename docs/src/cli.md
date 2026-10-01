@@ -7,9 +7,8 @@ so a frame rendered with `rray` matches what the GUI's **Render** mode produces.
 rray my_scene.usd -o renders/my_render.1001.exr
 ```
 
-Options follow [MoonRay's](https://docs.openmoonray.org/user-reference/tools/moonray/)
-single-dash style. The GNU-style `--long` form works too, and `_` and `-` are interchangeable
-(`-max_depth` is the same as `-max-depth`).
+Options use a single-dash style (`-spp 64`). The GNU-style `--long` form works too, and `_` and
+`-` are interchangeable (`-max_depth` is the same as `-max-depth`).
 
 ## Installing
 
@@ -65,8 +64,8 @@ cargo install --path apps/rray
 | `-dome-pole auto\|y\|z` | Where the latlong map's pole points in dome space. | `y` |
 
 > **Note — dome pole.** `y` (the default) keeps the latlong map's pole on the dome's +Y axis,
-> matching pipelines that don't apply USD's up-axis correction to domes, including the MoonRay
-> references this project is validated against. `auto` follows the USD spec: a `DomeLight_1` on a
+> matching pipelines that don't apply USD's up-axis correction to domes, including the reference
+> renders this project is validated against. `auto` follows the USD spec: a `DomeLight_1` on a
 > Z-up stage gets its pole on +Z. See [Lights › DomeLight](lights.md#domelight-and-environment-maps).
 
 ### Noise and comparison

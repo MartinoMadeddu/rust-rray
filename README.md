@@ -14,7 +14,7 @@ dependencies, including its USD, MaterialX, OpenEXR and TIFF support.
 - **MaterialX:** a pure-Rust pipeline that compiles graphs into compact per-hit programs:
   `.mtlx` documents, UsdShade graphs, MaterialX library loading, about 70 standard nodes, **normal
   maps** (per lobe for closure materials).
-- **Textures like Arnold:** **tiled, mipmapped EXR and `.tx` files streamed on demand** through a
+- **Textures:** **tiled, mipmapped EXR and `.tx` files streamed on demand** through a
   memory-bounded tile cache, **ray differentials** for exact texture footprints, and
   **anisotropic filtering**. UDIM sets open only the tiles the render sees.
 - **Path tracing:** Z-Sobol sampling, a light BVH, MIS-compensated HDRI sampling, path
@@ -63,7 +63,7 @@ cargo build --release
 ./target/release/rray my_scene.usd -o renders/my_render.1001.exr -info
 ```
 
-Options use MoonRay's single-dash style (`--long` also works; `_` and `-` are interchangeable):
+Options use single-dash style (`--long` also works; `_` and `-` are interchangeable):
 
 | option | meaning |
 |---|---|
@@ -122,8 +122,7 @@ Supported:
 - **Lights (UsdLux):** Rect, Disk, Sphere, Cylinder, Distant and point (`treatAsPoint` or zero
   radius); see *Lights and light sampling* below.
 - **DomeLight:** becomes the environment map (its texture, or its constant color if it has none).
-  - **Orientation:** the latlong map follows the UsdLux/OpenEXR convention, identical to
-    MoonRay's EnvLight (`uv2local` + `sLocalOrientation`): +Y at the top, image centre → +Z,
+  - **Orientation:** the latlong map follows the UsdLux/OpenEXR convention: +Y at the top, image centre → +Z,
     u = 0.25 → +X.
   - **Transform:** the dome's full rotation is applied. A `DomeLight_1` with `poleAxis` "Z" (or
     "scene" on a Z-up stage) gets USD's `OrientToStageUpAxis` correction (rotate X +90°).
@@ -142,7 +141,7 @@ Supported:
 - **Prims vs triangles:** the UI follows USD terminology. *Prims* are scene-graph nodes (Xform,
   Scope, Mesh…); *triangles* are the render geometry they produce. Tree rows show both, e.g.
   `Mesh · 901.1k tris` or `Scope · 12 prims · 1.1M tris`.
-- **Instancing:** a two-level acceleration structure, like MoonRay's.
+- **Instancing:** a two-level acceleration structure, roughly based on MoonRay's.
   - **Prototypes:** each unique prototype's geometry is stored and BVH-built once, in its local
     space, in parallel at import.
   - **Instances:** native instances, PointInstancer points and nested instances (flattened) are
@@ -156,7 +155,7 @@ Supported:
     the instance and prototype counts.
 - **Max triangles** (Scene panel, default 0 = unlimited) guards memory on huge stages. It
   counts triangles actually stored: flat geometry plus each prototype once.
-- **Curves (`BasisCurves`):** hair, fur, grass, stored like MoonRay and Embree store them.
+- **Curves (`BasisCurves`):** hair, fur, grass, stored similarly to Embree's.
   - **Native storage:** control vertices stay in their original basis (linear, bezier, bspline,
     catmullRom) in one shared buffer of `[x, y, z, radius]`, 16 bytes each. Pinned phantom points
     and periodic wrap-around vertices are written out once, so every segment is a window of
@@ -329,7 +328,7 @@ Shader graphs compile once, at load, into compact register programs that run at 
 
 - **Formats:** PNG, JPEG, TIFF, TGA, EXR, HDR. 8/16-bit stays 8/16-bit, half stays half, sRGB is
   decoded on fetch.
-- **On-demand tiles, like Arnold / OpenImageIO:** tiled, mipmapped **EXR** and **`.tx`** (tiled
+- **On-demand tiles:** tiled, mipmapped **EXR** and **`.tx`** (tiled
   TIFF, as written by `maketx`, with our own pure-Rust reader: deflate / LZW / PackBits,
   predictors, BigTIFF) are read **tile by tile, only at the mip levels lookups need**.
   - **Memory:** tiles live in a shared cache bounded by **Texture cache (MB)** /
@@ -380,7 +379,7 @@ Below the Viewport/Render switch you choose how big the image is.
 
 ## Ray-tracing core (`rray-render/src/accel/`)
 
-This is the layer MoonRay hands off to Embree.
+Based on Intel's Embree.
 - **Build:** our own parallel binned-SAH builder, used for every BVH (meshes, curves, the top
   level, lights).
   - **Splits:** 16 bins on all three axes.
@@ -537,5 +536,4 @@ docs/                      mdBook user and developer guide
 
 Dependencies point one way: `rray-shade` ← `rray-mtlx`, `rray-render` ← `rray-usd` ← apps. The
 renderer knows nothing about USD or MaterialX. It works on BLASes, instances, OpenPBR materials,
-compiled shading programs and a `LightSet`, which is what the USD translation produces (MoonRay
-splits `lib/rendering` from `hdMoonray` the same way).
+compiled shading programs and a `LightSet`, which is what the USD translation produces.

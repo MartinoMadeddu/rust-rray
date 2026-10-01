@@ -76,8 +76,8 @@ combined with BSDF sampling by MIS (see [Noise reduction](rendering.md#noise-red
 | Aspect | Behaviour |
 |---|---|
 | Texture | Equirectangular (latlong) EXR/HDR, **always linear**. `inputs:color` tints it. |
-| Intensity | `intensity` × 2^`exposure`, no normalisation (as MoonRay's EnvLight). |
-| Orientation | The UsdLux / OpenEXR latlong convention, identical to MoonRay's EnvLight: +Y at the top row, the image centre facing +Z, a quarter from the left facing +X. The dome's full transform rotation is applied. |
+| Intensity | `intensity` × 2^`exposure`, no normalisation. |
+| Orientation | The UsdLux / OpenEXR latlong convention: +Y at the top row, the image centre facing +Z, a quarter from the left facing +X. The dome's full transform rotation is applied. |
 | Pole axis | See below. |
 | No texture | The dome's constant colour. |
 | No DomeLight | A procedural sky (**Sky intensity** in the GUI). |
@@ -90,8 +90,8 @@ option chooses the behaviour:
 
 | Setting | Behaviour |
 |---|---|
-| **Y** (default) | The pole stays on the dome's +Y axis, whatever the stage's up axis. This matches the MoonRay reference renders this project is validated against. |
-| **Auto** | The USD spec: `DomeLight_1` with `poleAxis` "Z", or "scene" on a Z-up stage, is rotated so its pole is +Z (USD's `OrientToStageUpAxis` correction). |
+| **Y** (default in `rray`) | The pole stays on the dome's +Y axis, whatever the stage's up axis. This matches the reference renders this project is validated against. |
+| **Auto** (default in the GUI) | The USD spec: `DomeLight_1` with `poleAxis` "Z", or "scene" on a Z-up stage, is rotated so its pole is +Z (USD's `OrientToStageUpAxis` correction). |
 | **Z** | Always rotate the pole to +Z. |
 
 Set it with **USD: dome pole** in the GUI (applies on load / reload) or `-dome-pole` on the

@@ -38,7 +38,7 @@ the mip level:
 
 **Anisotropic filtering:** when the footprint is stretched (a floor at a grazing angle), the
 lookup takes several trilinear **probes** along its long axis and averages them, with the mip
-level chosen by the short axis, as OpenImageIO does for Arnold. The number of probes is the
+level chosen by the short axis, as OpenImageIO does. The number of probes is the
 footprint's anisotropy, capped by **Max anisotropy** / `-texture-aniso` (default 8). 1 gives a
 single isotropic trilinear lookup sized by the footprint's area-equivalent width (the geometric
 mean of the two axes). Round footprints, and everything after a rough bounce (ray cones), always
@@ -49,7 +49,7 @@ along one axis or alias along the other. Images without stored mips use their fu
 ## Texture cache
 
 Tiled, mipmapped **OpenEXRs** and **`.tx` files** (OpenImageIO's tiled TIFFs, as written by
-`maketx`) work like Arnold's texture system with OpenImageIO's ImageCache: nothing but the header
+`maketx`) work like OpenImageIO's ImageCache: nothing but the header
 is read up front, and during rendering **only the tiles and mip levels lookups actually touch**
 are read and decompressed.
 

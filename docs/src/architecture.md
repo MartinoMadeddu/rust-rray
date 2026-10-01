@@ -17,23 +17,23 @@ shading programs and a light set, which is what the USD translation produces.
 
 `rray-shade` is kept separate so the executor has no renderer or MaterialX dependencies.
 Textures are reached through a trait the renderer implements, and outputs are named, so a
-different front end could produce or run programs. MoonRay splits its rendering libraries from `hdMoonray` the
-same way. Another scene format (Alembic, MaterialX documents) would be a sibling of `rray-usd`.
+different front end could produce or run programs. Another scene format (Alembic, MaterialX
+documents) would be a sibling of `rray-usd`.
 
 ## `rray-render` modules
 
-| Module | Contents | MoonRay analogue |
-|---|---|---|
-| `geom/` | `Geom` / `Part` (authoring geometry), `curves`, `subdiv`, `Blas`, instances, the render `Scene`, OBJ/STL loaders, demo scene | `geom` |
-| `accel/` | Compact BVH (32-byte nodes, multi-primitive leaves) and allocation-free traversal | `rt` (Embree) |
-| `camera.rs` | `View` (renderer camera) and the orbit `Camera` controller | `rndr` camera |
-| `shading/` | `ShadingPoint` and `PathState` (`point.rs`), OpenPBR `Material`, the lobe stack (`openpbr.rs`), the general layered BSDF for MaterialX closure trees (`layered.rs`), lobes (`microfacet`, `fresnel`, `diffuse`, `fuzz`), albedo `tables`, `network` (a compiled `rray-shade` program bound to OpenPBR parameters, plus its textures), procedural `maps` | `shading` + material shaders |
-| `texturing/` | Image decoding, textures (UDIM, mips), tiled EXR and `.tx` reads (`tiled.rs`, the TIFF reader in `tiff.rs`), the tile cache with its memory budget (`tilecache.rs`), anisotropic filtering, parallel loading | `texturing` |
-| `lights/` | `LightSet`, light `shapes`, the light `bvh`, `environment` maps | `pbr/light` |
-| `sampling/` | `PathSampler` with fixed dimensions; Random and Z-Sobol | `pbr` samplers |
-| `integrator/` | `Tracer`: shared state and two-level traversal (`mod.rs`), the path tracer (`path.rs`), viewport shading (`viewport.rs`) | `pbr` integrator |
-| `render/` | `RenderSettings`, `RenderJob` / `RenderOutput`, the bucket/scanline driver | `rndr` |
-| `film/` | Bucket framebuffer (`ProgressImage`), display transform, EXR/PNG output | film / output |
+| Module | Contents |
+|---|---|
+| `geom/` | `Geom` / `Part` (authoring geometry), `curves`, `subdiv`, `Blas`, instances, the render `Scene`, OBJ/STL loaders, demo scene |
+| `accel/` | Compact BVH (32-byte nodes, multi-primitive leaves) and allocation-free traversal |
+| `camera.rs` | `View` (renderer camera) and the orbit `Camera` controller |
+| `shading/` | `ShadingPoint` and `PathState` (`point.rs`), OpenPBR `Material`, the lobe stack (`openpbr.rs`), the general layered BSDF for MaterialX closure trees (`layered.rs`), lobes (`microfacet`, `fresnel`, `diffuse`, `fuzz`), albedo `tables`, `network` (a compiled `rray-shade` program bound to OpenPBR parameters, plus its textures), procedural `maps` |
+| `texturing/` | Image decoding, textures (UDIM, mips), tiled EXR and `.tx` reads (`tiled.rs`, the TIFF reader in `tiff.rs`), the tile cache with its memory budget (`tilecache.rs`), anisotropic filtering, parallel loading |
+| `lights/` | `LightSet`, light `shapes`, the light `bvh`, `environment` maps |
+| `sampling/` | `PathSampler` with fixed dimensions; Random and Z-Sobol |
+| `integrator/` | `Tracer`: shared state and two-level traversal (`mod.rs`), the path tracer (`path.rs`), viewport shading (`viewport.rs`) |
+| `render/` | `RenderSettings`, `RenderJob` / `RenderOutput`, the bucket/scanline driver |
+| `film/` | Bucket framebuffer (`ProgressImage`), display transform, EXR/PNG output |
 
 ## `rray-mtlx` modules
 
@@ -107,7 +107,7 @@ loading worker.
 
 ## Curve primitives
 
-Curves follow the layout MoonRay and Embree use for production grooms:
+Curves follow the layout Embree uses for production grooms:
 
 | Data | Size | Notes |
 |---|---|---|
@@ -209,30 +209,30 @@ The same code serves the top level and every BLAS; callers supply the leaf test 
 Everything known about a shaded hit is collected once, in a **`ShadingPoint`**
 (`rray-render/src/shading/point.rs`), built by the integrator at the closest hit. BSDF
 preparation, shading programs, lights and (soon) AOVs all read it; programs get a read-only view.
-The naming follows OSL and Arnold's `AtShaderGlobals`; the split between traversal and shading
-data follows MoonRay's `Intersection` → `shading::State`.
+Field names follow OSL conventions (`P`, `N`, `Ng`, `dPdu`, …). Traversal produces only a compact
+intersection; the full shading point is built once per shaded hit.
 
-| Field | Arnold | Meaning |
-|---|---|---|
-| `P`, `Po` | `P`, `Po` | hit position in world and object space |
-| `N` | `N` | final shading normal (after normal maps and adaptation), facing the viewer |
-| `Ns` | `Ns` | smooth interpolated normal, before normal maps |
-| `Ng` | `Ng` | geometric normal, facing the viewer |
-| `tangent`, `bitangent` | — | unit UV frame, orthonormal to `N` (mirrored UVs keep their handedness) |
-| `dPdu`, `dPdv` | `dPdu`, `dPdv` | unnormalized UV derivatives |
-| `uv` | `u`, `v` | primary texture coordinates |
-| `bu`, `bv` | `bu`, `bv` | barycentrics in the primitive |
-| `uv_density`, `uv_footprint` | — | UV units per world unit; texture footprint in UV units (selects the mip level) |
-| `dPdx`, `dPdy`, `dNdx`, `dNdy` | same | derivatives with respect to the image (exact from ray differentials on camera and specular paths, else from the ray cone; `diff_exact` says which) |
-| `dudx`, `dudy`, `dvdx`, `dvdy` | same | UV derivatives, the texture footprint's two axes |
-| `Ro`, `Rd`, `Rl` | `Ro`, `Rd`, `Rl` | ray origin, unit direction, hit distance |
-| `front` | — | the ray hit the outside (MoonRay `isEntering`) |
-| `instance` | `Op` | stable instance id: a plain object's id, or `INSTANCED \| n` for the n-th USD instance (unaffected by BVH reordering) |
-| `geometry`, `part`, `primitive` | `fi` | BLAS index, part within it (prim / material chunk), primitive within it |
-| `surf` | — | material slot, or the helper ground plane |
-| `object_to_world`, `world_to_object` | `M`, `Minv` | the instance's transforms |
+| Field | Meaning |
+|---|---|
+| `P`, `Po` | hit position in world and object space |
+| `N` | final shading normal (after normal maps and adaptation), facing the viewer |
+| `Ns` | smooth interpolated normal, before normal maps |
+| `Ng` | geometric normal, facing the viewer |
+| `tangent`, `bitangent` | unit UV frame, orthonormal to `N` (mirrored UVs keep their handedness) |
+| `dPdu`, `dPdv` | unnormalized UV derivatives |
+| `uv` | primary texture coordinates |
+| `bu`, `bv` | barycentrics in the primitive |
+| `uv_density`, `uv_footprint` | UV units per world unit; texture footprint in UV units (selects the mip level) |
+| `dPdx`, `dPdy`, `dNdx`, `dNdy` | derivatives with respect to the image (exact from ray differentials on camera and specular paths, else from the ray cone; `diff_exact` says which) |
+| `dudx`, `dudy`, `dvdx`, `dvdy` | UV derivatives, the texture footprint's two axes |
+| `Ro`, `Rd`, `Rl` | ray origin, unit direction, hit distance |
+| `front` | the ray hit the outside of the surface |
+| `instance` | stable instance id: a plain object's id, or `INSTANCED \| n` for the n-th USD instance (unaffected by BVH reordering) |
+| `geometry`, `part`, `primitive` | BLAS index, part within it (prim / material chunk), primitive within it |
+| `surf` | material slot, or the helper ground plane |
+| `object_to_world`, `world_to_object` | the instance's transforms |
 
-Field names follow OSL / Arnold capitalisation (`P`, `N`, `dPdx`, …), so the struct carries
+Field names follow OSL capitalisation (`P`, `N`, `dPdx`, …), so the struct carries
 `#[allow(non_snake_case)]`.
 
 Path-level data lives in **`PathState`**, carried from bounce to bounce:

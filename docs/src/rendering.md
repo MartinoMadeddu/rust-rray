@@ -157,8 +157,8 @@ smooth vertex normals, so meshes without UVs work too).
   refraction (PBRT-v3's formulas). The relative IOR is recovered from the refracted direction
   itself (Snell's law), so any BSDF works. Cutout pass-throughs keep them too.
 - **Non-specular bounces:** the differential is dropped and the **ray cone** takes over. It
-  widens with distance and with each rough bounce and gives an isotropic footprint. PBRT-v4,
-  Cycles and Arnold similarly stop tracking exact differentials after rough bounces, where they
+  widens with distance and with each rough bounce and gives an isotropic footprint. PBRT-v4 and
+  Cycles similarly stop tracking exact differentials after rough bounces, where they
   would spread too fast to mean anything.
 - **Fallbacks:** curves, spheres, grazing tangent-plane hits and degenerate UVs use the cone (a
   zero footprint would otherwise select the finest mip level).

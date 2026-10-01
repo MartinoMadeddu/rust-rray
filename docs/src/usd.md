@@ -53,7 +53,7 @@ projected onto the limit surface, so low levels already give the smooth shape.
 
 Each tagged mesh gets its own level. There is no scene-wide level:
 
-1. **Authored:** `primvars:rray:subdivLevel`, or Arnold's `primvars:arnold:subdiv_iterations`,
+1. **Authored:** `primvars:rray:subdivLevel`, or `primvars:arnold:subdiv_iterations` (a common exporter convention),
    which production files often already carry.
 2. **Adaptive**, when nothing is authored: the level that brings the mesh closest to about 20,000
    refined faces (each level multiplies faces by about 4), clamped to 1–3.
@@ -81,7 +81,7 @@ The import notes report how many meshes were subdivided, at which levels, and th
 ### Curves
 
 `BasisCurves` render as native curve primitives: no tessellation into triangles, and no conversion
-at import. As in MoonRay and Embree, control vertices are stored once in their **native basis** as
+at import. As in Embree, control vertices are stored once in their **native basis** as
 `[x, y, z, radius]` (16 bytes each). Each segment is a 16-byte record pointing at its window of
 vertices, converted to Bézier only while a ray tests it. Long, thin segments get up to 3 BVH pieces
 for tighter bounds, all referencing the same vertices.
