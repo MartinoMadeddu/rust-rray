@@ -26,6 +26,8 @@ impl<'a> Tracer<'a> {
         let mut cutouts = 0;
         // Path state: ray type, depths by lobe class, ray cone, non-specular bounce seen
         let mut path = PathState::camera(self.pixel_spread, diff);
+        // Product of η² over refractions so far (Russian roulette, PBRT-v4's etaScale)
+        let mut eta_scale = 1.0f32;
         // Alpha: did the camera ray land on a (non-cutout) surface?
         let mut covered = false;
 
@@ -148,8 +150,9 @@ impl<'a> Tracer<'a> {
                 terminal = true;
             }
 
-            let [u1, u2] = ps.get2(dim::BSDF);
-            let Some(sample) = bsdf.sample([ps.get1(dim::LOBE), u1, u2, ps.get1(dim::REFRACT)]) else { break };
+            // Lobe choice, direction and refraction choice (one jointly stratified
+            // 4D point with the Z-Sobol 4D sampler)
+            let Some(sample) = bsdf.sample(ps.bsdf_sample()) else { break };
             // A sampled direction on opposite sides of the shading and geometric
             // normals would pass through the surface: end the path
             if !Self::consistent(&h, &sample.wi) {
@@ -157,6 +160,10 @@ impl<'a> Tracer<'a> {
             }
             prev = Some((h.P, h.N));
             throughput = throughput.component_mul(&sample.weight);
+            // Refraction scales radiance by 1/η²; roulette compensates (PBRT's etaScale)
+            if sample.transmitted {
+                eta_scale *= sample.eta * sample.eta;
+            }
             last_pdf = sample.pdf;
             // Secondary rays see textures through wider cones (cheap ray-cone heuristic)
             path.cone_spread += if sample.pdf < 50.0 { 0.2 } else { self.pixel_spread };
@@ -172,12 +179,28 @@ impl<'a> Tracer<'a> {
             path.bounce(sample.lobe, sample.specular);
 
             // Russian roulette (not needed for the final, emission-only ray)
-            if path.depth >= 3 && !terminal {
-                let q = throughput.max().clamp(0.05, 0.95);
-                if ps.get1(dim::RR) > q {
-                    break;
+            if !terminal {
+                if self.s.legacy_roulette {
+                    if path.depth >= 3 {
+                        let q = throughput.max().clamp(0.05, 0.95);
+                        if ps.get1(dim::RR) > q {
+                            break;
+                        }
+                        throughput /= q;
+                    }
+                } else if path.depth > 1 {
+                    // PBRT-v4: survive with probability max(throughput · etaScale) when that's
+                    // below 1; bright paths always continue, and refraction's radiance scaling
+                    // doesn't make paths inside glass die early
+                    let rr = (throughput * eta_scale).max();
+                    if rr < 1.0 {
+                        let q = (1.0 - rr).max(0.0);
+                        if ps.get1(dim::RR) < q {
+                            break;
+                        }
+                        throughput /= 1.0 - q;
+                    }
                 }
-                throughput /= q;
             }
             if !throughput.iter().all(|x| x.is_finite()) {
                 break;
@@ -217,8 +240,8 @@ impl<'a> Tracer<'a> {
         if self.lights.local_count() > 0 {
             let n_ls = self.s.light_samples.max(1);
             for k in 0..n_ls {
-                let us = ps.get1(dim::LIGHTS + 3 * k);
-                let u = ps.get2(dim::LIGHTS + 3 * k + 1);
+                // Light pick and position on it (jointly stratified with Z-Sobol 4D)
+                let (us, u) = ps.light_sample(k);
                 let Some(ls) = self.lights.sample_local(&h.P, &h.N, us, u) else { continue };
                 if !Self::consistent(h, &ls.wi) {
                     continue;

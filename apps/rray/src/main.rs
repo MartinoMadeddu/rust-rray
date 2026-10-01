@@ -31,7 +31,9 @@ Options:
     -res d                  Resolution divisor (e.g. 2 renders at half size).
     -spp n                  Samples per pixel (default 16).
     -max-depth n            Maximum path depth (default 4).
-    -sampler name           zsobol (default) or random.
+    -sampler name           zsobol (default), zsobol4d (joint 4D stratification per bounce
+                            and light sample) or random.
+    -legacy-rr              Previous Russian roulette (for comparisons; default is PBRT-v4's).
     -filter name            Pixel filter: box (default) or mitchell.
     -filter-width w         Filter width in pixels (default: box 1, mitchell 4).
     -texture-footprint px   Texture footprint at camera hits in pixels (default 1; smaller is
@@ -82,6 +84,7 @@ struct Args {
     use_dome: bool,
     dome_rotate: f32,
     regularize: bool,
+    legacy_rr: bool,
     clamp: Option<f32>,
     compare: Option<PathBuf>,
     diff: Option<(PathBuf, PathBuf)>,
@@ -113,6 +116,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         use_dome: true,
         dome_rotate: 0.0,
         regularize: true,
+        legacy_rr: false,
         clamp: None,
         compare: None,
         diff: None,
@@ -144,8 +148,9 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-sampler" => {
                 a.sampler = match value(&mut it, "-sampler")?.to_ascii_lowercase().as_str() {
                     "zsobol" | "z-sobol" => SamplerKind::ZSobol,
+                    "zsobol4d" | "z-sobol-4d" | "zsobol-4d" => SamplerKind::ZSobol4D,
                     "random" => SamplerKind::Random,
-                    other => return Err(format!("-sampler: unknown sampler `{other}` (zsobol, random)")),
+                    other => return Err(format!("-sampler: unknown sampler `{other}` (zsobol, zsobol4d, random)")),
                 }
             }
             "-filter" => {
@@ -174,6 +179,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-no-dome" => a.use_dome = false,
             "-no-curves" => a.import_curves = false,
             "-no-regularize" => a.regularize = false,
+            "-legacy-rr" => a.legacy_rr = true,
             "-clamp" => a.clamp = Some(num(value(&mut it, "-clamp")?, "-clamp")?),
             "-compare" => a.compare = Some(value(&mut it, "-compare")?.into()),
             "-diff" => {
@@ -312,6 +318,7 @@ fn main() -> ExitCode {
     let mut settings = session.settings_for(base);
     settings.env_rotation += args.dome_rotate;
     settings.regularize = args.regularize;
+    settings.legacy_roulette = args.legacy_rr;
     if let Some(c) = args.clamp {
         settings.clamp = c.max(0.0);
     }

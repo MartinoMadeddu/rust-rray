@@ -99,6 +99,10 @@ pub struct BsdfSample {
     pub specular: bool,
     /// Class of the lobe the direction was sampled from (ray type, path depths)
     pub lobe: LobeClass,
+    /// Relative IOR (η_t / η_i) of a refraction; 1 for reflection and for
+    /// transmission without bending. Radiance is scaled by 1/η² across a
+    /// refraction, which Russian roulette compensates for
+    pub eta: f32,
 }
 
 pub struct OpenPbrBsdf {
@@ -419,12 +423,12 @@ impl OpenPbrBsdf {
     /// Importance-sample an incident direction. `u` = four uniform random numbers.
     pub fn sample(&self, u: [f32; 4]) -> Option<BsdfSample> {
         if let Some(l) = &self.layered {
-            let (wi, specular, lobe) = l.sample(u)?;
+            let (wi, specular, lobe, eta) = l.sample(u)?;
             let (f, pdf) = (l.eval(&wi), l.pdf(&wi));
             if !(pdf > 0.0) || !f.iter().all(|x| x.is_finite()) || f.max() <= 0.0 {
                 return None;
             }
-            return Some(BsdfSample { wi: self.frame.to_world(&wi).normalize(), weight: f / pdf, pdf, transmitted: wi.z < 0.0, specular, lobe });
+            return Some(BsdfSample { wi: self.frame.to_world(&wi).normalize(), weight: f / pdf, pdf, transmitted: wi.z < 0.0, specular, lobe, eta });
         }
         if self.n_lobes == 0 {
             return None;
@@ -455,7 +459,8 @@ impl OpenPbrBsdf {
             Kind::Translucent if wi.z < 0.0 => LobeClass::Transmission,
             _ => LobeClass::Glossy,
         };
-        Some(BsdfSample { wi: self.frame.to_world(&wi).normalize(), weight: f / pdf, pdf, transmitted: wi.z < 0.0, specular, lobe })
+        let eta = if matches!(kind, Kind::Translucent) && wi.z < 0.0 && !self.thin_walled { self.eta } else { 1.0 };
+        Some(BsdfSample { wi: self.frame.to_world(&wi).normalize(), weight: f / pdf, pdf, transmitted: wi.z < 0.0, specular, lobe, eta })
     }
 
     // ------------------------------------------------------------------

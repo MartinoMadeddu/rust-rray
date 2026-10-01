@@ -73,7 +73,7 @@ Options use single-dash style (`--long` also works; `_` and `-` are interchangea
 | `-frame n` | USD time code. Default: the frame number in the output name (`name.1001.exr`), else the stage start |
 | `-size W H` / `-res d` | resolution (default: RenderSettings `resolution`, else 1280 720) / resolution divisor |
 | `-spp n` / `-max-depth n` | samples per pixel (16) / path depth (4) |
-| `-sampler zsobol\|random` | sample generator |
+| `-sampler zsobol\|zsobol4d\|random` / `-legacy-rr` | sample generator / previous Russian roulette (for comparisons) |
 | `-filter box\|mitchell` / `-filter-width w` | pixel reconstruction filter (default box 1 px; mitchell 4 px) |
 | `-clamp v` / `-no-regularize` | indirect firefly clamp (default 20, 0 = off) / disable path regularization |
 | `-texture-cache MB` | texture tile cache budget (default 2048); tiled EXR / `.tx` are read on demand |
@@ -428,6 +428,9 @@ show the same per camera ray.
   - **Z-Sobol** (default) is Z sampling after Ahmed & Wonka 2020, following pbrt-v4's
     `ZSobolSampler`: Morton-ordered pixels with per-digit random permutations index an
     Owen-scrambled Sobol sequence. Error is lower and spreads as blue-noise-like grain.
+  - **Z-Sobol 4D** keeps the Z ordering but draws each bounce's lobe choice, direction and
+    refraction choice (and each light sample's pick and position) as one jointly stratified 4D
+    Sobol point.
   - **Random** is the independent baseline.
   - Switch between them in Render settings to compare.
 - **Buckets:** final renders (Viewport and Render) are cut into buckets (16–128 px, default 32)
@@ -491,7 +494,8 @@ A unidirectional path tracer:
   clamp** / `-clamp`); direct lighting and highlights never are.
 - **Shading normals:** light and BSDF samples must be on the same side of the shading and
   geometric normals, and the shading normal is adapted at grazing views (Keller et al. 2017).
-- **Russian roulette** after 3 bounces; **Max bounces** limits path length.
+- **Russian roulette** as in PBRT-v4 (throughput-driven from the second bounce, corrected for
+  refraction; `-legacy-rr` for the old rule); **Max bounces** limits path length.
 - **`ShadingPoint` / `PathState`:** one record of everything known at a hit (P, Po, N, Ns, Ng,
   UV frame, dPdu, dPdx, dNdx, dudx …, ray, ids, transforms), and the path's ray type, depths per
   lobe class and ray differential. These feed shading programs and, next, AOVs.

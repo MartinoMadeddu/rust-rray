@@ -371,8 +371,9 @@ impl Layered {
     }
 
     /// Sample a lobe by probability, then a direction from it. Returns the local
-    /// direction, whether the chosen lobe is near-specular, and its class.
-    pub fn sample(&self, u: [f32; 4]) -> Option<(V3, bool, LobeClass)> {
+    /// direction, whether the chosen lobe is near-specular, its class, and the
+    /// relative IOR of a refraction (1 otherwise).
+    pub fn sample(&self, u: [f32; 4]) -> Option<(V3, bool, LobeClass, f32)> {
         if self.n == 0 {
             return None;
         }
@@ -398,7 +399,11 @@ impl Layered {
             _ if wi.z < 0.0 => LobeClass::Transmission,
             _ => LobeClass::Glossy,
         };
-        Some((wi, specular, class))
+        let eta = match kind {
+            Kind::Dielectric { eta, .. } if wi.z < 0.0 => *eta,
+            _ => 1.0,
+        };
+        Some((wi, specular, class, eta))
     }
 
     fn lobe_eval(kind: &Kind, wo: &V3, wi: &V3) -> V3 {

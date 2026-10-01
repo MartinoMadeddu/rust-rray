@@ -90,6 +90,9 @@ pub struct RenderSettings {
     pub clamp: f32,
     /// Path regularization: roughen near-specular lobes after a non-specular bounce
     pub regularize: bool,
+    /// The previous Russian roulette (survival = max throughput clamped to
+    /// [0.05, 0.95] from depth 3) instead of PBRT-v4's (for comparisons)
+    pub legacy_roulette: bool,
 
     pub heatmap_max: u32,
     /// Sample generator
@@ -131,6 +134,7 @@ impl Default for RenderSettings {
             display_primvar: String::new(),
             clamp: 20.0,
             regularize: true,
+            legacy_roulette: false,
             heatmap_max: 64,
             sampler: SamplerKind::ZSobol,
             bucket_size: 32,

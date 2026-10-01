@@ -148,12 +148,12 @@ impl App {
         );
         ui.horizontal(|ui| {
             ui.label("Sampler");
-            for kind in [SamplerKind::ZSobol, SamplerKind::Random] {
+            for kind in [SamplerKind::ZSobol, SamplerKind::ZSobol4D, SamplerKind::Random] {
                 ui.selectable_value(&mut self.settings.sampler, kind, kind.label());
             }
         })
         .response
-        .on_hover_text("Z-Sobol: Z-ordered Owen-scrambled Sobol (Ahmed & Wonka 2020, as in pbrt-v4). Random: independent samples (baseline).");
+        .on_hover_text("Z-Sobol: Z-ordered Owen-scrambled Sobol (Ahmed & Wonka 2020, as in pbrt-v4), 2D pairs padded independently.\nZ-Sobol 4D: the same, but each bounce's lobe choice, direction and refraction choice (and each light sample's pick and position) are one jointly stratified 4D point.\nRandom: independent samples (baseline).");
         ui.horizontal(|ui| {
             ui.label("Pixel filter");
             for f in [PixelFilter::Box, PixelFilter::Mitchell] {

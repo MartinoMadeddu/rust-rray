@@ -49,6 +49,35 @@ fn fast_owen(mut v: u32, seed: u32) -> u32 {
     v.reverse_bits()
 }
 
+const SOBOL_DIM2: [u32; 32] = [
+    0x80000000, 0xc0000000, 0x60000000, 0x90000000, 0xe8000000, 0x5c000000, 0x8e000000, 0xc5000000,
+    0x68800000, 0x9cc00000, 0xee600000, 0x55900000, 0x80680000, 0xc09c0000, 0x60ee0000, 0x90550000,
+    0xe8808000, 0x5cc0c000, 0x8e606000, 0xc5909000, 0x6868e800, 0x9c9c5c00, 0xeeee8e00, 0x5555c500,
+    0x8000e880, 0xc0005cc0, 0x60008e60, 0x9000c590, 0xe8006868, 0x5c009c9c, 0x8e00eeee, 0xc5005555,
+];
+const SOBOL_DIM3: [u32; 32] = [
+    0x80000000, 0xc0000000, 0x20000000, 0x50000000, 0xf8000000, 0x74000000, 0xa2000000, 0x93000000,
+    0xd8800000, 0x25400000, 0x59e00000, 0xe6d00000, 0x78080000, 0xb40c0000, 0x82020000, 0xc3050000,
+    0x208f8000, 0x51474000, 0xfbea2000, 0x75d93000, 0xa0858800, 0x914e5400, 0xdbe79e00, 0x25db6d00,
+    0x58800080, 0xe54000c0, 0x79e00020, 0xb6d00050, 0x800800f8, 0xc00c0074, 0x200200a2, 0x50050093,
+];
+
+/// Sobol dimensions 2 or 3 (Joe–Kuo direction numbers; verified against SciPy).
+#[inline]
+fn sobol_table(index: u64, table: &[u32; 32]) -> u32 {
+    let mut v = 0u32;
+    let mut a = index;
+    let mut k = 0;
+    while a != 0 && k < 32 {
+        if a & 1 != 0 {
+            v ^= table[k];
+        }
+        a >>= 1;
+        k += 1;
+    }
+    v
+}
+
 /// First two Sobol dimensions: van der Corput and the Pascal-matrix dimension.
 #[inline]
 fn sobol(index: u64, dim: u32) -> u32 {
@@ -120,5 +149,21 @@ impl ZSobol {
         let index = self.sample_index(morton, dimension);
         let h = self.dim_hash(dimension);
         [to_unit(fast_owen(sobol(index, 0), h as u32)), to_unit(fast_owen(sobol(index, 1), (h >> 32) as u32))]
+    }
+
+    /// One 4D point: Sobol dimensions 0–3 of the same shuffled index, each
+    /// Owen-scrambled, so the four values are stratified jointly (Burley 2020's
+    /// 4D padding, with Z-ordering for blue-noise error). Dimensions 0–1 have the
+    /// best 2D distribution: put the main 2D decision there.
+    pub fn get4(&self, morton: u64, dimension: u32) -> [f32; 4] {
+        let index = self.sample_index(morton, dimension);
+        let h = self.dim_hash(dimension);
+        let h2 = mix_bits(h ^ 0x9e37_79b9_7f4a_7c15);
+        [
+            to_unit(fast_owen(sobol(index, 0), h as u32)),
+            to_unit(fast_owen(sobol(index, 1), (h >> 32) as u32)),
+            to_unit(fast_owen(sobol_table(index, &SOBOL_DIM2), h2 as u32)),
+            to_unit(fast_owen(sobol_table(index, &SOBOL_DIM3), (h2 >> 32) as u32)),
+        ]
     }
 }

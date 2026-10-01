@@ -43,7 +43,8 @@ cargo install --path apps/rray
 |---|---|---|
 | `-spp n` | Samples per pixel. | `16` |
 | `-max-depth n` | Maximum path depth (bounces). | `4` |
-| `-sampler name` | `zsobol` (Z-ordered Sobol, lower noise) or `random`. | `zsobol` |
+| `-sampler name` | `zsobol` (Z-ordered Sobol), `zsobol4d` (joint 4D stratification per bounce and light sample) or `random`. See [Sampling](rendering.md#sampling). | `zsobol` |
+| `-legacy-rr` | Previous Russian roulette, for comparisons. | off |
 | `-filter name` | Pixel filter: `box` or `mitchell` (see [Pixel filtering](rendering.md#pixel-filtering)). | `box` |
 | `-filter-width w` | Filter width in pixels. | box 1, mitchell 4 |
 | `-texture-cache MB` | Texture tile cache budget; tiled EXRs are read on demand (see [Texture cache](textures.md#texture-cache)). | `2048` |

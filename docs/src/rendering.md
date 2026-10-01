@@ -12,7 +12,11 @@ Full renders use a **unidirectional path tracer**:
   from an **MIS-compensated** distribution (see [Noise reduction](#noise-reduction)).
 - **BSDF sampling** of the OpenPBR lobe stack to continue the path; lobes are picked by estimated
   albedo and MIS-combined.
-- **Russian roulette** after three bounces; **Max bounces** / `-max-depth` caps path length.
+- **Russian roulette** (PBRT-v4): from the second bounce, a path whose throughput has dropped
+  below 1 survives with probability equal to that throughput. Paths with throughput ≥ 1 always
+  continue, and the throughput is corrected for refraction (radiance scales by 1/η² across a
+  refraction), so paths inside glass don't die early. `-legacy-rr` restores the previous rule
+  for comparisons. **Max bounces** / `-max-depth` caps path length.
   At the last vertex the BSDF is still sampled and that one ray traced, collecting only what it
   sees directly (environment, area lights, emission). That completes the MIS of the vertex's
   light sampling, whose weights expect a BSDF-sampled partner. `-max-depth 0` therefore gives
@@ -110,8 +114,14 @@ roulette, and each light and environment sample. Branching can't shift the seque
 
 | Sampler | Description |
 |---|---|
-| **Z-Sobol** (default) | Z sampling (Ahmed & Wonka 2020) as in pbrt-v4's `ZSobolSampler`: pixels in Morton order with per-digit random permutations index an Owen-scrambled Sobol sequence. Lower error at the same sample count, spread as fine blue-noise grain. |
+| **Z-Sobol** (default) | Z sampling (Ahmed & Wonka 2020) as in pbrt-v4's `ZSobolSampler`: pixels in Morton order with per-digit random permutations index an Owen-scrambled Sobol sequence. Lower error at the same sample count, spread as fine blue-noise grain. Each 2D decision is well stratified, but separate decisions are combined at random ("padded"). |
+| **Z-Sobol 4D** | The same Z ordering, but the decisions of one bounce (lobe choice, 2D direction, refraction choice) and of one light sample (light pick, 2D position) come from **one 4D Owen-scrambled Sobol point**, so they're stratified jointly (4D padding as in Burley 2020, *Practical Hash-based Owen Scrambling*). Directions use Sobol dimensions 0–1, the best 2D projection. |
 | **Random** | Independent samples: the baseline, for comparison. |
+
+On a test integrand shaped like one bounce (a lobe choice between a glossy and a diffuse lobe, a
+Fresnel refraction split), Z-Sobol 4D gave 23 % (16 spp), 38 % (64 spp) and 58 % (256 spp) lower
+RMSE than Z-Sobol. Real scenes gain less, since visibility and multiple bounces dilute it; measure
+with [`-compare`](#measuring-noise) and switch per scene (**Sampler** / `-sampler`).
 
 ## Pixel filtering
 

@@ -11,7 +11,12 @@
 //! * [`SamplerKind::ZSobol`]: Z sampling (Ahmed & Wonka 2020) as in pbrt-v4's
 //!   `ZSobolSampler`: Morton-ordered pixels with per-digit random permutations
 //!   (hierarchical shuffling) indexing an Owen-scrambled Sobol sequence. Lower
-//!   error, spread as blue-noise-like grain across the image.
+//!   error, spread as blue-noise-like grain across the image. Each 2D pair is
+//!   padded independently.
+//! * [`SamplerKind::ZSobol4D`]: the same Z ordering, but the decisions of one
+//!   bounce (lobe choice, 2D direction, refraction choice) and of one light
+//!   sample (light pick, 2D position) come from one **4D** Owen-scrambled Sobol
+//!   point, so they're stratified jointly instead of combined at random.
 //!
 //! Progressive rendering later only needs to call [`PathSampler::new`] with
 //! increasing sample indices; Z++ temporal ordering plugs into the Z index.
@@ -24,6 +29,7 @@ pub use zsobol::ZSobol;
 pub enum SamplerKind {
     Random,
     ZSobol,
+    ZSobol4D,
 }
 
 impl SamplerKind {
@@ -31,6 +37,7 @@ impl SamplerKind {
         match self {
             SamplerKind::Random => "Random",
             SamplerKind::ZSobol => "Z-Sobol",
+            SamplerKind::ZSobol4D => "Z-Sobol 4D",
         }
     }
 }
@@ -115,7 +122,37 @@ impl<'a> PathSampler<'a> {
         let d = self.dimension(slot);
         match self.setup.kind {
             SamplerKind::Random => hash_f32(self.setup.seed, self.x, self.y, self.index, d),
-            SamplerKind::ZSobol => self.setup.zsobol.get1(self.morton, d),
+            SamplerKind::ZSobol | SamplerKind::ZSobol4D => self.setup.zsobol.get1(self.morton, d),
+        }
+    }
+
+    /// The numbers for one BSDF sample: [lobe choice, direction u, direction v,
+    /// refraction choice]. Z-Sobol 4D draws them as one jointly stratified 4D
+    /// point (direction in its best 2D projection); the other samplers use the
+    /// same separate dimensions as always.
+    #[inline]
+    pub fn bsdf_sample(&mut self) -> [f32; 4] {
+        match self.setup.kind {
+            SamplerKind::ZSobol4D => {
+                let g = self.setup.zsobol.get4(self.morton, self.dimension(dim::BSDF));
+                [g[2], g[0], g[1], g[3]]
+            }
+            _ => {
+                let [u1, u2] = self.get2(dim::BSDF);
+                [self.get1(dim::LOBE), u1, u2, self.get1(dim::REFRACT)]
+            }
+        }
+    }
+
+    /// The numbers for light sample `k`: (light pick, position on the light).
+    #[inline]
+    pub fn light_sample(&mut self, k: u32) -> (f32, [f32; 2]) {
+        match self.setup.kind {
+            SamplerKind::ZSobol4D => {
+                let g = self.setup.zsobol.get4(self.morton, self.dimension(dim::LIGHTS + 3 * k));
+                (g[2], [g[0], g[1]])
+            }
+            _ => (self.get1(dim::LIGHTS + 3 * k), self.get2(dim::LIGHTS + 3 * k + 1)),
         }
     }
 
@@ -131,7 +168,7 @@ impl<'a> PathSampler<'a> {
                 hash_f32(self.setup.seed, self.x, self.y, self.index, d),
                 hash_f32(self.setup.seed, self.x, self.y, self.index, d + 1),
             ],
-            SamplerKind::ZSobol => self.setup.zsobol.get2(self.morton, d),
+            SamplerKind::ZSobol | SamplerKind::ZSobol4D => self.setup.zsobol.get2(self.morton, d),
         }
     }
 }
