@@ -37,7 +37,7 @@ use rray_render::lights::{self, LightDesc, LightKind, Shape, Shaping};
 use rray_mtlx as mtlx;
 use rray_render::shading::network::{Nv, Param, ShadingNetwork, NORMAL_OUTPUT};
 use rray_render::shading::Material;
-use rray_render::texturing::{self, AddressMode, Texture, TextureKey};
+use rray_render::texturing::{self, Texture, TextureKey};
 
 mod camera;
 mod curves;
@@ -58,10 +58,8 @@ pub use stage::load;
 pub use types::*;
 
 // Crate-internal helpers, visible to every module through `use crate::*`
-use gprims::*;
 use materials::*;
 use materialx::*;
-use mesh::*;
 use values::*;
 use xform::*;
 
@@ -88,11 +86,19 @@ struct Inherit {
 struct Batch {
     key: Option<String>,
     /// Geometry in the prim's local space (flat prims) or prototype space (inside prototypes)
-    part: Part,
+    part: PartSrc,
     /// Hierarchy node that owns this geometry (index into the tree being built)
     node: usize,
     /// Object→world placement for flat prims (row-major 3×4); None = already in place
     xform: Option<[f32; 12]>,
+}
+
+/// A batch's geometry: built, or a mesh still being built in parallel (resolved
+/// after the walk, in order, so results don't depend on scheduling).
+#[derive(Clone)]
+enum PartSrc {
+    Ready(Part),
+    Pending { job: u32, bucket: u32 },
 }
 
 /// Material keys (None = inherit from whatever instances it) and hierarchy nodes
@@ -136,6 +142,9 @@ struct Ctx<'s> {
     /// mesh / curve translation
     t_attr: std::cell::Cell<std::time::Duration>,
     t_mesh: std::time::Duration,
+    /// Parallel mesh building: total, and the part of it inside the walk
+    t_mesh_build: std::time::Duration,
+    t_mesh_build_in_walk: std::time::Duration,
     t_curve_read: std::time::Duration,
     t_curve_fill: std::time::Duration,
     time: Option<f64>,
@@ -146,7 +155,13 @@ struct Ctx<'s> {
     /// (prototype path, include root xform) -> local-space batches
     proto_cache: HashMap<(String, bool), Arc<ProtoData>>,
     /// Prototype geometry: per prototype, per part (local space)
-    proto_geoms: Vec<Vec<Part>>,
+    proto_geoms: Vec<Vec<PartSrc>>,
+    /// Meshes waiting to be built in parallel, their queued raw bytes, the next
+    /// job id, and finished parts by job id (one per material bucket)
+    mesh_queue: Vec<(u32, mesh::MeshJob)>,
+    mesh_queue_bytes: usize,
+    next_mesh_job: u32,
+    mesh_parts: Vec<Option<Vec<Part>>>,
     proto_names: Vec<String>,
     /// All bindings created while instancing (InstRef::binding indexes this)
     bindings: Vec<Binding>,

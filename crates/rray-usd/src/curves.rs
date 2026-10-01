@@ -295,6 +295,6 @@ impl<'s> Ctx<'s> {
         self.stats.curve_segments += part.curve_segments();
         self.count(part.primitive_count());
         let key = self.surface_key(prim, inh);
-        out.batches.push(Batch { key, part, node: self.cur_node, xform: place });
+        out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place });
     }
 }

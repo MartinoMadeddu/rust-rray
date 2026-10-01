@@ -229,14 +229,14 @@ plus estimates for:
 Every USD load reports where its time went, on the terminal and at the top of **Import notes**:
 
 ```text
-Load timing: open stage 3.10 s · translate 9.84 s (attribute reads 7.95 s, meshes 0.40 s,
-curves read 8.02 s + expand 0.61 s) · BLAS builds 2.20 s wall (…) · import total 15.30 s
+Load timing: open stage … s · translate … s (attribute reads … s, meshes … s read + … s
+built in parallel, curves read … s + expand … s) · BLAS builds … s wall (…) · import total … s
 ```
 
 | Phase | What it covers |
 |---|---|
 | open stage | `openusd` parsing the files and composing layers |
-| translate | the prim walk. *Attribute reads* is the time spent in `openusd` returning values (decoding arrays); *meshes* and *curves* are the per-type translators (curves split into reading/converting attributes and expanding vertices) |
+| translate | the prim walk plus parallel mesh building. *Attribute reads* is the time spent in `openusd` returning values (decoding arrays). *Meshes read* is the walk's share of mesh work (reading attributes, subsets, placement); *built in parallel* is subdivision, normals, triangulation and part building, run on all threads in chunks of ~256 MB of raw data. *Curves* are split into reading / converting attributes and expanding vertices (parallel) |
 | BLAS builds | building every chunk and prototype (in parallel): primitive generation and BVH, summed, plus the largest BLAS on its own |
 
 A second line profiles the BVH builder on the largest BLAS: which path it took (binned SAH, or

@@ -204,6 +204,17 @@ during the gather.
 
 The same code serves the top level and every BLAS; callers supply the leaf test as a closure.
 
+## Parallel mesh translation
+
+The USD walk itself is sequential (it reads through `openusd`'s stage and builds the hierarchy
+in order), but the expensive part of each mesh isn't done there. The walk reads a mesh's raw data
+into a `MeshJob` (points, faces, normals, UVs, primvars, subsets, subdivision level, creases,
+placement) and emits **placeholder** batches. Queued jobs are built **in parallel** with rayon
+(subdivision, normals, triangulation, primvar splitting, part building) whenever ~256 MB of raw
+data is waiting, and once more after the walk. Placeholders are then swapped for the finished
+parts in traversal order, so the result is identical to a sequential build. The triangle budget
+is checked during the walk from each mesh's known output size.
+
 ## Shading points and path state
 
 Everything known about a shaded hit is collected once, in a **`ShadingPoint`**

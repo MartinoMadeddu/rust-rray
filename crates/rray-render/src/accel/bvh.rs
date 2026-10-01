@@ -108,10 +108,6 @@ impl Aabb3 {
         2.0 * (d[0] * d[1] + d[1] * d[2] + d[2] * d[0])
     }
 
-    #[inline]
-    fn centroid(&self) -> [f32; 3] {
-        [0.5 * (self.min[0] + self.max[0]), 0.5 * (self.min[1] + self.max[1]), 0.5 * (self.min[2] + self.max[2])]
-    }
 }
 
 /// One primitive during the build: its box and original index, 32 bytes. Records

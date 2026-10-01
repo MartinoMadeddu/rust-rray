@@ -37,7 +37,7 @@ impl<'s> Ctx<'s> {
         let part = Part::from_geoms(&geoms);
         self.count(part.primitive_count());
         let key = self.surface_key(prim, inh);
-        out.batches.push(Batch { key, part, node: self.cur_node, xform: place });
+        out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place });
     }
 
     pub(crate) fn points(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
@@ -58,7 +58,7 @@ impl<'s> Ctx<'s> {
         let part = Part::from_geoms(&geoms);
         self.count(part.primitive_count());
         let key = self.surface_key(prim, inh);
-        out.batches.push(Batch { key, part, node: self.cur_node, xform: place });
+        out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place });
     }
 }
 

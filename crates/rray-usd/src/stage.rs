@@ -39,6 +39,8 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         stage: &stage,
         t_attr: std::cell::Cell::new(std::time::Duration::ZERO),
         t_mesh: std::time::Duration::ZERO,
+        t_mesh_build: std::time::Duration::ZERO,
+        t_mesh_build_in_walk: std::time::Duration::ZERO,
         t_curve_read: std::time::Duration::ZERO,
         t_curve_fill: std::time::Duration::ZERO,
         time,
@@ -47,6 +49,10 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         materials: HashMap::new(),
         proto_cache: HashMap::new(),
         proto_geoms: Vec::new(),
+        mesh_queue: Vec::new(),
+        mesh_queue_bytes: 0,
+        next_mesh_job: 0,
+        mesh_parts: Vec::new(),
         proto_names: Vec::new(),
         bindings: Vec::new(),
         tree: vec![UsdNode {
@@ -91,6 +97,16 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             ctx.walk(&prim, &root, &Inherit::default(), 0, &mut emit);
         }
     }
+    // Build the meshes still queued (in parallel), then swap every placeholder for its
+    // finished part, in traversal order
+    ctx.flush_meshes(false);
+    let batches: Vec<(Option<String>, Part, usize, Option<[f32; 12]>)> =
+        std::mem::take(&mut emit.batches).into_iter().map(|b| (b.key, ctx.resolve_part(b.part), b.node, b.xform)).collect();
+    let proto_geoms: Vec<Vec<Part>> = std::mem::take(&mut ctx.proto_geoms)
+        .into_iter()
+        .map(|parts| parts.into_iter().map(|p| ctx.resolve_part(p)).collect())
+        .collect();
+    ctx.mesh_parts = Vec::new();
     let t_walk = t_walk0.elapsed();
 
     // Load every texture the networks reference, once each, in parallel
@@ -127,7 +143,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let mut mat_index: HashMap<String, usize> = HashMap::new();
     let mut materials: Vec<(String, Material)> = Vec::new();
     let mut chunk_index: HashMap<(usize, usize), usize> = HashMap::new();
-    let Emit { batches, instances: inst_refs } = emit;
+    let Emit { batches: _, instances: inst_refs } = emit;
     // Material key → index in the output table (registers new materials on first use)
     let ctx_materials = &ctx.materials;
     let ctx_networks = &ctx.networks;
@@ -143,23 +159,23 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         materials.len() - 1
     };
     let mut chunk_parts: Vec<(usize, usize, Part, Option<[f32; 12]>)> = Vec::new();
-    for b in batches {
-        if b.part.is_empty() {
+    for (key, part, node, xform) in batches {
+        if part.is_empty() {
             continue;
         }
-        let key = b.key.unwrap_or_else(|| DEFAULT_KEY.to_string());
+        let key = key.unwrap_or_else(|| DEFAULT_KEY.to_string());
         let mi = material_of(&key);
-        let ci = *chunk_index.entry((b.node, mi)).or_insert_with(|| {
+        let ci = *chunk_index.entry((node, mi)).or_insert_with(|| {
             // All batches of one prim share its placement
-            chunk_parts.push((b.node, mi, Part::default(), b.xform));
+            chunk_parts.push((node, mi, Part::default(), xform));
             chunk_parts.len() - 1
         });
-        chunk_parts[ci].2.append(b.part);
+        chunk_parts[ci].2.append(part);
     }
     let flat_triangles: usize = chunk_parts.iter().map(|c| c.2.tris.len()).sum();
 
     // Instances: keep references to non-empty prototypes, compact the bindings they use
-    let proto_parts: Vec<usize> = ctx.proto_geoms.iter().map(|p| p.iter().map(Part::primitive_count).sum()).collect();
+    let proto_parts: Vec<usize> = proto_geoms.iter().map(|p| p.iter().map(Part::primitive_count).sum()).collect();
     let mut binding_index: HashMap<u32, u32> = HashMap::new();
     let mut bindings: Vec<UsdBinding> = Vec::new();
     let mut instances: Vec<InstanceDesc> = Vec::with_capacity(inst_refs.len());
@@ -188,8 +204,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
 
     // Build every prototype's BLAS once, in parallel
     let prototype_names = std::mem::take(&mut ctx.proto_names);
-    let prototypes: Vec<Arc<Blas>> =
-        std::mem::take(&mut ctx.proto_geoms).into_par_iter().map(|parts| Arc::new(Blas::build(parts))).collect();
+    let prototypes: Vec<Arc<Blas>> = proto_geoms.into_par_iter().map(|parts| Arc::new(Blas::build(parts))).collect();
 
     let t_blas = t_blas0.elapsed();
     // Load profile: where the time went (also printed to the terminal)
@@ -208,13 +223,14 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         }
         let s = |d: std::time::Duration| d.as_secs_f64();
         let line = format!(
-            "Load timing: open stage {:.2} s · translate {:.2} s (attribute reads {:.2} s, meshes {:.2} s, \
-             curves read {:.2} s + expand {:.2} s) · BLAS builds {:.2} s wall ({} BLASes; summed: primitives {:.2} s, \
-             BVH {:.2} s; largest {} prims: primitives {:.2} s, BVH {:.2} s) · import total {:.2} s",
+            "Load timing: open stage {:.2} s · translate {:.2} s (attribute reads {:.2} s, meshes {:.2} s read + {:.2} s \
+             built in parallel, curves read {:.2} s + expand {:.2} s) · BLAS builds {:.2} s wall ({} BLASes; summed: \
+             primitives {:.2} s, BVH {:.2} s; largest {} prims: primitives {:.2} s, BVH {:.2} s) · import total {:.2} s",
             s(t_open),
             s(t_walk),
             s(ctx.t_attr.get()),
-            s(ctx.t_mesh),
+            s(ctx.t_mesh.saturating_sub(ctx.t_mesh_build_in_walk)),
+            s(ctx.t_mesh_build),
             s(ctx.t_curve_read),
             s(ctx.t_curve_fill),
             s(t_blas),
