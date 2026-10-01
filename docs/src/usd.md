@@ -28,7 +28,7 @@ transform, like an instance. Nothing is baked into world space.
 
 | Prim | Support |
 |---|---|
-| **Mesh** | ✅ N-gons (fan-triangulated), `holeIndices`, `orientation = leftHanded`, normals of any interpolation (vertex, faceVarying, uniform, constant, indexed), UVs from `primvars:st` (or `st0`, `UVMap`, `uv`, `map1`). Vertices are shared unless their attributes differ. |
+| **Mesh** | ✅ N-gons (fan-triangulated), `holeIndices`, `orientation = leftHanded`, normals of any interpolation (vertex, faceVarying, uniform, constant, indexed), UVs from `primvars:st` (or `st0`, `UVMap`, `uv`, `map1`), and every other numeric primvar (see [Primvars](#primvars)). Vertices are shared unless their attributes differ. |
 | **Subdivision** (authored `subdivisionScheme` catmullClark / loop) | ✅ Catmull-Clark refinement with limit-surface projection, a level per mesh, `interpolateBoundary`, creases and corners. See [Subdivision surfaces](#subdivision-surfaces). |
 | **GeomSubset** (`familyName` materialBind) | ✅ Per-face material assignments. |
 | **Sphere** | ✅ Analytic (exact ellipsoids under non-uniform scale). |
@@ -77,6 +77,30 @@ The import notes report how many meshes were subdivided, at which levels, and th
 | `cornerIndices`, `cornerSharpnesses` | ✅ |
 | `faceVaryingLinearInterpolation` | UVs are always refined linearly. |
 | Normals | Computed from the refined surface. Authored normals are ignored, as USD specifies. |
+
+### Primvars
+
+Every numeric `primvars:<name>` attribute on a mesh is imported (float, int, vector2, color3 /
+vector3 / point / normal, vector4), with its `:indices` and any interpolation:
+
+| Interpolation | Stored as |
+|---|---|
+| `constant` (and unauthored single values) | one value per mesh part |
+| `vertex` / `varying` | one value per point |
+| `faceVarying`, `uniform` | per vertex too: vertices are split only where values differ between faces, like UV seams |
+
+On **subdivision surfaces**, non-constant primvars are refined with the mesh, linearly like UVs
+(exact for face-varying and uniform data; vertex data is interpolated linearly rather than
+smoothly).
+
+Not imported as named primvars: `normals` and the UV sets (stored as the mesh's own normals and
+UVs, but still available by name: `st` / `uv` / … and `normals` / `N`), and renderer-namespaced
+attributes such as `primvars:rray:subdivLevel`.
+
+Primvars can be read by shading programs (`geompropvalue` / `UsdPrimvarReader` with the
+primvar's name; the node's `default` / `fallback` where a geometry doesn't have it) and shown in
+the GUI's **Display › Primvar** view. Curves, spheres and point instancers don't carry named
+primvars yet.
 
 ### Curves
 

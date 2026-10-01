@@ -134,9 +134,14 @@ fn address(a: Address) -> AddressMode {
 }
 
 /// Binds a network's loaded textures to its program's texture slots.
+/// Looks up a named primvar at the current hit.
+pub type PrimvarLookup<'a> = &'a dyn Fn(&str) -> Option<[f32; 4]>;
+
 struct Slots<'a> {
     slots: &'a [TextureSlot],
     textures: &'a [Option<Arc<Texture>>],
+    primvar_names: &'a [String],
+    primvars: PrimvarLookup<'a>,
 }
 
 impl TextureSampler for Slots<'_> {
@@ -144,6 +149,10 @@ impl TextureSampler for Slots<'_> {
     fn sample(&self, slot: u32, uv: [f32; 2], fp: rray_shade::Footprint) -> Option<Nv> {
         let (s, t) = (self.slots.get(slot as usize)?, self.textures.get(slot as usize)?.as_ref()?);
         t.sample_footprint(uv, fp.width, fp.dx, fp.dy, address(s.uaddress), address(s.vaddress))
+    }
+
+    fn primvar(&self, slot: u32) -> Option<Nv> {
+        (self.primvars)(self.primvar_names.get(slot as usize)?)
     }
 }
 
@@ -171,6 +180,7 @@ impl ShadingNetwork {
                 vaddress: Address::Periodic,
             }],
             surface: None,
+            primvars: Vec::new(),
         };
         Self { params: vec![Some(param)], textures: vec![Some(texture)], program, normal_out: None, needs: Needs::default() }
     }
@@ -186,8 +196,8 @@ impl ShadingNetwork {
 
     /// Run the program and return every output value (a closure material's
     /// parameters at this hit).
-    pub fn run_outputs(&self, sp: &ShadingPoint) -> Vec<Nv> {
-        let slots = Slots { slots: &self.program.textures, textures: &self.textures };
+    pub fn run_outputs(&self, sp: &ShadingPoint, primvars: PrimvarLookup) -> Vec<Nv> {
+        let slots = Slots { slots: &self.program.textures, textures: &self.textures, primvar_names: &self.program.primvars, primvars };
         let mut outs = vec![[0.0f32; 4]; self.program.outputs.len()];
         self.program.run(&program_context(sp, self.needs), &slots, |i, v| {
             if let Some(o) = outs.get_mut(i) {
@@ -199,8 +209,9 @@ impl ShadingNetwork {
 
     /// Overwrite the bound parameters of `m` with the network's values at this hit.
     /// Returns the shading normal the network computes (normal map), if it drives one.
-    pub fn apply(&self, m: &mut Material, sp: &ShadingPoint) -> Option<[f32; 3]> {
-        let slots = Slots { slots: &self.program.textures, textures: &self.textures };
+    /// `primvars` looks up named primvars at this hit.
+    pub fn apply(&self, m: &mut Material, sp: &ShadingPoint, primvars: PrimvarLookup) -> Option<[f32; 3]> {
+        let slots = Slots { slots: &self.program.textures, textures: &self.textures, primvar_names: &self.program.primvars, primvars };
         let (params, normal_out) = (&self.params, self.normal_out);
         let mut normal = None;
         self.program.run(&program_context(sp, self.needs), &slots, |i, v| {

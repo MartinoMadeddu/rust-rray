@@ -16,6 +16,8 @@ pub enum RenderMode {
     Position,
     Normals,
     Uv,
+    /// The named primvar [`RenderSettings::display_primvar`] (black where absent)
+    Primvar,
     /// Colors each pixel by how many primitives its camera ray tested
     BvhHeatmap,
     /// Colors each pixel by how many BVH nodes its camera ray visited
@@ -83,6 +85,8 @@ pub struct RenderSettings {
     /// Maximum texture anisotropy: trilinear probes along the footprint's long
     /// axis (1 = isotropic trilinear)
     pub texture_max_aniso: u32,
+    /// Primvar shown by the Primvar display mode
+    pub display_primvar: String,
     pub clamp: f32,
     /// Path regularization: roughen near-specular lobes after a non-specular bounce
     pub regularize: bool,
@@ -124,6 +128,7 @@ impl Default for RenderSettings {
             texture_footprint: 1.0,
             texture_cache_mb: 2048,
             texture_max_aniso: 8,
+            display_primvar: String::new(),
             clamp: 20.0,
             regularize: true,
             heatmap_max: 64,

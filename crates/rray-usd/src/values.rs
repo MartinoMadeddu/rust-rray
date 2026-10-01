@@ -111,6 +111,39 @@ pub(crate) fn to_nv(v: Value) -> Option<Nv> {
     }
 }
 
+/// Any numeric USD value or array → (components, values padded to [f32; 4]).
+/// Scalars give one value. `None` for non-numeric values (strings, tokens, …).
+pub(crate) fn numeric_values(v: Value) -> Option<(u8, Vec<[f32; 4]>)> {
+    let one = |x: f32| [x, 0.0, 0.0, 0.0];
+    Some(match v {
+        Value::FloatVec(a) => (1, a.into_iter().map(one).collect()),
+        Value::DoubleVec(a) => (1, a.into_iter().map(|x| one(x as f32)).collect()),
+        Value::IntVec(a) => (1, a.into_iter().map(|x| one(x as f32)).collect()),
+        Value::Vec2fVec(a) => (2, a.iter().map(|p| [p.x, p.y, 0.0, 0.0]).collect()),
+        Value::Vec3fVec(a) => (3, a.iter().map(|p| [p.x, p.y, p.z, 0.0]).collect()),
+        Value::Vec3dVec(a) => (3, a.iter().map(|p| [p.x as f32, p.y as f32, p.z as f32, 0.0]).collect()),
+        Value::Float(x) => (1, vec![one(x)]),
+        Value::Double(x) => (1, vec![one(x as f32)]),
+        Value::Int(x) => (1, vec![one(x as f32)]),
+        Value::Vec2f(p) => (2, vec![[p.x, p.y, 0.0, 0.0]]),
+        Value::Vec3f(p) => (3, vec![[p.x, p.y, p.z, 0.0]]),
+        Value::Vec3d(p) => (3, vec![[p.x as f32, p.y as f32, p.z as f32, 0.0]]),
+        Value::Vec4f(p) => (4, vec![[p.x, p.y, p.z, p.w]]),
+        // Other array kinds (half, double vec2, …) through the coercing readers
+        other => {
+            if let Some(a) = vec3_array(other.clone()) {
+                (3, a.into_iter().map(|p| [p[0], p[1], p[2], 0.0]).collect())
+            } else if let Some(a) = vec2_array(other.clone()) {
+                (2, a.into_iter().map(|p| [p[0], p[1], 0.0, 0.0]).collect())
+            } else if let Some(a) = float_array(other) {
+                (1, a.into_iter().map(one).collect())
+            } else {
+                return None;
+            }
+        }
+    })
+}
+
 pub(crate) fn type_of(prim: &Prim) -> String {
     prim.type_name().ok().flatten().map(|t| t.as_str().to_string()).unwrap_or_default()
 }

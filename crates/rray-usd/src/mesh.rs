@@ -4,7 +4,7 @@ use crate::*;
 
 use rray_render::geom::subdiv::{catmull_clark, Boundary, SubdMesh, Tags};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Interp {
     Vertex,
     FaceVarying,
@@ -41,6 +41,8 @@ impl<'s> Ctx<'s> {
         // Normals and UVs as authored (any interpolation)
         let mut authored = self.normals(prim, points.len(), indices.len(), counts.len());
         let mut uvs = self.texcoords(prim, points.len(), indices.len(), counts.len());
+        // Other named primvars (constant ones apply to the whole part)
+        let mut primvars = self.primvars(prim, points.len(), indices.len(), counts.len());
         // Only an *authored* catmullClark / loop scheme makes a subdivision surface. USD's
         // schema fallback is catmullClark, but exporters commonly leave it unauthored on
         // plain polygon meshes, and production renderers only subdivide what is tagged.
@@ -81,11 +83,35 @@ impl<'s> Ctx<'s> {
                 Some("edgeOnly") => Boundary::EdgeOnly,
                 _ => Boundary::EdgeAndCorner,
             };
+            // Non-constant primvars go through refinement as face-varying channels
+            let fvar: Vec<Vec<[f32; 4]>> = primvars
+                .iter()
+                .filter(|p| p.interp != Interp::Constant)
+                .map(|p| {
+                    let mut out = Vec::with_capacity(indices.len());
+                    let mut cursor = 0usize;
+                    for (f, &c) in counts.iter().enumerate() {
+                        for k in 0..c as usize {
+                            let fv = cursor + k;
+                            let v = match p.interp {
+                                Interp::Vertex => p.values.get(indices[fv] as usize),
+                                Interp::FaceVarying => p.values.get(fv),
+                                Interp::Uniform => p.values.get(f),
+                                Interp::Constant => p.values.first(),
+                            };
+                            out.push(v.copied().unwrap_or([0.0; 4]));
+                        }
+                        cursor += c as usize;
+                    }
+                    out
+                })
+                .collect();
             let base = SubdMesh {
                 points: points.clone(),
                 counts: counts.iter().map(|&c| c as u32).collect(),
                 indices: indices.iter().map(|&i| i as u32).collect(),
                 uvs: fv_uvs,
+                fvar,
                 base_face: Vec::new(),
             };
             let refined = catmull_clark(&base, &self.subd_tags(prim), boundary, level);
@@ -94,6 +120,13 @@ impl<'s> Ctx<'s> {
             self.stats.subdiv_faces += refined.counts.len();
             authored = None;
             uvs = refined.uvs.map(|u| (u, Interp::FaceVarying));
+            let mut channels = refined.fvar.into_iter();
+            for p in primvars.iter_mut().filter(|p| p.interp != Interp::Constant) {
+                if let Some(ch) = channels.next() {
+                    p.values = ch;
+                    p.interp = Interp::FaceVarying;
+                }
+            }
             base_face = Some(refined.base_face);
             (
                 refined.points,
@@ -118,7 +151,17 @@ impl<'s> Ctx<'s> {
         // One indexed part per material bucket; vertices shared unless attributes differ
         let with_n = authored.is_some() || computed.is_some();
         let with_uv = uvs.is_some();
-        let mut builders: Vec<PartBuilder> = (0..=subsets.len()).map(|_| PartBuilder::new(with_n, with_uv)).collect();
+        let varying: Vec<&MeshPrimvar> = primvars.iter().filter(|p| p.interp != Interp::Constant).collect();
+        let specs: Vec<(String, u8)> = varying.iter().map(|p| (p.name.clone(), p.dims)).collect();
+        let mut builders: Vec<PartBuilder> =
+            (0..=subsets.len()).map(|_| PartBuilder::new(with_n, with_uv).with_primvars(specs.clone())).collect();
+        for p in primvars.iter().filter(|p| p.interp == Interp::Constant) {
+            if let Some(v) = p.values.first() {
+                for b in builders.iter_mut() {
+                    b.constant_primvar(p.name.clone(), p.dims, *v);
+                }
+            }
+        }
         let base_bucket = subsets.len();
 
         let (bake, place) = self.placement(world);
@@ -164,6 +207,20 @@ impl<'s> Ctx<'s> {
                             None => None,
                         }
                     };
+                    let pv_at = |fv: usize| -> Vec<[f32; 4]> {
+                        varying
+                            .iter()
+                            .map(|p| {
+                                let v = match p.interp {
+                                    Interp::Vertex => p.values.get(vi(fv)),
+                                    Interp::FaceVarying => p.values.get(fv),
+                                    Interp::Uniform => p.values.get(f),
+                                    Interp::Constant => p.values.first(),
+                                };
+                                v.copied().unwrap_or([0.0; 4])
+                            })
+                            .collect()
+                    };
                     let b = &mut builders[bucket];
                     let tri = [f0, f1, f2].map(|fv| {
                         let p = wp[vi(fv)];
@@ -171,7 +228,7 @@ impl<'s> Ctx<'s> {
                             let len = n.norm();
                             if len > 0.0 { [n.x / len, n.y / len, n.z / len] } else { [0.0; 3] }
                         });
-                        b.vertex([p.x, p.y, p.z], n, uv_at(fv).unwrap_or([0.0; 2]))
+                        b.vertex_pv([p.x, p.y, p.z], n, uv_at(fv).unwrap_or([0.0; 2]), &pv_at(fv))
                     });
                     b.triangle(tri);
                 }
@@ -280,6 +337,44 @@ impl<'s> Ctx<'s> {
     }
 
     /// Primary texture coordinates (`primvars:st` and common aliases), any interpolation.
+    /// Named primvars of a mesh: every numeric `primvars:<name>` attribute (with
+    /// `:indices` applied), except normals, the UV sets (stored separately and
+    /// served by name from the geometry) and renderer-namespaced ones
+    /// (`primvars:rray:…`, `primvars:arnold:…`).
+    pub(crate) fn primvars(&self, prim: &Prim, n_points: usize, n_fv: usize, n_faces: usize) -> Vec<MeshPrimvar> {
+        const SKIP: [&str; 8] = ["normals", "st", "st0", "st_0", "uv", "UVMap", "map1", "uvs"];
+        let mut out = Vec::new();
+        for prop in prim.property_names().unwrap_or_default() {
+            let full = prop.as_str();
+            let Some(name) = full.strip_prefix("primvars:") else { continue };
+            if name.contains(':') || SKIP.contains(&name) {
+                continue; // `…:indices`, namespaced, or stored elsewhere
+            }
+            let Some((dims, mut values)) = self.attr(prim, full).and_then(numeric_values) else { continue };
+            if let Some(idx) = self.attr(prim, &format!("{full}:indices")).and_then(int_array) {
+                values = idx.iter().filter_map(|&i| values.get(i as usize).copied()).collect();
+            }
+            let meta = prim.attribute(full).get_metadata::<Value>("interpolation").ok().flatten().and_then(|v| tok(&v));
+            let n = values.len();
+            let interp = match meta.as_deref() {
+                Some("faceVarying") if n >= n_fv => Some(Interp::FaceVarying),
+                Some("vertex" | "varying") if n >= n_points => Some(Interp::Vertex),
+                Some("uniform") if n >= n_faces => Some(Interp::Uniform),
+                Some("constant") if n > 0 => Some(Interp::Constant),
+                // Unauthored interpolation: USD's default is constant
+                None if n == 1 => Some(Interp::Constant),
+                _ if n == n_fv => Some(Interp::FaceVarying),
+                _ if n == n_points => Some(Interp::Vertex),
+                _ if n == n_faces => Some(Interp::Uniform),
+                _ => None,
+            };
+            if let Some(interp) = interp {
+                out.push(MeshPrimvar { name: name.to_string(), dims: dims.clamp(1, 4), values, interp });
+            }
+        }
+        out
+    }
+
     pub(crate) fn texcoords(&self, prim: &Prim, n_points: usize, n_fv: usize, n_faces: usize) -> Option<(Vec<[f32; 2]>, Interp)> {
         for name in ["primvars:st", "primvars:st0", "primvars:UVMap", "primvars:uv", "primvars:map1", "primvars:st_0"] {
             let Some(mut vals) = self.attr(prim, name).and_then(vec2_array) else { continue };
@@ -336,6 +431,14 @@ impl<'s> Ctx<'s> {
         }
         out
     }
+}
+
+/// One named primvar of a mesh, as authored (values padded to [f32; 4]).
+pub(crate) struct MeshPrimvar {
+    pub name: String,
+    pub dims: u8,
+    pub values: Vec<[f32; 4]>,
+    pub interp: Interp,
 }
 
 pub(crate) fn vertex_normals(points: &[[f32; 3]], counts: &[i64], indices: &[i64]) -> Vec<V3> {

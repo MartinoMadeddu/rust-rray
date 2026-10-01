@@ -91,6 +91,44 @@ pub struct Part {
     pub curve_basis: Basis,
     /// Authored curve texture coordinates (per curve or per vertex)
     pub curve_st: CurveSt,
+    /// Named primvars of the triangles (constant, or one value per vertex)
+    pub primvars: Vec<PartPrimvar>,
+}
+
+/// A named primvar of a part's triangles. Face-varying and uniform primvars are
+/// stored per vertex too: the part builder splits vertices where values differ.
+#[derive(Clone, Debug)]
+pub struct PartPrimvar {
+    pub name: String,
+    /// Components per value (1–4)
+    pub dims: u8,
+    pub values: PrimvarValues,
+}
+
+#[derive(Clone, Debug)]
+pub enum PrimvarValues {
+    Constant([f32; 4]),
+    /// `dims` floats per vertex, aligned with `Part::positions`
+    Vertex(Vec<f32>),
+}
+
+impl PartPrimvar {
+    /// Per-vertex values for `nv` vertices with `dims` components (constants repeated).
+    pub(crate) fn to_vertex_pub(&self, nv: usize, dims: u8) -> Vec<f32> {
+        self.to_vertex(nv, dims)
+    }
+
+    fn to_vertex(&self, nv: usize, dims: u8) -> Vec<f32> {
+        let d = dims as usize;
+        match &self.values {
+            PrimvarValues::Constant(c) => (0..nv).flat_map(|_| c[..d].iter().copied()).collect(),
+            PrimvarValues::Vertex(v) if self.dims == dims => v.clone(),
+            PrimvarValues::Vertex(v) => {
+                let s = self.dims as usize;
+                (0..nv).flat_map(|i| (0..d).map(move |k| if k < s { v[i * s + k] } else { 0.0 })).collect()
+            }
+        }
+    }
 }
 
 impl Part {
@@ -123,6 +161,34 @@ impl Part {
         }
         if !self.uvs.is_empty() && o.uvs.is_empty() {
             o.uvs.resize(n_other, [0.0; 2]);
+        }
+        // Primvars by name: identical constants stay constant; otherwise both sides
+        // become per-vertex (a side lacking the primvar contributes zeros)
+        if !self.primvars.is_empty() || !o.primvars.is_empty() {
+            let mut names: Vec<(String, u8)> = Vec::new();
+            for p in self.primvars.iter().chain(o.primvars.iter()) {
+                match names.iter_mut().find(|(n, _)| *n == p.name) {
+                    Some((_, d)) => *d = (*d).max(p.dims),
+                    None => names.push((p.name.clone(), p.dims)),
+                }
+            }
+            let merged = names
+                .into_iter()
+                .map(|(name, dims)| {
+                    let a = self.primvars.iter().find(|p| p.name == name);
+                    let b = o.primvars.iter().find(|p| p.name == name);
+                    if let (Some(PrimvarValues::Constant(x)), Some(PrimvarValues::Constant(y))) = (a.map(|p| &p.values), b.map(|p| &p.values)) {
+                        if x == y {
+                            return PartPrimvar { name, dims, values: PrimvarValues::Constant(*x) };
+                        }
+                    }
+                    let side = |p: Option<&PartPrimvar>, nv: usize| p.map_or_else(|| vec![0.0; nv * dims as usize], |p| p.to_vertex(nv, dims));
+                    let mut v = side(a, n_self);
+                    v.extend(side(b, n_other));
+                    PartPrimvar { name, dims, values: PrimvarValues::Vertex(v) }
+                })
+                .collect();
+            self.primvars = merged;
         }
         self.positions.extend(o.positions);
         self.normals.extend(o.normals);
@@ -186,17 +252,79 @@ impl Part {
 }
 
 /// Builds a [`Part`], de-duplicating vertices by (position, normal, UV) bits,
-/// so face-varying data only splits vertices along real seams.
+/// and primvar values when there are any, so face-varying data only splits
+/// vertices along real seams.
 pub struct PartBuilder {
     part: Part,
     map: std::collections::HashMap<[u32; 8], u32>,
     with_normals: bool,
     with_uvs: bool,
+    /// Per-vertex primvars: (name, components), their values, and the de-dup map
+    /// keyed by attributes plus primvar bits
+    pv_specs: Vec<(String, u8)>,
+    pv_data: Vec<Vec<f32>>,
+    pv_map: std::collections::HashMap<([u32; 8], Vec<u32>), u32>,
 }
 
 impl PartBuilder {
     pub fn new(with_normals: bool, with_uvs: bool) -> Self {
-        Self { part: Part::default(), map: std::collections::HashMap::new(), with_normals, with_uvs }
+        Self {
+            part: Part::default(),
+            map: std::collections::HashMap::new(),
+            with_normals,
+            with_uvs,
+            pv_specs: Vec::new(),
+            pv_data: Vec::new(),
+            pv_map: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Declare per-vertex primvars (name, components 1–4); values are then given
+    /// to [`PartBuilder::vertex_pv`] in this order.
+    pub fn with_primvars(mut self, specs: Vec<(String, u8)>) -> Self {
+        self.pv_data = vec![Vec::new(); specs.len()];
+        self.pv_specs = specs;
+        self
+    }
+
+    /// A primvar with one value for the whole part.
+    pub fn constant_primvar(&mut self, name: String, dims: u8, value: [f32; 4]) {
+        self.part.primvars.push(PartPrimvar { name, dims, values: PrimvarValues::Constant(value) });
+    }
+
+    /// A vertex with primvar values (one per declared primvar).
+    pub fn vertex_pv(&mut self, p: [f32; 3], n: [f32; 3], uv: [f32; 2], pv: &[[f32; 4]]) -> u32 {
+        if self.pv_specs.is_empty() {
+            return self.vertex(p, n, uv);
+        }
+        let n = if self.with_normals { n } else { [0.0; 3] };
+        let uv = if self.with_uvs { uv } else { [0.0; 2] };
+        let base = [p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), n[0].to_bits(), n[1].to_bits(), n[2].to_bits(), uv[0].to_bits(), uv[1].to_bits()];
+        let extra: Vec<u32> = self
+            .pv_specs
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (_, d))| {
+                let v = pv.get(i).copied().unwrap_or([0.0; 4]);
+                (0..*d as usize).map(move |k| v[k].to_bits())
+            })
+            .collect();
+        let (part, wn, wu) = (&mut self.part, self.with_normals, self.with_uvs);
+        let (specs, data) = (&self.pv_specs, &mut self.pv_data);
+        *self.pv_map.entry((base, extra)).or_insert_with(|| {
+            part.positions.push(p);
+            if wn {
+                part.normals.push(n);
+            }
+            if wu {
+                part.uvs.push(uv);
+            }
+            for (i, (_, d)) in specs.iter().enumerate() {
+                let v = pv.get(i).copied().unwrap_or([0.0; 4]);
+                data[i].extend_from_slice(&v[..*d as usize]);
+            }
+            (part.positions.len() - 1) as u32
+        })
     }
 
     pub fn vertex(&mut self, p: [f32; 3], n: [f32; 3], uv: [f32; 2]) -> u32 {
@@ -243,6 +371,9 @@ impl PartBuilder {
     }
 
     pub fn finish(mut self) -> Part {
+        for ((name, dims), data) in self.pv_specs.into_iter().zip(self.pv_data) {
+            self.part.primvars.push(PartPrimvar { name, dims, values: PrimvarValues::Vertex(data) });
+        }
         self.part.positions.shrink_to_fit();
         self.part.normals.shrink_to_fit();
         self.part.uvs.shrink_to_fit();

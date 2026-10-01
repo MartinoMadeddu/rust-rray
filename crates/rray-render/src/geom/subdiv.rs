@@ -35,6 +35,8 @@ pub struct SubdMesh {
     pub indices: Vec<u32>,
     /// Optional face-varying UVs (one per face-vertex, same order as `indices`)
     pub uvs: Option<Vec<[f32; 2]>>,
+    /// Other face-varying channels (primvars), refined linearly like the UVs
+    pub fvar: Vec<Vec<[f32; 4]>>,
     /// Base face each face came from (identity for an unrefined mesh)
     pub base_face: Vec<u32>,
 }
@@ -229,6 +231,7 @@ fn refine(
     let mut counts = Vec::with_capacity(total);
     let mut indices = Vec::with_capacity(total * 4);
     let mut uvs = m.uvs.as_ref().map(|_| Vec::with_capacity(total * 4));
+    let mut fvar: Vec<Vec<[f32; 4]>> = m.fvar.iter().map(|_| Vec::with_capacity(total * 4)).collect();
     let mut base_face = Vec::with_capacity(total);
     for f in 0..nf {
         let c = m.counts[f] as usize;
@@ -248,6 +251,16 @@ fn refine(
                 let mid = |a: [f32; 2], bb: [f32; 2]| [(a[0] + bb[0]) * 0.5, (a[1] + bb[1]) * 0.5];
                 out.extend_from_slice(&[uv(i), mid(uv(i), uv(i + 1)), fu, mid(uv(i + c - 1), uv(i))]);
             }
+            // Primvar channels: same linear rule (corner, edge midpoints, face centre)
+            for (ch, out) in m.fvar.iter().zip(fvar.iter_mut()) {
+                let at = |k: usize| ch[b + (k % c)];
+                let centre = {
+                    let s = (0..c).fold([0.0f32; 4], |acc, k| std::array::from_fn(|j| acc[j] + ch[b + k][j]));
+                    s.map(|x| x / c as f32)
+                };
+                let mid = |a: [f32; 4], bb: [f32; 4]| std::array::from_fn::<f32, 4, _>(|j| (a[j] + bb[j]) * 0.5);
+                out.extend_from_slice(&[at(i), mid(at(i), at(i + 1)), centre, mid(at(i + c - 1), at(i))]);
+            }
         }
     }
 
@@ -264,7 +277,7 @@ fn refine(
     }
     let next_verts = vert_sharp.iter().filter(|(_, &s)| s > 1.0).map(|(&v, &s)| (v, s - 1.0)).collect();
 
-    (SubdMesh { points, counts, indices, uvs, base_face }, next_edges, next_verts)
+    (SubdMesh { points, counts, indices, uvs, fvar, base_face }, next_edges, next_verts)
 }
 
 /// Push vertices of an all-quad mesh onto the Catmull-Clark limit surface.

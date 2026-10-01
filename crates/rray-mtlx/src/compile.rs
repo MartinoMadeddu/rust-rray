@@ -550,7 +550,18 @@ impl<'a> Compiler<'a> {
                 let what = builtin_geomprop(&self.geomprop_name(scope, node)).unwrap_or(Geom::InstanceId);
                 Some(self.geom(scope, what))
             }
-            "geompropvalue" | "UsdPrimvarReader" if node.ty == "vector2" || node.ty.is_empty() => Some(self.texcoord(scope)),
+            // Authored primvars by name; empty / UV-set names mean the main UVs
+            "geompropvalue" | "UsdPrimvarReader" => {
+                let name = self.geomprop_name(scope, node);
+                let uv_set = name.is_empty() || ["st", "uv", "st0", "st_0", "UVMap", "map1"].contains(&name.as_str());
+                if uv_set && (node.ty == "vector2" || node.ty.is_empty()) {
+                    Some(self.texcoord(scope))
+                } else {
+                    let input = if node.category == "UsdPrimvarReader" { "fallback" } else { "default" };
+                    let default = self.get(scope, node, input, z).unwrap_or(Val::Const(z));
+                    Some(self.primvar(name, default))
+                }
+            }
             "image" | "tiledimage" | "UsdUVTexture" => self.image(scope, node),
             "add" | "subtract" | "multiply" | "divide" | "min" | "max" => {
                 let (op, d2) = match node.category.as_str() {
@@ -856,6 +867,21 @@ impl<'a> Compiler<'a> {
     }
 
     /// The property a `geompropvalue` (`geomprop`) or `UsdPrimvarReader` (`varname`) reads.
+    /// Named primvar lookup (with the node's default when the geometry lacks it).
+    fn primvar(&mut self, name: String, default: Val) -> Val {
+        let slot = match self.prog.primvars.iter().position(|n| *n == name) {
+            Some(i) => i,
+            None => {
+                self.prog.primvars.push(name);
+                self.prog.primvars.len() - 1
+            }
+        } as u32;
+        let default = self.reg(default);
+        let dst = self.alloc();
+        self.prog.ops.push(Op::Primvar { dst, slot, default });
+        Val::Reg(dst)
+    }
+
     fn geomprop_name(&self, scope: &Scope, node: &Node) -> String {
         self.get_str(scope, node, "geomprop").or_else(|| self.get_str(scope, node, "varname")).unwrap_or_default()
     }

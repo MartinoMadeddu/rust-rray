@@ -238,7 +238,8 @@ scaling.
   BVH, memory (process total plus geometry, BVH, textures, environment map and image), last-frame
   timing and throughput, render progress and messages.
 - **Right:** Viewport/Render, output size, render settings, lighting, camera and output.
-- **Display menu** (top-right of the image): **Beauty**, or quick views of **P**, **N** and **UV**,
+- **Display menu** (top-centre of the image): **Beauty**, or quick views of **P**, **N**, **UV** and any
+  named **Primvar** (typed in; black where it doesn't exist),
   shown raw (no viewer transform).
 
 ## Materials: OpenPBR Surface

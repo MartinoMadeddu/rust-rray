@@ -94,6 +94,8 @@ pub struct Blas {
     pub curve_st_curve: Vec<[f32; 2]>,
     /// Per part: 0 = no authored st, 1 = per curve, 2 = per vertex
     pub part_st: Vec<u8>,
+    /// Named primvars of the triangles (see [`Blas::primvar`])
+    pub primvars: Vec<BlasPrimvar>,
     /// Primitives in BVH leaf order
     pub prims: Vec<Prim>,
     pub bvh: Option<FlatBvh>,
@@ -111,10 +113,89 @@ pub struct Blas {
     pub bvh_stats: BuildStats,
 }
 
+/// A named primvar across a BLAS's parts.
+#[derive(Clone, Debug)]
+pub struct BlasPrimvar {
+    pub name: String,
+    pub dims: u8,
+    /// `dims` floats per BLAS vertex (zeros where a part has no per-vertex values)
+    pub vertex: Vec<f32>,
+    /// Per part: how this primvar is defined there
+    part: Vec<PartPv>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PartPv {
+    Absent,
+    Vertex,
+    Constant([f32; 4]),
+}
+
+/// Primvar names served from the BLAS's own UVs / normals.
+const UV_NAMES: [&str; 6] = ["st", "uv", "st0", "st_0", "UVMap", "map1"];
+
 impl Blas {
+    /// The primvar `name` at primitive `j` (barycentrics `bu`, `bv` = weights of
+    /// vertices 1 and 2), as [f32; 4]: floats broadcast, vector2 → (x, y, 0, 0),
+    /// vector3 → (x, y, z, 1). `None` if the primitive's part doesn't have it.
+    /// UV-set names (`st`, `uv`, …) and `normals` / `N` fall back to the
+    /// geometry's own UVs and normals. Triangles only.
+    pub fn primvar(&self, name: &str, j: u32, bu: f32, bv: f32) -> Option<[f32; 4]> {
+        let pr = self.prims.get(j as usize)?;
+        if pr.v[0] >= CURVE_BASE {
+            return None;
+        }
+        let w = [1.0 - bu - bv, bu, bv];
+        if let Some(pv) = self.primvars.iter().find(|p| p.name == name) {
+            return match pv.part.get(pr.part as usize).copied().unwrap_or(PartPv::Absent) {
+                PartPv::Absent => None,
+                PartPv::Constant(c) => Some(c),
+                PartPv::Vertex => {
+                    let d = pv.dims as usize;
+                    let mut out = [0.0f32; 4];
+                    for (k, &vi) in pr.v.iter().enumerate() {
+                        for c in 0..d {
+                            out[c] += w[k] * pv.vertex.get(vi as usize * d + c).copied().unwrap_or(0.0);
+                        }
+                    }
+                    Some(match d {
+                        1 => [out[0]; 4],
+                        2 => [out[0], out[1], 0.0, 0.0],
+                        3 => [out[0], out[1], out[2], 1.0],
+                        _ => out,
+                    })
+                }
+            };
+        }
+        let interp = |vals: &dyn Fn(u32) -> [f32; 3]| -> [f32; 3] {
+            let (a, b, c) = (vals(pr.v[0]), vals(pr.v[1]), vals(pr.v[2]));
+            std::array::from_fn(|i| w[0] * a[i] + w[1] * b[i] + w[2] * c[i])
+        };
+        if UV_NAMES.contains(&name) && !self.uvs.is_empty() {
+            let t = interp(&|i| {
+                let uv = self.uvs[i as usize];
+                [uv[0], uv[1], 0.0]
+            });
+            return Some([t[0], t[1], 0.0, 0.0]);
+        }
+        if (name == "normals" || name == "N") && !self.normals.is_empty() {
+            let n = interp(&|i| self.normals[i as usize]);
+            return Some([n[0], n[1], n[2], 1.0]);
+        }
+        None
+    }
+
     /// Build from parts (each part = the geometry of one prim/material pair).
     pub fn build(parts: Vec<Part>) -> Blas {
         let t_start = std::time::Instant::now();
+        // Primvars: the union of names over the parts (largest component count wins)
+        let mut primvars: Vec<BlasPrimvar> = Vec::new();
+        for p in parts.iter().flat_map(|p| p.primvars.iter()) {
+            match primvars.iter_mut().find(|b| b.name == p.name) {
+                Some(b) => b.dims = b.dims.max(p.dims),
+                None => primvars.push(BlasPrimvar { name: p.name.clone(), dims: p.dims, vertex: Vec::new(), part: Vec::new() }),
+            }
+        }
         let with_n = parts.iter().any(|p| !p.normals.is_empty());
         let with_uv = parts.iter().any(|p| !p.uvs.is_empty());
         let with_cn = parts.iter().any(|p| !p.curve_normals.is_empty());
@@ -145,6 +226,25 @@ impl Blas {
                     uvs.extend_from_slice(&part.uvs);
                 } else {
                     uvs.resize(uvs.len() + nv, [0.0; 2]);
+                }
+            }
+            for bp in primvars.iter_mut() {
+                let d = bp.dims as usize;
+                match part.primvars.iter().find(|p| p.name == bp.name) {
+                    Some(pp) => match &pp.values {
+                        super::mesh::PrimvarValues::Constant(c) => {
+                            bp.part.push(PartPv::Constant(*c));
+                            bp.vertex.resize(bp.vertex.len() + nv * d, 0.0);
+                        }
+                        super::mesh::PrimvarValues::Vertex(_) => {
+                            bp.part.push(PartPv::Vertex);
+                            bp.vertex.extend(pp.to_vertex_pub(nv, bp.dims));
+                        }
+                    },
+                    None => {
+                        bp.part.push(PartPv::Absent);
+                        bp.vertex.resize(bp.vertex.len() + nv * d, 0.0);
+                    }
                 }
             }
             // Triangle records and boxes, generated in parallel
@@ -251,6 +351,7 @@ impl Blas {
             positions,
             normals,
             uvs,
+            primvars,
             sphere_data,
             curve_verts,
             curve_normals,
@@ -479,7 +580,8 @@ impl Blas {
             + self.curve_normals.capacity() * 12
             + self.curve_table.capacity() * 8
             + (self.curve_st_vertex.capacity() + self.curve_st_curve.capacity()) * 8
-            + self.prims.capacity() * std::mem::size_of::<Prim>();
+            + self.prims.capacity() * std::mem::size_of::<Prim>()
+            + self.primvars.iter().map(|p| p.vertex.capacity() * 4).sum::<usize>();
         (geo, self.bvh.as_ref().map_or(0, FlatBvh::memory))
     }
 }

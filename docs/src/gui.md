@@ -57,7 +57,7 @@ Viewport options, shown in Viewport mode:
 
 ## Display menu
 
-The **Display** menu at the top-right of the framebuffer switches between the **Beauty** render
+The **Display** menu at the top-centre of the framebuffer switches between the **Beauty** render
 and quick diagnostic views of the closest hit:
 
 | View | Shows |
@@ -65,6 +65,7 @@ and quick diagnostic views of the closest hit:
 | **P** | world-space position |
 | **N** | shading normal, before normal maps (mapped to colour as N·½ + ½) |
 | **UV** | texture coordinates as (u, v, 0) |
+| **Primvar** | a named [primvar](usd.md#primvars) of the hit geometry, typed into the field next to the menu (applied on Enter); **black** where the geometry doesn't have it. Floats show as grey, vector2 as (x, y, 0), colours and vectors as they are. |
 
 These views don't run materials and are shown raw (no viewer transform), so saving them to EXR
 keeps the actual values. They'll become proper AOVs with the AOV system.

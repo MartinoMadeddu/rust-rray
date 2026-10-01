@@ -164,6 +164,18 @@ impl<'a> Tracer<'a> {
                 Some(h) => (V3::new(h.uv[0], h.uv[1], 0.0), 1.0),
                 None => (V3::zeros(), 0.0),
             },
+            RenderMode::Primvar => match self.closest_hit(ray, stats) {
+                Some(h) => {
+                    let v = self
+                        .scene
+                        .blas
+                        .get(h.geometry as usize)
+                        .and_then(|b| b.primvar(&self.s.display_primvar, h.primitive, h.bu, h.bv))
+                        .unwrap_or([0.0; 4]);
+                    (V3::new(v[0], v[1], v[2]), 1.0)
+                }
+                None => (V3::zeros(), 0.0),
+            },
             RenderMode::BvhHeatmap => {
                 let before = stats.rt.tri_tests;
                 let hit = self.closest_hit(ray, stats).is_some();
@@ -537,9 +549,13 @@ impl<'a> Tracer<'a> {
             Surf::Mat(i) => {
                 let mut m = self.materials.get(i as usize).copied().unwrap_or_default();
                 if let Some(Some(net)) = self.networks.get(i as usize) {
+                    // Named primvars of the hit geometry
+                    let (geo, prim, bu, bv) = (h.geometry, h.primitive, h.bu, h.bv);
+                    let blas = self.scene.blas.get(geo as usize);
+                    let lookup = move |name: &str| blas.and_then(|b| b.primvar(name, prim, bu, bv));
                     if let Some(surface) = net.surface() {
                         // Run even without textures: the closure structure lives in the program
-                        let outs = net.run_outputs(h);
+                        let outs = net.run_outputs(h, &lookup);
                         if let Some(o) = surface.opacity {
                             m.geometry_opacity = outs.get(o as usize).map_or(1.0, |v| v[0]);
                         }
@@ -547,7 +563,7 @@ impl<'a> Tracer<'a> {
                     }
                     // Texture/node network overrides its bound parameters at this hit
                     if self.s.textures {
-                        if let Some(nm) = net.apply(&mut m, h) {
+                        if let Some(nm) = net.apply(&mut m, h, &lookup) {
                             let n = V3::new(nm[0], nm[1], nm[2]);
                             if n.norm_squared() > 1e-12 {
                                 // Normal map: keep it on the viewer's side of the surface

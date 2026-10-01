@@ -267,6 +267,12 @@ pub trait TextureSampler {
     /// Sample texture `slot`; `None` if it isn't loaded or `uv` falls outside a
     /// constant-address texture (the image node then returns its default).
     fn sample(&self, slot: u32, uv: [f32; 2], footprint: Footprint) -> Option<V4>;
+
+    /// Value of the program's named primvar `slot` (see [`Program::primvars`])
+    /// at the current hit; `None` if the geometry doesn't have it.
+    fn primvar(&self, _slot: u32) -> Option<V4> {
+        None
+    }
 }
 
 /// A texture lookup's footprint in UV space: an isotropic width (mip selection
@@ -329,6 +335,8 @@ pub enum Op {
     NormalMap { dst: Reg, texel: Reg, scale: Reg, normal: Reg, tangent: Reg, bitangent: Reg },
     /// (dst_ior, dst_ext) = artistic_ior(reflectivity, edge_color) per channel
     ArtisticIor { dst_ior: Reg, dst_ext: Reg, reflectivity: Reg, edge: Reg },
+    /// dst = named primvar `slot` at the hit, or `default` if it doesn't exist
+    Primvar { dst: Reg, slot: u32, default: Reg },
 }
 
 /// Index of a program output (a closure parameter's value at the hit).
@@ -411,6 +419,8 @@ pub struct Program {
     pub textures: Vec<TextureSlot>,
     /// Closure surface whose parameters are outputs, if this is a closure material
     pub surface: Option<Surface>,
+    /// Names of the primvars `Op::Primvar` reads (indexed by its `slot`)
+    pub primvars: Vec<String>,
 }
 
 #[inline]
@@ -576,6 +586,9 @@ impl Program {
                     let n = normal_map(v3(t), s, v3(r[tangent as usize]), v3(r[bitangent as usize]), v3(r[normal as usize]));
                     r[dst as usize] = [n[0], n[1], n[2], 0.0];
                 }
+                Op::Primvar { dst, slot, default } => {
+                    r[dst as usize] = textures.primvar(slot).unwrap_or(r[default as usize]);
+                }
                 Op::ArtisticIor { dst_ior, dst_ext, reflectivity, edge } => {
                     let (a, b) = (r[reflectivity as usize], r[edge as usize]);
                     let mut ior = [0.0f32; 4];
@@ -626,6 +639,7 @@ impl Program {
                 Op::Select { dst, a, b, t, f, .. } => (dst, union(&deps, &[a, b, t, f])),
                 Op::Combine { dst, x, y, z, w } => (dst, union(&deps, &[x, y, z, w])),
                 Op::Geom { dst, .. } => (dst, Vec::new()),
+                Op::Primvar { dst, default, .. } => (dst, union(&deps, &[default])),
                 Op::NormalMap { dst, texel, scale, normal, tangent, bitangent } => {
                     (dst, union(&deps, &[texel, scale, normal, tangent, bitangent]))
                 }

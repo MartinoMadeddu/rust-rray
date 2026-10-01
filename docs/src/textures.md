@@ -128,6 +128,7 @@ Natively implemented nodes so far:
 | vectors | `dotproduct`, `crossproduct`, `normalize`, `magnitude`, `distance`, `combine2`, `combine3`, `combine4`, `luminance` |
 | conditionals | `ifgreater`, `ifgreatereq`, `ifequal` |
 | geometry | `position`, `normal`, `tangent`, `bitangent` (`space`: `object` by default as in MaterialX, `model` = object, or `world`), `viewdirection` (world) |
+| primvars | `geompropvalue` / `UsdPrimvarReader` with any authored primvar's name (see [USD › Primvars](usd.md#primvars)); empty or UV-set names (`st`, `uv`, …) read the main UVs |
 | renderer data | `geompropvalue` / `UsdPrimvarReader` with a built-in name (see below) |
 | normal mapping | `normalmap` (tangent space, `scale`) |
 | conductor colours | `artistic_ior` (`ior` and `extinction` outputs) |

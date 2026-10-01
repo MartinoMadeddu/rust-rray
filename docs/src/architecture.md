@@ -253,7 +253,11 @@ and object-space frames, `Ng`, `Ns`, barycentrics and ids. Each compiled program
 costly data it reads (`Program::needs`: object-space vectors, barycentrics, ids), and the renderer
 computes only those per hit.
 
-Planned next: named-primvar lookup and AOVs, both read from these two records.
+**Named primvars** are stored per BLAS (constant per part, or one value per vertex) and looked up
+at a hit from its `geometry`, `primitive` and barycentrics (`Blas::primvar`). Shading programs
+reach them through the same interface as textures.
+
+Planned next: AOVs, read from these two records.
 
 ## Threading
 
