@@ -105,7 +105,7 @@ impl Default for RenderSettings {
     fn default() -> Self {
         Self {
             mode: RenderMode::Shaded,
-            spp: 4,
+            spp: 16,
             max_bounces: 4,
             shadows: true,
             ground: true,
@@ -132,11 +132,11 @@ impl Default for RenderSettings {
             texture_cache_mb: 2048,
             texture_max_aniso: 8,
             display_primvar: String::new(),
-            clamp: 20.0,
+            clamp: 10.0,
             regularize: true,
             legacy_roulette: false,
             heatmap_max: 64,
-            sampler: SamplerKind::ZSobol,
+            sampler: SamplerKind::ZSobol4D,
             bucket_size: 32,
         }
     }

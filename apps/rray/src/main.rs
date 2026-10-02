@@ -50,7 +50,7 @@ Options:
     -no-curves              Skip BasisCurves (hair, fur, grass) at import.
     -no-dome                Don't use the stage's DomeLight as environment.
     -dome-rotate deg        Extra rotation of the DomeLight around the up axis (degrees).
-    -dome-pole auto|y|z     DomeLight pole axis: y (dome's +Y, default), auto (USD spec) or z.
+    -dome-pole auto|y|z     DomeLight pole axis: y (dome's +Y), auto (USD spec, default) or z.
     -no-regularize          Disable path regularization (roughening glossy lobes after a
                             non-specular bounce; on by default, reduces fireflies).
     -clamp v                Firefly clamp on indirect light (default 20, 0 = off).
@@ -101,7 +101,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         res: 1.0,
         spp: 16,
         max_depth: 4,
-        sampler: SamplerKind::ZSobol,
+        sampler: SamplerKind::ZSobol4D,
         filter: PixelFilter::Box,
         filter_width: 0.0,
         texture_footprint: 1.0,
@@ -112,7 +112,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         max_triangles_m: 0,
         subd_max: 3,
         import_curves: true,
-        dome_pole: rray_usd::DomePole::Y,
+        dome_pole: rray_usd::DomePole::Auto,
         use_dome: true,
         dome_rotate: 0.0,
         regularize: true,
