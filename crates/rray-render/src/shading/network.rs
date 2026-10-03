@@ -189,6 +189,18 @@ impl ShadingNetwork {
         !self.params.iter().any(Option::is_some) && self.program.surface.is_none() && self.normal_out.is_none()
     }
 
+    /// Whether a closure surface's opacity can be below 1 somewhere: its opacity
+    /// output is computed (e.g. textured) or a constant below 1. Closure surfaces
+    /// always have an opacity output, constant 1 when unauthored.
+    pub fn closure_opacity_varies(&self) -> bool {
+        let Some(o) = self.program.surface.as_ref().and_then(|s| s.opacity) else { return false };
+        let Some((_, reg)) = self.program.outputs.get(o as usize) else { return false };
+        match self.program.consts.iter().find(|(r, _)| r == reg) {
+            Some((_, v)) => v[0] < 1.0,
+            None => true,
+        }
+    }
+
     /// The closure surface (MaterialX pbrlib BSDF tree), if this is a closure material.
     pub fn surface(&self) -> Option<&Surface> {
         self.program.surface.as_ref()

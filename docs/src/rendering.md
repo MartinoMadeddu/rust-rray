@@ -13,7 +13,8 @@ Full renders use a **unidirectional path tracer**:
 - **BSDF sampling** of the OpenPBR lobe stack to continue the path; lobes are picked by estimated
   albedo and MIS-combined.
 - **Russian roulette** (PBRT-v4): from the second bounce, a path whose throughput has dropped
-  below 1 survives with probability equal to that throughput. Paths with throughput ≥ 1 always
+  below 1 survives with probability equal to that throughput, but never less than 5 %, so
+  surviving paths are boosted at most 20× (still unbiased; avoids rare, extreme samples). Paths with throughput ≥ 1 always
   continue, and the throughput is corrected for refraction (radiance scales by 1/η² across a
   refraction), so paths inside glass don't die early. `-legacy-rr` restores the previous rule
   for comparisons. **Max bounces** / `-max-depth` caps path length.

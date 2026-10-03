@@ -126,7 +126,8 @@ impl<'a> Tracer<'a> {
                 let m = materials.get(i).copied().unwrap_or_default();
                 let by_params = m.transmission_weight > 0.0 || m.geometry_opacity < 1.0;
                 let by_net = networks.get(i).and_then(|n| n.as_ref()).is_some_and(|n| match n.surface() {
-                    Some(surface) => surface.bsdf.as_ref().is_some_and(closure_transmits) || surface.opacity.is_some(),
+                    // Transmissive lobes, or an opacity that isn't the constant 1
+                    Some(surface) => surface.bsdf.as_ref().is_some_and(closure_transmits) || n.closure_opacity_varies(),
                     None => n.bound_params().any(|p| matches!(p.name(), "transmission_weight" | "geometry_opacity")),
                 });
                 by_params || by_net

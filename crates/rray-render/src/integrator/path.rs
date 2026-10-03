@@ -7,6 +7,9 @@ use super::*;
 /// threshold path regularization roughens up to).
 const CAUSTIC_ALPHA: f32 = 0.3;
 
+/// Lowest Russian-roulette survival probability (caps the boost of survivors at 20×).
+const MIN_SURVIVAL: f32 = 0.05;
+
 impl<'a> Tracer<'a> {
     /// Unidirectional path tracer with next-event estimation.
     ///
@@ -164,7 +167,14 @@ impl<'a> Tracer<'a> {
             // A transmissive surface reached after a diffuse / rough bounce: its light
             // sampling would add caustics on top of the transmissive shadows that already
             // carry that light, so skip it ("caustics off")
-            let skip_nee = self.transmissive_shadows && path.non_specular && self.shadow_transmits(&h);
+            // Does light actually pass through the surface at this hit? (transmission or
+            // partial opacity in the evaluated material, not just the material type)
+            let hit_transmits = mat.geometry_opacity < 1.0
+                || match bsdf.layered_transmission() {
+                    Some(t) => t.max() > 1e-4,
+                    None => mat.transmission_weight > 0.0,
+                };
+            let skip_nee = self.transmissive_shadows && path.non_specular && hit_transmits && self.shadow_transmits(&h);
             if !skip_nee {
                 add(&mut radiance, throughput.component_mul(&self.direct_light(&bsdf, &h, n_env, ps, stats)), path.depth);
             }
@@ -203,7 +213,7 @@ impl<'a> Tracer<'a> {
             };
             ray = Ray::new(self.offset(&h, &sample.wi), sample.wi);
             if self.transmissive_shadows {
-                if sample.transmitted && path.non_specular && self.shadow_transmits(&h) {
+                if sample.transmitted && path.non_specular && hit_transmits && self.shadow_transmits(&h) {
                     through_transmission = true;
                 } else if !sample.transmitted && !sample.specular {
                     // A new diffuse / rough reflection: what follows is ordinary indirect light
@@ -226,9 +236,11 @@ impl<'a> Tracer<'a> {
                     // PBRT-v4: survive with probability max(throughput · etaScale) when that's
                     // below 1; bright paths always continue, and refraction's radiance scaling
                     // doesn't make paths inside glass die early
+                    // Survival is kept ≥ 5 % so surviving paths are boosted at most 20× (still
+                    // unbiased; avoids rare, extreme samples from very dim paths)
                     let rr = (throughput * eta_scale).max();
                     if rr < 1.0 {
-                        let q = (1.0 - rr).max(0.0);
+                        let q = (1.0 - rr.max(MIN_SURVIVAL)).max(0.0);
                         if ps.get1(dim::RR) < q {
                             break;
                         }
