@@ -104,7 +104,16 @@ below 0.3 is doubled and clamped to [0.1, 0.3], for specular and coat roughness.
 It's **biased**: reflections seen through a diffuse bounce look slightly blurrier. Direct
 reflections, and chains of specular bounces from the camera (glass, mirrors), are unchanged.
 
-**Off by default.** In practice it's the switch for **soft refractive caustics**: with it on, light
+**Caustics off when it's off (the default).** After a diffuse or rough bounce, smooth
+*reflection* lobes (specular, coat, metal, and closure dielectric-R / conductor / Schlick lobes
+with GGX α < 0.3) are dropped from the BSDF, as Arnold does with caustics off. A floor next to a
+glazed teapot otherwise occasionally finds a bright light through the glaze's mirror-like
+reflection, which shows up as sparse coloured fireflies. Transmission and rough lobes are kept,
+and some indirect light that smooth objects reflect onto diffuse surfaces is lost, the usual
+trade with caustics off.
+
+**On:** those lobes are roughened instead, so reflective and refractive caustics become soft,
+renderable light. In practice it's the switch for **soft caustics**: with it on, light
 focused through glass onto diffuse surfaces becomes renderable (blurred), which plain path tracing
 can't find from a sun or small light. That only applies to objects whose shadows *aren't*
 transmissive; through transmissive surfaces the shadow rays already carry that light and caustics

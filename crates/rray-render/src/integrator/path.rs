@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// GGX α below which reflection lobes count as smooth for "caustics off" (the same
+/// threshold path regularization roughens up to).
+const CAUSTIC_ALPHA: f32 = 0.3;
+
 impl<'a> Tracer<'a> {
     /// Unidirectional path tracer with next-event estimation.
     ///
@@ -132,7 +136,7 @@ impl<'a> Tracer<'a> {
             // Keep the shading normal consistent with the view and the real surface
             Self::adapt_normal(&mut h, &-ray.direction);
             let state = State::new(h.P, h.N, -ray.direction, h.front);
-            let bsdf = match &closure {
+            let mut bsdf = match &closure {
                 // Closure material: the closure tree flattened into a layered lobe list
                 Some((net, outs)) => match net.surface() {
                     Some(surface) => OpenPbrBsdf::prepare_layered(surface, outs, &state, self.s.regularize && path.non_specular),
@@ -145,6 +149,12 @@ impl<'a> Tracer<'a> {
             }
             channel = bsdf.selected_channel;
 
+            // Caustics off (path regularization off): after a diffuse / rough bounce,
+            // smooth reflections aren't followed. Otherwise a path occasionally finds a
+            // bright light through a mirror-like reflection: reflective caustic fireflies
+            if !self.s.regularize && path.non_specular {
+                bsdf.drop_smooth_reflection(CAUSTIC_ALPHA);
+            }
             // Emissive surfaces are not light-sampled, so no MIS weight here
             add(&mut radiance, throughput.component_mul(&bsdf.emission), path.depth.saturating_sub(1));
             if terminal {

@@ -75,7 +75,7 @@ cargo install --path apps/rray
 | Option | Description | Default |
 |---|---|---|
 | `-clamp v` | Firefly clamp on indirect light; `0` = off. | `20` |
-| `-path-regularisation` | Turn path regularization on: soft caustics from objects whose shadows aren't transmissive (see [Path regularization](rendering.md#path-regularization)). Also `-path-regularization`. | off |
+| `-path-regularisation` | Turn path regularization on: soft caustics. Off = caustics off, smooth reflections aren't followed after a diffuse bounce (see [Path regularization](rendering.md#path-regularization)). Also `-path-regularization`. | off |
 | `-compare ref.exr` | After rendering, print RMSE, relMSE, relMSE × time and means against a reference. | — |
 | `-diff a.exr ref.exr` | Compare two images and exit (no scene needed). | — |
 

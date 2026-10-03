@@ -54,9 +54,10 @@ Options:
     -no-dome                Don't use the stage's DomeLight as environment.
     -dome-rotate deg        Extra rotation of the DomeLight around the up axis (degrees).
     -dome-pole auto|y|z     DomeLight pole axis: auto (USD spec, default), y (dome's +Y) or z.
-    -path-regularisation    Turn path regularization on (off by default): roughens glossy
-                            lobes after a diffuse bounce, giving soft caustics from objects
-                            whose shadows aren't transmissive. Also -path-regularization.
+    -path-regularisation    Turn path regularization on: roughens glossy lobes after a diffuse
+                            bounce, giving soft caustics. Off (default) = caustics off: smooth
+                            reflections aren't followed after a diffuse bounce (no reflective
+                            caustic fireflies). Also -path-regularization.
     -clamp v                Firefly clamp on indirect light (default 20, 0 = off).
     -compare ref.exr        After rendering, print the error (RMSE, relMSE) against a reference.
     -diff a.exr ref.exr     Only compare two images and exit (no scene needed).

@@ -523,6 +523,31 @@ impl Layered {
         }
     }
 
+    /// Caustics off: drop smooth reflection lobes (GGX α below `alpha_max`):
+    /// reflection-only dielectrics, conductors and Schlick lobes. Transmissive
+    /// dielectrics stay. Probabilities are renormalized.
+    pub fn drop_smooth_reflection(&mut self, alpha_max: f32) {
+        let mut n = 0;
+        for i in 0..self.n {
+            let drop = match self.lobes[i].kind {
+                Kind::Dielectric { ggx, scatter, .. } => scatter == Scatter::R && ggx.ax.max(ggx.ay) < alpha_max,
+                Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => ggx.ax.max(ggx.ay) < alpha_max,
+                _ => false,
+            };
+            if !drop {
+                self.lobes[n] = self.lobes[i];
+                n += 1;
+            }
+        }
+        self.n = n;
+        let total: f32 = self.lobes[..n].iter().map(|l| l.prob).sum();
+        if total > 0.0 {
+            for l in &mut self.lobes[..n] {
+                l.prob /= total;
+            }
+        }
+    }
+
     /// Light passing straight through the surface (transmissive shadows): the
     /// transmitted share of every lobe at the view direction, refraction ignored.
     pub fn transmission(&self) -> V3 {

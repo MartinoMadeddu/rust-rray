@@ -368,6 +368,39 @@ impl OpenPbrBsdf {
         self.layered.as_ref().map(|l| l.transmission())
     }
 
+    /// Caustics off: drop smooth *reflection* lobes (specular, coat, metal, and
+    /// for closure materials dielectric-R / conductor / Schlick lobes) whose GGX α
+    /// is below `alpha_max`. Used after a diffuse or rough bounce when path
+    /// regularization is off, so paths no longer find mirror-like reflections of
+    /// bright lights by chance (reflective caustic fireflies). Transmission and
+    /// rough lobes stay. Sampling probabilities are renormalized.
+    pub fn drop_smooth_reflection(&mut self, alpha_max: f32) {
+        if let Some(l) = &mut self.layered {
+            l.drop_smooth_reflection(alpha_max);
+            return;
+        }
+        let (spec_smooth, coat_smooth) = (self.spec.ax.max(self.spec.ay) < alpha_max, self.coat.ax.max(self.coat.ay) < alpha_max);
+        let mut n = 0;
+        for i in 0..self.n_lobes {
+            let drop = match self.lobes[i].kind {
+                Kind::Coat => coat_smooth,
+                Kind::Metal | Kind::Gloss => spec_smooth,
+                _ => false,
+            };
+            if !drop {
+                self.lobes[n] = self.lobes[i];
+                n += 1;
+            }
+        }
+        self.n_lobes = n;
+        let total: f32 = self.lobes[..n].iter().map(|l| l.prob).sum();
+        if total > 0.0 {
+            for l in &mut self.lobes[..n] {
+                l.prob /= total;
+            }
+        }
+    }
+
     pub fn thin_walled(&self) -> bool {
         self.thin_walled
     }

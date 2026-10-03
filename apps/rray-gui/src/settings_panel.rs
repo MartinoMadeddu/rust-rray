@@ -149,9 +149,11 @@ impl App {
              Per object, primvars:rray:opaque (0 / 1) overrides this setting.",
         );
         ui.checkbox(&mut self.settings.regularize, "Path regularization").on_hover_text(
-            "Roughen near-specular lobes after a diffuse or rough bounce (PBRT-v4 §13.4.1).\n\
-             Gives soft, slightly blurred caustics from objects whose shadows aren't\n\
-             transmissive (e.g. primvars:rray:opaque = 1 on solid glass). Off by default.",
+            "On: roughen near-specular lobes after a diffuse or rough bounce (PBRT-v4 §13.4.1)\n\
+             for soft, slightly blurred caustics (refractive ones only from objects whose\n\
+             shadows aren't transmissive, e.g. primvars:rray:opaque = 1 on solid glass).\n\
+             Off (default): caustics off, smooth reflections aren't followed after a diffuse\n\
+             bounce, which removes reflective caustic fireflies.",
         );
         ui.horizontal(|ui| {
             ui.label("Sampler");
