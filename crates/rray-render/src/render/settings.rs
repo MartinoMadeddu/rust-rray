@@ -89,6 +89,8 @@ pub struct RenderSettings {
     pub display_primvar: String,
     pub clamp: f32,
     /// Path regularization: roughen near-specular lobes after a non-specular bounce
+    /// (soft, slightly blurred caustics from objects whose shadows aren't
+    /// transmissive; off by default)
     pub regularize: bool,
     /// Transmissive shadows: shadow rays pass through refractive and cut-out
     /// surfaces, tinted by their transmission × (1 − Fresnel) and opacity, without
@@ -140,7 +142,7 @@ impl Default for RenderSettings {
             texture_max_aniso: 8,
             display_primvar: String::new(),
             clamp: 20.0,
-            regularize: true,
+            regularize: false,
             legacy_roulette: false,
             transmissive_shadows: true,
             heatmap_max: 64,

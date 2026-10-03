@@ -78,6 +78,8 @@ const MAX_NODES: usize = 1_000_000;
 struct Inherit {
     /// Bound material prim path, inherited down the hierarchy
     material: Option<String>,
+    /// Shadow opacity override (`primvars:rray:opaque`), inherited like a primvar
+    opaque: Option<bool>,
 }
 
 /// Geometry tagged with a material key. `key == None` inside a prototype means

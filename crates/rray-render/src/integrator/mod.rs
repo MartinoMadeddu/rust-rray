@@ -132,7 +132,9 @@ impl<'a> Tracer<'a> {
                 by_params || by_net
             })
             .collect();
-        let transmissive_shadows = s.transmissive_shadows && slot_transmits.iter().any(|&t| t);
+        // Active if the global setting is on, or any object asks for transmissive shadows
+        let any_override = scene.blas.iter().any(|b| b.part_opaque.iter().any(|o| *o == Some(false)));
+        let transmissive_shadows = (s.transmissive_shadows || any_override) && slot_transmits.iter().any(|&t| t);
         Self {
             scene,
             materials,
@@ -471,8 +473,7 @@ impl<'a> Tracer<'a> {
             if h.Rl >= left {
                 return (t, crossed);
             }
-            let transmits = matches!(h.surf, Surf::Mat(i) if self.slot_transmits.get(i as usize).copied().unwrap_or(false));
-            if !transmits {
+            if !self.shadow_transmits(&h) {
                 return (zero, crossed);
             }
             t = t.component_mul(&self.shadow_tint(&mut h));
@@ -484,6 +485,20 @@ impl<'a> Tracer<'a> {
             o = self.offset(&h, &dir);
         }
         (t, crossed)
+    }
+
+    /// Whether shadow rays pass through the surface at `h`: its material transmits
+    /// (or is cut out), and the object's `primvars:rray:opaque` override (or, if
+    /// unauthored, the global Transmissive shadows setting) allows it.
+    fn shadow_transmits(&self, h: &Hit) -> bool {
+        let Surf::Mat(i) = h.surf else { return false };
+        if !self.transmissive_shadows || !self.slot_transmits.get(i as usize).copied().unwrap_or(false) {
+            return false;
+        }
+        match self.scene.blas.get(h.geometry as usize).and_then(|b| b.part_opaque.get(h.part as usize).copied().flatten()) {
+            Some(opaque) => !opaque,
+            None => self.s.transmissive_shadows,
+        }
     }
 
     /// Light passing straight through the surface at `h`: cutout opacity, and the
@@ -499,6 +514,11 @@ impl<'a> Tracer<'a> {
             }
             None if mat.transmission_weight > 0.0 => {
                 let cos = h.Rd.dot(&h.N).abs().clamp(0.0, 1.0);
+                // Entry-side Fresnel at both crossings. The shadow ray doesn't bend, so its
+                // angle at the exit isn't the angle real (refracted) light meets it at;
+                // evaluating glass→air there would fake total internal reflection over most
+                // of the object. By Fresnel reciprocity the exit transmittance equals the
+                // entry one, so a solid object transmits (1 − F)² overall: a natural dark rim.
                 let f = crate::shading::fresnel::dielectric(cos, mat.specular_ior.max(1.0001)) * mat.specular_weight.clamp(0.0, 1.0);
                 let tw = (mat.transmission_weight * (1.0 - mat.base_metalness)).clamp(0.0, 1.0);
                 V3::from(mat.transmission_color).map(|c| c.clamp(0.0, 1.0)) * (tw * (1.0 - f))

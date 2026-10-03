@@ -93,6 +93,10 @@ pub struct Part {
     pub curve_st: CurveSt,
     /// Named primvars of the triangles (constant, or one value per vertex)
     pub primvars: Vec<PartPrimvar>,
+    /// Shadow override from the scene (`primvars:rray:opaque`): `Some(true)` = always
+    /// blocks shadow rays, `Some(false)` = transmissive shadows even when the global
+    /// setting is off, `None` = the global setting decides
+    pub shadow_opaque: Option<bool>,
 }
 
 /// A named primvar of a part's triangles. Face-varying and uniform primvars are
@@ -164,6 +168,9 @@ impl Part {
         }
         // Primvars by name: identical constants stay constant; otherwise both sides
         // become per-vertex (a side lacking the primvar contributes zeros)
+        if self.shadow_opaque.is_none() {
+            self.shadow_opaque = o.shadow_opaque;
+        }
         if !self.primvars.is_empty() || !o.primvars.is_empty() {
             let mut names: Vec<(String, u8)> = Vec::new();
             for p in self.primvars.iter().chain(o.primvars.iter()) {

@@ -75,7 +75,8 @@ Options use single-dash style (`--long` also works; `_` and `-` are interchangea
 | `-spp n` / `-max-depth n` | samples per pixel (16) / path depth (4) |
 | `-sampler zsobol\|zsobol4d\|random` / `-legacy-rr` | sample generator / previous Russian roulette (for comparisons) |
 | `-filter box\|mitchell` / `-filter-width w` | pixel reconstruction filter (default box 1 px; mitchell 4 px) |
-| `-clamp v` / `-no-regularize` | indirect firefly clamp (default 20, 0 = off) / disable path regularization |
+| `-clamp v` / `-path-regularisation` | indirect firefly clamp (default 20, 0 = off) / turn path regularization on (soft caustics) |
+| `-transmit-shadow 0\|1` | transmissive shadows (default 1) |
 | `-texture-cache MB` | texture tile cache budget (default 2048); tiled EXR / `.tx` are read on demand |
 | `-texture-aniso n` | maximum texture anisotropy (default 8; 1 = isotropic trilinear) |
 | `-texture-footprint px` | texture footprint at camera hits (default 1 pixel; smaller is sharper but slower) |
@@ -295,7 +296,7 @@ Known approximations:
 - Anisotropy direction doesn't follow UV tangents yet; generalized-Schlick transmission isn't
   supported.
 - Transmissive shadows pass through glass and cutouts without bending (no refractive caustics;
-  `-opaque-shadows` restores the previous behaviour).
+  `-transmit-shadow 0` restores the previous behaviour).
 
 ## Textures and shader networks
 
@@ -490,7 +491,7 @@ A unidirectional path tracer:
 - **Complete MIS at the last vertex:** the final BSDF ray is still traced for emission /
   environment / lights, so light sampling's MIS partner always contributes.
 - **Path regularization** (PBRT-v4 §13.4.1): near-specular lobes are roughened after a
-  non-specular bounce, removing caustic fireflies (`-no-regularize` to disable).
+  non-specular bounce, for soft caustics; off by default, `-path-regularisation` to enable).
 - **Indirect firefly clamp:** light arriving after at least one bounce is clamped (**Indirect
   clamp** / `-clamp`); direct lighting and highlights never are.
 - **Shading normals:** light and BSDF samples must be on the same side of the shading and

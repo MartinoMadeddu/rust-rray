@@ -96,6 +96,8 @@ pub struct Blas {
     pub part_st: Vec<u8>,
     /// Named primvars of the triangles (see [`Blas::primvar`])
     pub primvars: Vec<BlasPrimvar>,
+    /// Per part: shadow opacity override (see `Part::shadow_opaque`)
+    pub part_opaque: Vec<Option<bool>>,
     /// Primitives in BVH leaf order
     pub prims: Vec<Prim>,
     pub bvh: Option<FlatBvh>,
@@ -188,6 +190,7 @@ impl Blas {
     /// Build from parts (each part = the geometry of one prim/material pair).
     pub fn build(parts: Vec<Part>) -> Blas {
         let t_start = std::time::Instant::now();
+        let part_opaque: Vec<Option<bool>> = parts.iter().map(|p| p.shadow_opaque).collect();
         // Primvars: the union of names over the parts (largest component count wins)
         let mut primvars: Vec<BlasPrimvar> = Vec::new();
         for p in parts.iter().flat_map(|p| p.primvars.iter()) {
@@ -352,6 +355,7 @@ impl Blas {
             normals,
             uvs,
             primvars,
+            part_opaque,
             sphere_data,
             curve_verts,
             curve_normals,

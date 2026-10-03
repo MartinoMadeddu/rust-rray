@@ -33,8 +33,9 @@ Options:
     -max-depth n            Maximum path depth (default 4).
     -sampler name           zsobol4d (default; joint 4D stratification per bounce
                             and light sample), zsobol or random.
-    -opaque-shadows         Shadow rays stop at glass and cut-outs (previous behaviour; default
-                            is transmissive shadows, refraction ignored, caustics off).
+    -transmit-shadow 0|1    Transmissive shadows (default 1): shadow rays pass through glass
+                            and cut-outs, tinted, refraction ignored, caustics off. 0 = shadow
+                            rays stop at every surface. Per object: primvars:rray:opaque.
     -legacy-rr              Previous Russian roulette (for comparisons; default is PBRT-v4's).
     -filter name            Pixel filter: box (default) or mitchell.
     -filter-width w         Filter width in pixels (default: box 1, mitchell 4).
@@ -53,8 +54,9 @@ Options:
     -no-dome                Don't use the stage's DomeLight as environment.
     -dome-rotate deg        Extra rotation of the DomeLight around the up axis (degrees).
     -dome-pole auto|y|z     DomeLight pole axis: auto (USD spec, default), y (dome's +Y) or z.
-    -no-regularize          Disable path regularization (roughening glossy lobes after a
-                            non-specular bounce; on by default, reduces fireflies).
+    -path-regularisation    Turn path regularization on (off by default): roughens glossy
+                            lobes after a diffuse bounce, giving soft caustics from objects
+                            whose shadows aren't transmissive. Also -path-regularization.
     -clamp v                Firefly clamp on indirect light (default 20, 0 = off).
     -compare ref.exr        After rendering, print the error (RMSE, relMSE) against a reference.
     -diff a.exr ref.exr     Only compare two images and exit (no scene needed).
@@ -87,7 +89,7 @@ struct Args {
     dome_rotate: f32,
     regularize: bool,
     legacy_rr: bool,
-    opaque_shadows: bool,
+    transmit_shadows: bool,
     clamp: Option<f32>,
     compare: Option<PathBuf>,
     diff: Option<(PathBuf, PathBuf)>,
@@ -118,9 +120,9 @@ fn parse_args() -> Result<Option<Args>, String> {
         dome_pole: rray_usd::DomePole::Auto,
         use_dome: true,
         dome_rotate: 0.0,
-        regularize: true,
+        regularize: false,
         legacy_rr: false,
-        opaque_shadows: false,
+        transmit_shadows: true,
         clamp: None,
         compare: None,
         diff: None,
@@ -182,9 +184,15 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-subd-max" | "-subd-level" => a.subd_max = num(value(&mut it, "-subd-max")?, "-subd-max")?,
             "-no-dome" => a.use_dome = false,
             "-no-curves" => a.import_curves = false,
-            "-no-regularize" => a.regularize = false,
+            "-path-regularisation" | "-path-regularization" => a.regularize = true,
             "-legacy-rr" => a.legacy_rr = true,
-            "-opaque-shadows" => a.opaque_shadows = true,
+            "-transmit-shadow" | "-transmit-shadows" => {
+                a.transmit_shadows = match value(&mut it, "-transmit-shadow")?.to_ascii_lowercase().as_str() {
+                    "1" | "on" | "true" | "yes" => true,
+                    "0" | "off" | "false" | "no" => false,
+                    other => return Err(format!("-transmit-shadow: expected 0 or 1, got `{other}`")),
+                }
+            }
             "-clamp" => a.clamp = Some(num(value(&mut it, "-clamp")?, "-clamp")?),
             "-compare" => a.compare = Some(value(&mut it, "-compare")?.into()),
             "-diff" => {
@@ -324,7 +332,7 @@ fn main() -> ExitCode {
     settings.env_rotation += args.dome_rotate;
     settings.regularize = args.regularize;
     settings.legacy_roulette = args.legacy_rr;
-    settings.transmissive_shadows = !args.opaque_shadows;
+    settings.transmissive_shadows = args.transmit_shadows;
     if let Some(c) = args.clamp {
         settings.clamp = c.max(0.0);
     }

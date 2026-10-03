@@ -145,12 +145,13 @@ impl App {
             "Shadow rays pass through glass, water and cut-outs, tinted by their transmission\n\
              (refraction ignored), like Arnold / Karma with caustics off. Clean, bright light\n\
              behind refractive surfaces (eyes, windows, liquids). Off: shadow rays stop at\n\
-             every surface, and refractive caustics come only from path regularization.",
+             every surface, and refractive caustics come only from path regularization.\n\
+             Per object, primvars:rray:opaque (0 / 1) overrides this setting.",
         );
         ui.checkbox(&mut self.settings.regularize, "Path regularization").on_hover_text(
-            "After a diffuse or rough bounce, roughen near-specular lobes (PBRT-v4 §13.4.1).\n\
-             Removes caustic fireflies (diffuse → glossy → bright light) at the cost of slightly\n\
-             blurrier indirect reflections. Direct reflections are unchanged.",
+            "Roughen near-specular lobes after a diffuse or rough bounce (PBRT-v4 §13.4.1).\n\
+             Gives soft, slightly blurred caustics from objects whose shadows aren't\n\
+             transmissive (e.g. primvars:rray:opaque = 1 on solid glass). Off by default.",
         );
         ui.horizontal(|ui| {
             ui.label("Sampler");

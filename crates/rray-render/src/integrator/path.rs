@@ -31,6 +31,9 @@ impl<'a> Tracer<'a> {
         // lights) is already delivered by the tinted shadow rays, so it isn't added
         // again ("caustics off"); emissive surfaces still are (shadow rays don't sample them)
         let mut through_transmission = false;
+        // The previous vertex skipped light sampling (a transmissive surface reached
+        // after a diffuse bounce), so its BSDF ray takes full MIS weight
+        let mut prev_skipped_nee = false;
         // Product of η² over refractions so far (Russian roulette, PBRT-v4's etaScale)
         let mut eta_scale = 1.0f32;
         // Alpha: did the camera ray land on a (non-cutout) surface?
@@ -72,6 +75,7 @@ impl<'a> Tracer<'a> {
                     } else if le.max() > 0.0 && !through_transmission {
                         // MIS against light sampling (power heuristic)
                         let w = match prev {
+                            _ if prev_skipped_nee => 1.0,
                             Some((pp, pn)) if last_pdf > 0.0 => {
                                 let pl = self.lights.pdf_hit(&pp, &pn, &lh) * n_ls;
                                 last_pdf * last_pdf / (last_pdf * last_pdf + pl * pl)
@@ -89,7 +93,7 @@ impl<'a> Tracer<'a> {
                 } else if !through_transmission {
                     // MIS against environment sampling (balance heuristic)
                     let env_pdf = self.env.pdf(&self.to_env(&d)) * n_env as f32;
-                    let w = if last_pdf > 0.0 { last_pdf / (last_pdf + env_pdf) } else { 1.0 };
+                    let w = if last_pdf > 0.0 && !prev_skipped_nee { last_pdf / (last_pdf + env_pdf) } else { 1.0 };
                     add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, path.depth.saturating_sub(1));
                 }
                 break;
@@ -147,7 +151,14 @@ impl<'a> Tracer<'a> {
                 break;
             }
 
-            add(&mut radiance, throughput.component_mul(&self.direct_light(&bsdf, &h, n_env, ps, stats)), path.depth);
+            // A transmissive surface reached after a diffuse / rough bounce: its light
+            // sampling would add caustics on top of the transmissive shadows that already
+            // carry that light, so skip it ("caustics off")
+            let skip_nee = self.transmissive_shadows && path.non_specular && self.shadow_transmits(&h);
+            if !skip_nee {
+                add(&mut radiance, throughput.component_mul(&self.direct_light(&bsdf, &h, n_env, ps, stats)), path.depth);
+            }
+            prev_skipped_nee = skip_nee;
             // Last vertex: still sample the BSDF and trace that ray, so light sampling's
             // MIS partner (BSDF sampling) contributes; without it the MIS-weighted light
             // samples here would be missing their other half (energy loss + noise)
@@ -182,7 +193,7 @@ impl<'a> Tracer<'a> {
             };
             ray = Ray::new(self.offset(&h, &sample.wi), sample.wi);
             if self.transmissive_shadows {
-                if sample.transmitted && path.non_specular {
+                if sample.transmitted && path.non_specular && self.shadow_transmits(&h) {
                     through_transmission = true;
                 } else if !sample.transmitted && !sample.specular {
                     // A new diffuse / rough reflection: what follows is ordinary indirect light

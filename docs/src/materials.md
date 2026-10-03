@@ -124,7 +124,7 @@ These are documented departures from the full physical model:
 - Without authored tangents the anisotropy direction is arbitrary but consistent.
 - With **transmissive shadows** (default), shadow rays pass through glass and cutouts tinted by
   their transmission but without bending, so there are no refractive caustics. With
-  `-opaque-shadows` they stop at every surface (see [Transmissive shadows](rendering.md#transmissive-shadows)).
+  `-transmit-shadow 0` they stop at every surface (see [Transmissive shadows](rendering.md#transmissive-shadows)).
 
 ## Presets
 

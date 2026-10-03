@@ -34,7 +34,8 @@ impl<'s> Ctx<'s> {
         let m = if ty == "Sphere" { bake } else { bake * axis_m };
         let nm = normal_matrix(&m);
         let geoms: Vec<Geom> = local.iter().filter_map(|g| transform_geom(g, &m, &nm)).collect();
-        let part = Part::from_geoms(&geoms);
+        let mut part = Part::from_geoms(&geoms);
+        part.shadow_opaque = inh.opaque;
         self.count(part.primitive_count());
         let key = self.surface_key(prim, inh);
         out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place });
@@ -55,7 +56,8 @@ impl<'s> Ctx<'s> {
                 transform_geom(&s, &bake, &nm)
             })
             .collect();
-        let part = Part::from_geoms(&geoms);
+        let mut part = Part::from_geoms(&geoms);
+        part.shadow_opaque = inh.opaque;
         self.count(part.primitive_count());
         let key = self.surface_key(prim, inh);
         out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place });

@@ -102,6 +102,14 @@ primvar's name; the node's `default` / `fallback` where a geometry doesn't have 
 the GUI's **Display › Primvar** view. Curves, spheres and point instancers don't carry named
 primvars yet.
 
+### Shadow opacity
+
+`primvars:rray:opaque` (int / bool; also `rray:opaque`, and Arnold's `primvars:arnold:opaque` as a
+fallback), authored on a prim or any ancestor, controls whether shadow rays pass through its
+refractive and cut-out materials: `1` = opaque shadows, `0` = transmissive shadows. Without it,
+the **Transmissive shadows** render setting decides. See
+[Rendering › Transmissive shadows](rendering.md#transmissive-shadows).
+
 ### Curves
 
 `BasisCurves` render as native curve primitives: no tessellation into triangles, and no conversion

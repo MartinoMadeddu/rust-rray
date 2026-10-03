@@ -493,6 +493,13 @@ impl<'s> Ctx<'s> {
         if let Some(m) = binding(prim) {
             inh.material = Some(m);
         }
+        // Shadow opacity override (rray's own name first; Arnold's as a fallback)
+        if let Some(v) = ["primvars:rray:opaque", "rray:opaque", "primvars:arnold:opaque"]
+            .iter()
+            .find_map(|&n| self.attr(prim, n).and_then(scalar))
+        {
+            inh.opaque = Some(v != 0.0);
+        }
 
         // Native instancing: geometry lives under a shared /__Prototype_N
         if prim.is_instance().unwrap_or(false) {

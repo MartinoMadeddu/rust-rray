@@ -45,7 +45,7 @@ cargo install --path apps/rray
 | `-max-depth n` | Maximum path depth (bounces). | `4` |
 | `-sampler name` | `zsobol4d` (joint 4D stratification per bounce and light sample), `zsobol` (Z-ordered Sobol, 2D pairs) or `random`. See [Sampling](rendering.md#sampling). | `zsobol4d` |
 | `-legacy-rr` | Previous Russian roulette, for comparisons. | off |
-| `-opaque-shadows` | Shadow rays stop at glass and cut-outs (the previous behaviour); see [Transmissive shadows](rendering.md#transmissive-shadows). | off |
+| `-transmit-shadow 0\|1` | Transmissive shadows: shadow rays pass through glass and cut-outs, tinted, refraction ignored. `0` = they stop at every surface. See [Transmissive shadows](rendering.md#transmissive-shadows). | `1` |
 | `-filter name` | Pixel filter: `box` or `mitchell` (see [Pixel filtering](rendering.md#pixel-filtering)). | `box` |
 | `-filter-width w` | Filter width in pixels. | box 1, mitchell 4 |
 | `-texture-cache MB` | Texture tile cache budget; tiled EXRs are read on demand (see [Texture cache](textures.md#texture-cache)). | `2048` |
@@ -75,7 +75,7 @@ cargo install --path apps/rray
 | Option | Description | Default |
 |---|---|---|
 | `-clamp v` | Firefly clamp on indirect light; `0` = off. | `20` |
-| `-no-regularize` | Disable path regularization. | on |
+| `-path-regularisation` | Turn path regularization on: soft caustics from objects whose shadows aren't transmissive (see [Path regularization](rendering.md#path-regularization)). Also `-path-regularization`. | off |
 | `-compare ref.exr` | After rendering, print RMSE, relMSE, relMSE × time and means against a reference. | — |
 | `-diff a.exr ref.exr` | Compare two images and exit (no scene needed). | — |
 

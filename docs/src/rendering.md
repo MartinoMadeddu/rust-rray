@@ -64,15 +64,32 @@ caustics off:
   multiplied at each crossing by its transmission tint × (1 − Fresnel) and by (1 − opacity) for
   cut-outs. Refraction is ignored (the shadow ray doesn't bend), and the first opaque surface
   blocks. Shadow rays with nothing in the way keep the fast any-hit test.
-- **No double counting:** once a path has bounced off a diffuse or rough surface, the environment
-  and area lights it reaches *through* a transmissive surface aren't added again, since the
-  shadow rays already deliver that light. Light samples that crossed such a surface take full
-  weight (no MIS split) for the same reason. Emissive surfaces behind glass still show, since
-  shadow rays don't sample them.
+- **No double counting:** once a path has bounced off a diffuse or rough surface, the shadow rays
+  already deliver the light that would reach it through glass, so the path doesn't collect that
+  light again:
+  - transmissive surfaces it then reaches don't sample lights (this is also what keeps path
+    regularization's soft caustics from stacking on top of the transmissive shadow);
+  - the environment and area lights it reaches *through* them aren't added.
+
+  Light samples that crossed a transmissive surface, and bounce rays leaving a surface that
+  skipped light sampling, take full weight (no MIS split), so no light is lost. Emissive
+  surfaces behind glass still show, since shadow rays don't sample them.
+- **Fresnel at each crossing** is the entry-side value at the shadow ray's angle. The shadow ray
+  doesn't bend, so using glass→air Fresnel where it leaves would fake total internal reflection
+  over most of a ball or torus. By Fresnel reciprocity, real light leaves with the same
+  transmittance it entered with, so a solid object transmits (1 − F)²: bright in the middle,
+  darkening smoothly to the rim. Transmission colour applies at every crossing, as it does for
+  camera rays through the object.
+
+**Per object:** `primvars:rray:opaque` (int or bool, inherited down the hierarchy like any
+primvar; Arnold's `primvars:arnold:opaque` is read as a fallback) overrides the setting for that
+object: `1` = always blocks shadow rays (solid shadows even if it's glass), `0` = transmissive
+shadows even when the setting is off. Unauthored objects follow the setting. Objects inside
+native instances use the prototype's own attributes.
 
 The trade-off is that **refractive caustics are off**: the glass ball casts a lighter, tinted
 shadow instead of a focused caustic, and the light reaching an iris arrives straight rather than
-refracted. Turn the setting off (**Transmissive shadows** / `-opaque-shadows`) for the previous
+refracted. Turn the setting off (**Transmissive shadows** / `-transmit-shadow 0`) for the previous
 behaviour, where shadow rays stop at every surface and soft caustics come from path
 regularization. Sharp, correct caustics need a dedicated technique such as manifold next-event
 estimation (Hanika et al. 2015), which is planned.
@@ -86,7 +103,14 @@ below 0.3 is doubled and clamped to [0.1, 0.3], for specular and coat roughness.
 
 It's **biased**: reflections seen through a diffuse bounce look slightly blurrier. Direct
 reflections, and chains of specular bounces from the camera (glass, mirrors), are unchanged.
-**Path regularization** in the GUI (on by default); `-no-regularize` in `rray`.
+
+**Off by default.** In practice it's the switch for **soft refractive caustics**: with it on, light
+focused through glass onto diffuse surfaces becomes renderable (blurred), which plain path tracing
+can't find from a sun or small light. That only applies to objects whose shadows *aren't*
+transmissive; through transmissive surfaces the shadow rays already carry that light and caustics
+stay off. So for a solid glass object under a sun, `primvars:rray:opaque = 1` plus path
+regularization gives a dark shadow with a soft caustic, closest to reality, while windows and eyes
+keep transmissive shadows. **Path regularization** in the GUI; `-path-regularisation` in `rray`.
 
 ### Indirect clamp
 

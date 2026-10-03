@@ -102,6 +102,7 @@ impl<'s> Ctx<'s> {
             subdiv,
             subsets: subsets.into_iter().map(|(faces, _)| faces).collect(),
             bake,
+            opaque: inh.opaque,
         };
         self.queue_mesh(job, job_data);
     }
@@ -362,6 +363,8 @@ pub(crate) struct MeshJob {
     subsets: Vec<Vec<usize>>,
     /// Points → output space
     bake: M4,
+    /// Shadow opacity override for the mesh's parts
+    opaque: Option<bool>,
 }
 
 impl MeshJob {
@@ -387,8 +390,21 @@ const MESH_QUEUE_BYTES: usize = 256 << 20;
 /// Subdivide, compute normals, triangulate and split into parts: everything
 /// heavy about a mesh, on its own data only, so meshes build in parallel.
 fn build_mesh(job: MeshJob) -> BuiltMesh {
-    let MeshJob { points, counts, indices, holes, left_handed, mut authored, mut uvs, mut primvars, smooth_normals, subdiv, subsets, bake } =
-        job;
+    let MeshJob {
+        points,
+        counts,
+        indices,
+        holes,
+        left_handed,
+        mut authored,
+        mut uvs,
+        mut primvars,
+        smooth_normals,
+        subdiv,
+        subsets,
+        bake,
+        opaque,
+    } = job;
     let mut base_face: Option<Vec<u32>> = None;
     let mut subdivided = None;
     let subdivide = subdiv.is_some();
@@ -559,7 +575,15 @@ fn build_mesh(job: MeshJob) -> BuiltMesh {
         cursor += c;
     }
 
-    BuiltMesh { parts: builders.into_iter().map(PartBuilder::finish).collect(), subdivided }
+    let parts = builders
+        .into_iter()
+        .map(|b| {
+            let mut p = b.finish();
+            p.shadow_opaque = opaque;
+            p
+        })
+        .collect();
+    BuiltMesh { parts, subdivided }
 }
 
 /// One named primvar of a mesh, as authored (values padded to [f32; 4]).
