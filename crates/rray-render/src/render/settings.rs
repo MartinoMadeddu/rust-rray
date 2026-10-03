@@ -90,6 +90,13 @@ pub struct RenderSettings {
     pub clamp: f32,
     /// Path regularization: roughen near-specular lobes after a non-specular bounce
     pub regularize: bool,
+    /// Transmissive shadows: shadow rays pass through refractive and cut-out
+    /// surfaces, tinted by their transmission × (1 − Fresnel) and opacity, without
+    /// bending ("caustics off" in production renderers); light reached by
+    /// refracting through them after a diffuse / rough bounce isn't added again.
+    /// Off = shadow rays stop at any surface (refractive caustics only via path
+    /// regularization).
+    pub transmissive_shadows: bool,
     /// The previous Russian roulette (survival = max throughput clamped to
     /// [0.05, 0.95] from depth 3) instead of PBRT-v4's (for comparisons)
     pub legacy_roulette: bool,
@@ -132,9 +139,10 @@ impl Default for RenderSettings {
             texture_cache_mb: 2048,
             texture_max_aniso: 8,
             display_primvar: String::new(),
-            clamp: 10.0,
+            clamp: 20.0,
             regularize: true,
             legacy_roulette: false,
+            transmissive_shadows: true,
             heatmap_max: 64,
             sampler: SamplerKind::ZSobol4D,
             bucket_size: 32,

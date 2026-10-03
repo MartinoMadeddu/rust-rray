@@ -43,8 +43,9 @@ cargo install --path apps/rray
 |---|---|---|
 | `-spp n` | Samples per pixel. | `16` |
 | `-max-depth n` | Maximum path depth (bounces). | `4` |
-| `-sampler name` | `zsobol` (Z-ordered Sobol), `zsobol4d` (joint 4D stratification per bounce and light sample) or `random`. See [Sampling](rendering.md#sampling). | `zsobol` |
+| `-sampler name` | `zsobol4d` (joint 4D stratification per bounce and light sample), `zsobol` (Z-ordered Sobol, 2D pairs) or `random`. See [Sampling](rendering.md#sampling). | `zsobol4d` |
 | `-legacy-rr` | Previous Russian roulette, for comparisons. | off |
+| `-opaque-shadows` | Shadow rays stop at glass and cut-outs (the previous behaviour); see [Transmissive shadows](rendering.md#transmissive-shadows). | off |
 | `-filter name` | Pixel filter: `box` or `mitchell` (see [Pixel filtering](rendering.md#pixel-filtering)). | `box` |
 | `-filter-width w` | Filter width in pixels. | box 1, mitchell 4 |
 | `-texture-cache MB` | Texture tile cache budget; tiled EXRs are read on demand (see [Texture cache](textures.md#texture-cache)). | `2048` |
@@ -62,12 +63,12 @@ cargo install --path apps/rray
 | `-no-curves` | Skip BasisCurves (hair, fur, grass) at import. | off |
 | `-no-dome` | Ignore the stage's DomeLight. | off |
 | `-dome-rotate deg` | Extra rotation of the DomeLight around the up axis. | `0` |
-| `-dome-pole auto\|y\|z` | Where the latlong map's pole points in dome space. | `y` |
+| `-dome-pole auto\|y\|z` | Where the latlong map's pole points in dome space. | `auto` |
 
-> **Note — dome pole.** `y` (the default) keeps the latlong map's pole on the dome's +Y axis,
-> matching pipelines that don't apply USD's up-axis correction to domes, including the reference
-> renders this project is validated against. `auto` follows the USD spec: a `DomeLight_1` on a
-> Z-up stage gets its pole on +Z. See [Lights › DomeLight](lights.md#domelight-and-environment-maps).
+> **Note — dome pole.** `auto` (the default) follows the USD spec: a `DomeLight_1` on a Z-up
+> stage gets its pole on +Z. `y` keeps the latlong map's pole on the dome's +Y axis, matching
+> pipelines that don't apply USD's up-axis correction to domes, including the reference renders
+> this project was validated against. See [Lights › DomeLight](lights.md#domelight-and-environment-maps).
 
 ### Noise and comparison
 

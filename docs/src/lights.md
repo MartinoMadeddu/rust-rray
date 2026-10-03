@@ -90,8 +90,8 @@ option chooses the behaviour:
 
 | Setting | Behaviour |
 |---|---|
-| **Y** (default in `rray`) | The pole stays on the dome's +Y axis, whatever the stage's up axis. This matches the reference renders this project is validated against. |
-| **Auto** (default in the GUI) | The USD spec: `DomeLight_1` with `poleAxis` "Z", or "scene" on a Z-up stage, is rotated so its pole is +Z (USD's `OrientToStageUpAxis` correction). |
+| **Y** | The pole stays on the dome's +Y axis, whatever the stage's up axis. This matches the reference renders this project is validated against. |
+| **Auto** (default) | The USD spec: `DomeLight_1` with `poleAxis` "Z", or "scene" on a Z-up stage, is rotated so its pole is +Z (USD's `OrientToStageUpAxis` correction). |
 | **Z** | Always rotate the pole to +Z. |
 
 Set it with **USD: dome pole** in the GUI (applies on load / reload) or `-dome-pole` on the

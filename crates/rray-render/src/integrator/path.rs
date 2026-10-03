@@ -26,6 +26,11 @@ impl<'a> Tracer<'a> {
         let mut cutouts = 0;
         // Path state: ray type, depths by lobe class, ray cone, non-specular bounce seen
         let mut path = PathState::camera(self.pixel_spread, diff);
+        // Transmissive shadows: after a diffuse / rough bounce, the path has since passed
+        // through a transmissive surface. Light it then reaches (environment, area
+        // lights) is already delivered by the tinted shadow rays, so it isn't added
+        // again ("caustics off"); emissive surfaces still are (shadow rays don't sample them)
+        let mut through_transmission = false;
         // Product of η² over refractions so far (Russian roulette, PBRT-v4's etaScale)
         let mut eta_scale = 1.0f32;
         // Alpha: did the camera ray land on a (non-cutout) surface?
@@ -64,7 +69,7 @@ impl<'a> Tracer<'a> {
                         if lh.camera_visible || self.s.lights_camera_visible {
                             radiance += throughput.component_mul(&le);
                         }
-                    } else if le.max() > 0.0 {
+                    } else if le.max() > 0.0 && !through_transmission {
                         // MIS against light sampling (power heuristic)
                         let w = match prev {
                             Some((pp, pn)) if last_pdf > 0.0 => {
@@ -81,7 +86,7 @@ impl<'a> Tracer<'a> {
                 let d = ray.direction;
                 if path.depth == 0 {
                     radiance += throughput.component_mul(&self.camera_background(&d));
-                } else {
+                } else if !through_transmission {
                     // MIS against environment sampling (balance heuristic)
                     let env_pdf = self.env.pdf(&self.to_env(&d)) * n_env as f32;
                     let w = if last_pdf > 0.0 { last_pdf / (last_pdf + env_pdf) } else { 1.0 };
@@ -176,6 +181,14 @@ impl<'a> Tracer<'a> {
                 _ => None,
             };
             ray = Ray::new(self.offset(&h, &sample.wi), sample.wi);
+            if self.transmissive_shadows {
+                if sample.transmitted && path.non_specular {
+                    through_transmission = true;
+                } else if !sample.transmitted && !sample.specular {
+                    // A new diffuse / rough reflection: what follows is ordinary indirect light
+                    through_transmission = false;
+                }
+            }
             path.bounce(sample.lobe, sample.specular);
 
             // Russian roulette (not needed for the final, emission-only ray)
@@ -216,8 +229,9 @@ impl<'a> Tracer<'a> {
         if self.s.sun_enabled && Self::consistent(h, &self.light_dir) {
             let l = self.light_dir;
             let f = bsdf.eval(&l);
-            if f.max() > 0.0 && !(self.s.shadows && self.occluded(self.offset(h, &l), l, stats)) {
-                sum += f * self.s.sun_intensity;
+            if f.max() > 0.0 {
+                let vis = if self.s.shadows { self.visibility(self.offset(h, &l), l, f32::INFINITY, stats).0 } else { V3::repeat(1.0) };
+                sum += f.component_mul(&vis) * self.s.sun_intensity;
             }
         }
 
@@ -229,10 +243,14 @@ impl<'a> Tracer<'a> {
                 continue;
             }
             let f = bsdf.eval(&l);
-            if f.max() <= 0.0 || (self.s.shadows && self.occluded(self.offset(h, &l), l, stats)) {
+            if f.max() <= 0.0 {
                 continue;
             }
-            sum += f.component_mul(&dl.irradiance) * self.s.usd_light_scale;
+            let vis = if self.s.shadows { self.visibility(self.offset(h, &l), l, f32::INFINITY, stats).0 } else { V3::repeat(1.0) };
+            if vis.max() <= 0.0 {
+                continue;
+            }
+            sum += f.component_mul(&dl.irradiance).component_mul(&vis) * self.s.usd_light_scale;
         }
 
         // Local lights: picked through the light BVH by importance at this point,
@@ -250,17 +268,24 @@ impl<'a> Tracer<'a> {
                 if f.max() <= 0.0 {
                     continue;
                 }
-                if self.s.shadows && self.occluded_dist(self.offset(h, &ls.wi), ls.wi, ls.dist * (1.0 - 1e-4) - self.eps * 4.0, stats) {
+                let (vis, crossed) = if self.s.shadows {
+                    self.visibility(self.offset(h, &ls.wi), ls.wi, ls.dist * (1.0 - 1e-4) - self.eps * 4.0, stats)
+                } else {
+                    (V3::repeat(1.0), false)
+                };
+                if vis.max() <= 0.0 {
                     continue;
                 }
                 let pl = ls.pdf * n_ls as f32;
-                let w = if ls.delta {
+                // Through a transmissive surface, BSDF sampling no longer delivers this
+                // light (it's suppressed there), so the light sample takes full weight
+                let w = if ls.delta || crossed {
                     1.0
                 } else {
                     let pb = bsdf.pdf(&ls.wi);
                     pl * pl / (pl * pl + pb * pb)
                 };
-                sum += f.component_mul(&ls.radiance) * (self.s.usd_light_scale * w / pl);
+                sum += f.component_mul(&ls.radiance).component_mul(&vis) * (self.s.usd_light_scale * w / pl);
             }
         }
 
@@ -273,12 +298,17 @@ impl<'a> Tracer<'a> {
                 continue;
             }
             let f = bsdf.eval(&wi);
-            if f.max() <= 0.0 || self.occluded(self.offset(h, &wi), wi, stats) {
+            if f.max() <= 0.0 {
+                continue;
+            }
+            let (vis, crossed) = self.visibility(self.offset(h, &wi), wi, f32::INFINITY, stats);
+            if vis.max() <= 0.0 {
                 continue;
             }
             let light_pdf = env_pdf * n_env as f32;
-            let w = light_pdf / (light_pdf + bsdf.pdf(&wi));
-            sum += self.env.radiance(&d_env).component_mul(&f) * (self.env_scale * w / light_pdf);
+            // Full weight through transmissive surfaces (BSDF sampling is suppressed there)
+            let w = if crossed { 1.0 } else { light_pdf / (light_pdf + bsdf.pdf(&wi)) };
+            sum += self.env.radiance(&d_env).component_mul(&f).component_mul(&vis) * (self.env_scale * w / light_pdf);
         }
         sum
     }

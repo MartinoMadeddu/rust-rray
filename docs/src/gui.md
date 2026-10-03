@@ -75,15 +75,16 @@ keeps the actual values. They'll become proper AOVs with the AOV system.
 | Setting | Meaning |
 |---|---|
 | **Shaded / Tri heatmap / Node heatmap** | Render mode. The heatmaps show triangles tested / BVH nodes visited per camera ray (scale with **Heatmap max**). P, N and UV views are in the framebuffer's **Display** menu. |
-| **Samples / pixel** | Samples per pixel for Render mode. |
+| **Samples / pixel** | Samples per pixel for Render mode (default 16). |
 | **Texture cache (MB)** | Memory budget for tiles of tiled EXRs, read on demand (default 2048). See [Texture cache](textures.md#texture-cache). |
 | **Max anisotropy** | Texture probes along stretched footprints (default 8; 1 = isotropic trilinear). See [Mip selection](textures.md#mip-selection). |
 | **Texture footprint (px)** | Width of the texture footprint at camera hits (default 1 pixel). Smaller is sharper but slower with large textures. See [Ray differentials](rendering.md#ray-differentials). |
 | **Max bounces** | Maximum path depth. |
 | **Shadows** | Shadow rays for lights. |
 | **Ground plane** | A helper checkerboard ground under the scene (switched off automatically for USD stages). |
+| **Transmissive shadows** | Shadow rays pass through glass, water and cut-outs, tinted, without refraction (default on). See [Transmissive shadows](rendering.md#transmissive-shadows). |
 | **Path regularization** | Roughen near-specular lobes after a diffuse or rough bounce, removing caustic fireflies (on by default). See [Noise reduction](rendering.md#noise-reduction). |
-| **Sampler** | **Z-Sobol** (default), **Z-Sobol 4D** or **Random**; see [Sampling](rendering.md#sampling). |
+| **Sampler** | **Z-Sobol 4D** (default), **Z-Sobol** or **Random**; see [Sampling](rendering.md#sampling). |
 | **Pixel filter** | **Box** or **Mitchell**, with its width in pixels (defaults 1 and 4). See [Pixel filtering](rendering.md#pixel-filtering). |
 | **Bucket size** | 16 / 32 / 64 / 128 pixels. |
 
@@ -112,7 +113,7 @@ they never affect EXR output (see
 |---|---|
 | **sRGB curve** | Encode with the sRGB transfer function. Off shows raw linear values (dark and contrasty, as expected). |
 | **Exposure (EV)** | Viewer exposure. |
-| **ACES look** | Optional filmic tone curve before encoding. |
+| **ACES look** | Filmic tone curve before encoding (on by default). |
 
 ## Camera & output
 

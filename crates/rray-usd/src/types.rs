@@ -196,7 +196,7 @@ impl Default for UsdOptions {
             load_textures: false,
             max_triangles: 0,
             subdiv_max_level: 3,
-            dome_pole: DomePole::Y,
+            dome_pole: DomePole::Auto,
             import_curves: true,
         }
     }

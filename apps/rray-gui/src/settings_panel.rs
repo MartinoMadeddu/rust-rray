@@ -141,6 +141,12 @@ impl App {
         ui.add(egui::Slider::new(&mut self.settings.max_bounces, 0..=8).text("Max bounces"));
         ui.checkbox(&mut self.settings.shadows, "Shadows");
         ui.checkbox(&mut self.settings.ground, "Ground plane");
+        ui.checkbox(&mut self.settings.transmissive_shadows, "Transmissive shadows").on_hover_text(
+            "Shadow rays pass through glass, water and cut-outs, tinted by their transmission\n\
+             (refraction ignored), like Arnold / Karma with caustics off. Clean, bright light\n\
+             behind refractive surfaces (eyes, windows, liquids). Off: shadow rays stop at\n\
+             every surface, and refractive caustics come only from path regularization.",
+        );
         ui.checkbox(&mut self.settings.regularize, "Path regularization").on_hover_text(
             "After a diffuse or rough bounce, roughen near-specular lobes (PBRT-v4 §13.4.1).\n\
              Removes caustic fireflies (diffuse → glossy → bright light) at the cost of slightly\n\

@@ -31,8 +31,10 @@ Options:
     -res d                  Resolution divisor (e.g. 2 renders at half size).
     -spp n                  Samples per pixel (default 16).
     -max-depth n            Maximum path depth (default 4).
-    -sampler name           zsobol (default), zsobol4d (joint 4D stratification per bounce
-                            and light sample) or random.
+    -sampler name           zsobol4d (default; joint 4D stratification per bounce
+                            and light sample), zsobol or random.
+    -opaque-shadows         Shadow rays stop at glass and cut-outs (previous behaviour; default
+                            is transmissive shadows, refraction ignored, caustics off).
     -legacy-rr              Previous Russian roulette (for comparisons; default is PBRT-v4's).
     -filter name            Pixel filter: box (default) or mitchell.
     -filter-width w         Filter width in pixels (default: box 1, mitchell 4).
@@ -50,7 +52,7 @@ Options:
     -no-curves              Skip BasisCurves (hair, fur, grass) at import.
     -no-dome                Don't use the stage's DomeLight as environment.
     -dome-rotate deg        Extra rotation of the DomeLight around the up axis (degrees).
-    -dome-pole auto|y|z     DomeLight pole axis: y (dome's +Y), auto (USD spec, default) or z.
+    -dome-pole auto|y|z     DomeLight pole axis: auto (USD spec, default), y (dome's +Y) or z.
     -no-regularize          Disable path regularization (roughening glossy lobes after a
                             non-specular bounce; on by default, reduces fireflies).
     -clamp v                Firefly clamp on indirect light (default 20, 0 = off).
@@ -85,6 +87,7 @@ struct Args {
     dome_rotate: f32,
     regularize: bool,
     legacy_rr: bool,
+    opaque_shadows: bool,
     clamp: Option<f32>,
     compare: Option<PathBuf>,
     diff: Option<(PathBuf, PathBuf)>,
@@ -117,6 +120,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         dome_rotate: 0.0,
         regularize: true,
         legacy_rr: false,
+        opaque_shadows: false,
         clamp: None,
         compare: None,
         diff: None,
@@ -180,6 +184,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-no-curves" => a.import_curves = false,
             "-no-regularize" => a.regularize = false,
             "-legacy-rr" => a.legacy_rr = true,
+            "-opaque-shadows" => a.opaque_shadows = true,
             "-clamp" => a.clamp = Some(num(value(&mut it, "-clamp")?, "-clamp")?),
             "-compare" => a.compare = Some(value(&mut it, "-compare")?.into()),
             "-diff" => {
@@ -319,6 +324,7 @@ fn main() -> ExitCode {
     settings.env_rotation += args.dome_rotate;
     settings.regularize = args.regularize;
     settings.legacy_roulette = args.legacy_rr;
+    settings.transmissive_shadows = !args.opaque_shadows;
     if let Some(c) = args.clamp {
         settings.clamp = c.max(0.0);
     }

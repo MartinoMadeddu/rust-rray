@@ -19,7 +19,7 @@ pub struct ViewTransform {
 
 impl Default for ViewTransform {
     fn default() -> Self {
-        Self { exposure: 0.0, aces: true, srgb: true }
+        Self { exposure: 0.0, aces: false, srgb: true }
     }
 }
 

@@ -294,7 +294,8 @@ Known approximations:
 - Thin film uses an RGB Airy model, not the spectral Belcour-Barla model.
 - Anisotropy direction doesn't follow UV tangents yet; generalized-Schlick transmission isn't
   supported.
-- Shadow rays treat glass and cutouts as opaque.
+- Transmissive shadows pass through glass and cutouts without bending (no refractive caustics;
+  `-opaque-shadows` restores the previous behaviour).
 
 ## Textures and shader networks
 

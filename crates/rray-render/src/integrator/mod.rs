@@ -74,6 +74,11 @@ pub(crate) struct Tracer<'a> {
     scene: &'a Scene,
     materials: &'a [Material],
     networks: &'a [Option<Arc<ShadingNetwork>>],
+    /// Per material slot: can light pass through (transmission, cutouts)? Only
+    /// used with transmissive shadows
+    slot_transmits: Vec<bool>,
+    /// Transmissive shadows are on and the scene has such materials
+    transmissive_shadows: bool,
     s: &'a RenderSettings,
     env: &'a Environment,
     env_is_hdri: bool,
@@ -114,10 +119,26 @@ impl<'a> Tracer<'a> {
             Some(e) => (e, true, s.env_intensity),
             None => (procedural_sky(), false, s.ambient),
         };
+        // Materials light can pass through: transmission, cutout opacity, or a network
+        // driving either; closure materials with transmissive lobes
+        let slot_transmits: Vec<bool> = (0..materials.len().max(networks.len()))
+            .map(|i| {
+                let m = materials.get(i).copied().unwrap_or_default();
+                let by_params = m.transmission_weight > 0.0 || m.geometry_opacity < 1.0;
+                let by_net = networks.get(i).and_then(|n| n.as_ref()).is_some_and(|n| match n.surface() {
+                    Some(surface) => surface.bsdf.as_ref().is_some_and(closure_transmits) || surface.opacity.is_some(),
+                    None => n.bound_params().any(|p| matches!(p.name(), "transmission_weight" | "geometry_opacity")),
+                });
+                by_params || by_net
+            })
+            .collect();
+        let transmissive_shadows = s.transmissive_shadows && slot_transmits.iter().any(|&t| t);
         Self {
             scene,
             materials,
             networks,
+            slot_transmits,
+            transmissive_shadows,
             s,
             env,
             env_is_hdri,
@@ -425,8 +446,66 @@ impl<'a> Tracer<'a> {
         })
     }
 
+    /// Opaque-style shadow test (the viewport's fast integrator).
     fn occluded(&self, origin: P3, dir: V3, stats: &mut Stats) -> bool {
         self.occluded_dist(origin, dir, f32::INFINITY, stats)
+    }
+
+    /// Light transmitted along a shadow ray up to `max_t`, and whether it crossed
+    /// any transmissive surface. Without transmissive shadows: 0 or 1. With them:
+    /// opaque surfaces block; refractive / cut-out ones tint (see `shadow_tint`),
+    /// refraction ignored.
+    fn visibility(&self, origin: P3, dir: V3, max_t: f32, stats: &mut Stats) -> (V3, bool) {
+        let (zero, one) = (V3::zeros(), V3::repeat(1.0));
+        if !self.occluded_dist(origin, dir, max_t, stats) {
+            return (one, false);
+        }
+        if !self.transmissive_shadows {
+            return (zero, false);
+        }
+        // Something is in the way: walk the surfaces along the ray
+        let (mut t, mut crossed) = (one, false);
+        let (mut o, mut left) = (origin, max_t);
+        for _ in 0..16 {
+            let Some(mut h) = self.closest_hit(&Ray::new(o, dir), stats) else { return (t, crossed) };
+            if h.Rl >= left {
+                return (t, crossed);
+            }
+            let transmits = matches!(h.surf, Surf::Mat(i) if self.slot_transmits.get(i as usize).copied().unwrap_or(false));
+            if !transmits {
+                return (zero, crossed);
+            }
+            t = t.component_mul(&self.shadow_tint(&mut h));
+            crossed = true;
+            if t.max() < 1e-4 {
+                return (zero, crossed);
+            }
+            left -= h.Rl;
+            o = self.offset(&h, &dir);
+        }
+        (t, crossed)
+    }
+
+    /// Light passing straight through the surface at `h`: cutout opacity, and the
+    /// material's transmission × (1 − Fresnel) at this angle (refraction ignored).
+    fn shadow_tint(&self, h: &mut Hit) -> V3 {
+        let cone = h.Rl * self.pixel_spread;
+        let (mat, closure) = self.shade(h, cone);
+        let opacity = mat.geometry_opacity.clamp(0.0, 1.0);
+        let trans = match closure.as_ref().and_then(|(net, outs)| net.surface().map(|s| (s, outs))) {
+            Some((surface, outs)) => {
+                let state = State::new(h.P, h.N, -h.Rd, h.front);
+                OpenPbrBsdf::prepare_layered(surface, outs, &state, false).layered_transmission().unwrap_or_else(V3::zeros)
+            }
+            None if mat.transmission_weight > 0.0 => {
+                let cos = h.Rd.dot(&h.N).abs().clamp(0.0, 1.0);
+                let f = crate::shading::fresnel::dielectric(cos, mat.specular_ior.max(1.0001)) * mat.specular_weight.clamp(0.0, 1.0);
+                let tw = (mat.transmission_weight * (1.0 - mat.base_metalness)).clamp(0.0, 1.0);
+                V3::from(mat.transmission_color).map(|c| c.clamp(0.0, 1.0)) * (tw * (1.0 - f))
+            }
+            None => V3::zeros(),
+        };
+        V3::repeat(1.0 - opacity) + trans * opacity
     }
 
     /// Image derivatives at a hit (PBRT's `ComputeDifferentials`). With a ray
@@ -689,5 +768,19 @@ fn solve2(a: &V3, b: &V3, p: &V3) -> (f32, f32) {
         (x, y)
     } else {
         (0.0, 0.0)
+    }
+}
+
+/// Whether a closure tree has lobes that transmit light (for transmissive shadows).
+fn closure_transmits(c: &rray_shade::Closure) -> bool {
+    use rray_shade::{Closure, Scatter};
+    match c {
+        Closure::Dielectric { scatter, .. } | Closure::Schlick { scatter, .. } => *scatter != Scatter::R,
+        Closure::Translucent { .. } => true,
+        Closure::Layer { top, base } | Closure::Mix { fg: top, bg: base, .. } | Closure::Add { a: top, b: base } => {
+            closure_transmits(top) || closure_transmits(base)
+        }
+        Closure::Scale { bsdf, .. } => closure_transmits(bsdf),
+        _ => false,
     }
 }

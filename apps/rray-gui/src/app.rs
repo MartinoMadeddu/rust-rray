@@ -58,7 +58,7 @@ impl App {
             last_counters: None,
             partial: None,
             shown: None,
-            view: ViewTransform::default(),
+            view: ViewTransform { aces: true, ..ViewTransform::default() },
             image_bytes: 0,
             texture_cache: HashMap::new(),
             texture_failed: HashSet::new(),

@@ -523,6 +523,18 @@ impl Layered {
         }
     }
 
+    /// Light passing straight through the surface (transmissive shadows): the
+    /// transmitted share of every lobe at the view direction, refraction ignored.
+    pub fn transmission(&self) -> V3 {
+        let mut t = V3::zeros();
+        for l in &self.lobes[..self.n] {
+            let all = Self::albedo(&l.kind, &l.wo, true);
+            let refl = Self::albedo(&l.kind, &l.wo, false);
+            t += l.weight.component_mul(&(all - refl).map(|x| x.max(0.0)));
+        }
+        t.map(|x| x.clamp(0.0, 1.0))
+    }
+
     /// Cheap view-direction summary for the viewport integrator:
     /// (diffuse, specular, transmission, specular roughness).
     pub fn preview(&self) -> (V3, V3, V3, f32) {

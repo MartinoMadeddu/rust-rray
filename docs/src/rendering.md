@@ -51,6 +51,32 @@ surface, variance fell 6× (a large soft light) to 28× (a small bright sun). Wi
 **balance heuristic** measured better than the power heuristic, so the environment uses it.
 A near-constant map, with nothing above its average, falls back to plain luminance sampling.
 
+### Transmissive shadows
+
+Refractive surfaces (glass, water, eyes' cornea and aqueous) and cut-outs would otherwise block
+shadow rays completely: anything behind or inside them gets no direct light, only what bounce rays
+happen to find by refracting all the way out to a light, which is both too dark and speckled. With
+**Transmissive shadows** (on by default), rray handles them the way Arnold and Karma do with
+caustics off:
+
+- **Shadow rays pass through** every surface whose material transmits light (OpenPBR transmission,
+  closure materials with transmissive lobes, cutout opacity, including texture-driven ones),
+  multiplied at each crossing by its transmission tint × (1 − Fresnel) and by (1 − opacity) for
+  cut-outs. Refraction is ignored (the shadow ray doesn't bend), and the first opaque surface
+  blocks. Shadow rays with nothing in the way keep the fast any-hit test.
+- **No double counting:** once a path has bounced off a diffuse or rough surface, the environment
+  and area lights it reaches *through* a transmissive surface aren't added again, since the
+  shadow rays already deliver that light. Light samples that crossed such a surface take full
+  weight (no MIS split) for the same reason. Emissive surfaces behind glass still show, since
+  shadow rays don't sample them.
+
+The trade-off is that **refractive caustics are off**: the glass ball casts a lighter, tinted
+shadow instead of a focused caustic, and the light reaching an iris arrives straight rather than
+refracted. Turn the setting off (**Transmissive shadows** / `-opaque-shadows`) for the previous
+behaviour, where shadow rays stop at every surface and soft caustics come from path
+regularization. Sharp, correct caustics need a dedicated technique such as manifold next-event
+estimation (Hanika et al. 2015), which is planned.
+
 ### Path regularization
 
 Paths that bounce off a diffuse or rough surface and then hit a near-specular one are hard to
@@ -114,8 +140,8 @@ roulette, and each light and environment sample. Branching can't shift the seque
 
 | Sampler | Description |
 |---|---|
-| **Z-Sobol** (default) | Z sampling (Ahmed & Wonka 2020) as in pbrt-v4's `ZSobolSampler`: pixels in Morton order with per-digit random permutations index an Owen-scrambled Sobol sequence. Lower error at the same sample count, spread as fine blue-noise grain. Each 2D decision is well stratified, but separate decisions are combined at random ("padded"). |
-| **Z-Sobol 4D** | The same Z ordering, but the decisions of one bounce (lobe choice, 2D direction, refraction choice) and of one light sample (light pick, 2D position) come from **one 4D Owen-scrambled Sobol point**, so they're stratified jointly (4D padding as in Burley 2020, *Practical Hash-based Owen Scrambling*). Directions use Sobol dimensions 0–1, the best 2D projection. |
+| **Z-Sobol** | Z sampling (Ahmed & Wonka 2020) as in pbrt-v4's `ZSobolSampler`: pixels in Morton order with per-digit random permutations index an Owen-scrambled Sobol sequence. Lower error at the same sample count, spread as fine blue-noise grain. Each 2D decision is well stratified, but separate decisions are combined at random ("padded"). |
+| **Z-Sobol 4D** (default) | The same Z ordering, but the decisions of one bounce (lobe choice, 2D direction, refraction choice) and of one light sample (light pick, 2D position) come from **one 4D Owen-scrambled Sobol point**, so they're stratified jointly (4D padding as in Burley 2020, *Practical Hash-based Owen Scrambling*). Directions use Sobol dimensions 0–1, the best 2D projection. |
 | **Random** | Independent samples: the baseline, for comparison. |
 
 On a test integrand shaped like one bounce (a lobe choice between a glossy and a diffuse lobe, a

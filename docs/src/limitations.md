@@ -9,7 +9,7 @@
 | Curves | Shaded with OpenPBR; no hair BSDF yet. No round-tube mode for thick curves. Curve leaves use axis-aligned boxes (split into up to 3 pieces). Oriented bounding boxes, as Embree uses for hair, would traverse faster but build slower; they're planned once load times match other renderers. |
 | Materials | Generalized-Schlick transmission isn't supported; subsurface renders as diffuse; transmission scattering is ignored; no bump / height maps yet (normal maps are supported); anisotropy direction doesn't follow UV tangents yet. |
 | Ray offsets | Secondary rays start a fixed, scene-scaled distance off the surface. The robust offset of Wächter & Binder 2019 needs hit points reconstructed from barycentrics, planned together. |
-| Lights | No mesh or portal lights, RectLight textures, IES profiles or light linking. Shadow rays treat glass as opaque. |
+| Lights | No mesh or portal lights, RectLight textures, IES profiles or light linking. Transmissive shadows ignore refraction; sharp refractive caustics need a dedicated technique (manifold next-event estimation, planned). |
 | Camera | No depth of field or motion blur; clipping range isn't applied. |
 | Output | Beauty only: no AOVs, no denoising. |
 | Rendering | Single-pass: no progressive or adaptive sampling yet. |

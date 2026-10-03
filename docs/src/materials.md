@@ -122,7 +122,9 @@ These are documented departures from the full physical model:
 - Fuzz uses a Charlie sheen lobe rather than the Zeltner LTC fit.
 - Thin-film interference is evaluated at three RGB wavelengths rather than spectrally.
 - Without authored tangents the anisotropy direction is arbitrary but consistent.
-- Shadow rays treat glass and cutouts as opaque.
+- With **transmissive shadows** (default), shadow rays pass through glass and cutouts tinted by
+  their transmission but without bending, so there are no refractive caustics. With
+  `-opaque-shadows` they stop at every surface (see [Transmissive shadows](rendering.md#transmissive-shadows)).
 
 ## Presets
 

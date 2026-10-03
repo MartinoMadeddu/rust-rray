@@ -362,6 +362,12 @@ impl OpenPbrBsdf {
         b
     }
 
+    /// For closure materials: light passing straight through the surface
+    /// (transmissive shadows). `None` for OpenPBR materials (see the material).
+    pub fn layered_transmission(&self) -> Option<V3> {
+        self.layered.as_ref().map(|l| l.transmission())
+    }
+
     pub fn thin_walled(&self) -> bool {
         self.thin_walled
     }
