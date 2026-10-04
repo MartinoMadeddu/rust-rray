@@ -69,6 +69,47 @@ impl Ggx {
         V3::new(self.ax * nh.x, self.ay * nh.y, nh.z.max(1e-6)).normalize()
     }
 
+    /// Bounded-VNDF constant k (Eto & Tokuyoshi 2023, eqs. 5–6): how much of the
+    /// visible-normal spherical cap can be skipped because its reflections would
+    /// point below the surface.
+    #[inline]
+    fn bounded_k(&self, wo: &V3) -> f32 {
+        let a = self.ax.min(self.ay).clamp(0.0, 1.0);
+        let s = 1.0 + (wo.x * wo.x + wo.y * wo.y).sqrt();
+        let (a2, s2) = (a * a, s * s);
+        (1.0 - a2) * s2 / (s2 + a2 * wo.z * wo.z)
+    }
+
+    /// Sample a reflected direction with **bounded VNDF sampling** (Eto & Tokuyoshi
+    /// 2023, *Bounded VNDF Sampling for Smith–GGX Reflections*): visible normals
+    /// whose reflection would point below the surface are mostly never drawn, so
+    /// rough lobes waste far fewer samples. Same visible-normal distribution
+    /// otherwise; pair with [`Ggx::pdf_reflection_bounded`].
+    pub fn sample_reflection_bounded(&self, wo: &V3, u1: f32, u2: f32) -> Option<V3> {
+        let i_std = V3::new(wo.x * self.ax, wo.y * self.ay, wo.z).normalize();
+        let phi = 2.0 * PI * u1;
+        let b = if wo.z > 0.0 { self.bounded_k(wo) * i_std.z } else { i_std.z };
+        let z = (1.0 - u2) * (1.0 + b) - b;
+        let sin_t = (1.0 - z * z).max(0.0).sqrt();
+        let o_std = V3::new(sin_t * phi.cos(), sin_t * phi.sin(), z);
+        let m_std = i_std + o_std;
+        let m = V3::new(m_std.x * self.ax, m_std.y * self.ay, m_std.z).try_normalize(1e-12)?;
+        let wi = m * (2.0 * wo.dot(&m)) - wo;
+        (wi.z > 0.0).then_some(wi)
+    }
+
+    /// Solid-angle pdf of [`Ggx::sample_reflection_bounded`] for direction `wi`.
+    pub fn pdf_reflection_bounded(&self, wo: &V3, wi: &V3) -> f32 {
+        if wo.z <= 0.0 || wi.z <= 0.0 {
+            return 0.0;
+        }
+        let m = (wo + wi).normalize();
+        let ndf = self.d(&m);
+        let len2 = (self.ax * wo.x).powi(2) + (self.ay * wo.y).powi(2);
+        let t = (len2 + wo.z * wo.z).sqrt();
+        ndf / (2.0 * (self.bounded_k(wo) * wo.z + t))
+    }
+
     /// Reflection-only microfacet lobe without Fresnel: returns (f·cosθi, pdf, m).
     pub fn reflection(&self, wo: &V3, wi: &V3) -> Option<(f32, f32, V3)> {
         if wo.z <= 0.0 || wi.z <= 0.0 {

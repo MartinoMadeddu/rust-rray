@@ -469,9 +469,14 @@ impl Layered {
                     0.0
                 }
             }
-            Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => ggx.reflection(wo, wi).map_or(0.0, |(_, p, _)| p),
+            // Pure reflection lobes: bounded VNDF sampling (Eto & Tokuyoshi 2023)
+            Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => ggx.pdf_reflection_bounded(wo, wi),
             Kind::Dielectric { eta, ggx, scatter, film, .. } => {
                 if wi.z > 0.0 {
+                    if scatter == Scatter::R {
+                        return ggx.pdf_reflection_bounded(wo, wi);
+                    }
+                    // Reflect-or-refract lobes keep standard VNDF (the choice is per microfacet)
                     let Some((_, p, m)) = ggx.reflection(wo, wi) else { return 0.0 };
                     match scatter {
                         Scatter::R => p,
@@ -493,11 +498,8 @@ impl Layered {
     }
 
     fn lobe_sample(kind: &Kind, wo: &V3, u1: f32, u2: f32, u3: f32) -> Option<V3> {
-        let reflect_with = |ggx: &Ggx| {
-            let m = ggx.sample_vndf(wo, u1, u2);
-            let wi = microfacet::reflect(wo, &m);
-            (wi.z > 0.0).then_some(wi)
-        };
+        // Pure reflection lobes: bounded VNDF sampling (fewer samples below the surface)
+        let reflect_with = |ggx: &Ggx| ggx.sample_reflection_bounded(wo, u1, u2);
         match kind {
             Kind::Diffuse { .. } | Kind::Sheen { .. } => Some(microfacet::cosine_hemisphere(u1, u2)),
             Kind::Translucent { .. } => {
@@ -505,6 +507,7 @@ impl Layered {
                 Some(V3::new(d.x, d.y, -d.z))
             }
             Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => reflect_with(ggx),
+            Kind::Dielectric { ggx, scatter: Scatter::R, .. } => reflect_with(ggx),
             Kind::Dielectric { eta, ggx, scatter, film, .. } => {
                 let m = ggx.sample_vndf(wo, u1, u2);
                 let reflect = match scatter {

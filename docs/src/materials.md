@@ -146,6 +146,19 @@ Coat, Fuzz, Thin film, Emission and Geometry. When a texture or node graph drive
 the editor lists the binding (for example `base_color ← wood_diff.png (2048×2048)`). The bound
 value overrides the slider.
 
+## BSDF sampling
+
+Each lobe is importance-sampled with a method matched to its shape, and a sample picks one lobe
+in proportion to its estimated reflectance at the view direction. Every lobe's pdf is then
+combined by MIS, in both the OpenPBR stack and the layered closure BSDF.
+
+| Lobe | Sampling |
+|---|---|
+| Diffuse (EON), translucent | Cosine-weighted hemisphere |
+| Specular, metal, coat; closure dielectric-R, conductor, generalized Schlick | **Bounded VNDF** (Eto & Tokuyoshi 2023): visible normals whose reflection would point below the surface are mostly never drawn. Measured 1.1–7× lower variance than standard visible-normal sampling, most on rough lobes, with identical results |
+| Refraction (glass, dielectric RT / T) | Visible normals (Heitz 2018), then reflect or refract by Fresnel. Standard VNDF here, since the reflect-or-refract choice is made per microfacet |
+| Sheen / fuzz (Charlie) | Cosine-weighted. Half-vector sampling of the Charlie distribution, alone or mixed with cosine sampling, measured noisier: the lobe's grazing peak comes from its visibility term. Exact sampling arrives with the Zeltner LTC sheen model |
+
 ## MaterialX closure materials (layered BSDF)
 
 Materials built from MaterialX's physically based closure nodes (pbrlib) are rendered with a

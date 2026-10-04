@@ -567,19 +567,17 @@ impl OpenPbrBsdf {
                     0.0
                 }
             }
-            Kind::Coat => self.coat.reflection(wo, wi).map_or(0.0, |(_, p, _)| p),
-            Kind::Metal | Kind::Gloss => self.spec.reflection(wo, wi).map_or(0.0, |(_, p, _)| p),
+            // Pure reflection lobes: bounded VNDF sampling (Eto & Tokuyoshi 2023)
+            Kind::Coat => self.coat.pdf_reflection_bounded(wo, wi),
+            Kind::Metal | Kind::Gloss => self.spec.pdf_reflection_bounded(wo, wi),
             Kind::Translucent => self.translucent_pdf(wi),
         }
     }
 
     fn lobe_sample(&self, kind: Kind, u1: f32, u2: f32, u3: f32) -> Option<V3> {
         let wo = &self.wo;
-        let reflect_with = |ggx: &Ggx| {
-            let m = ggx.sample_vndf(wo, u1, u2);
-            let wi = microfacet::reflect(wo, &m);
-            (wi.z > 0.0).then_some(wi)
-        };
+        // Pure reflection lobes: bounded VNDF sampling (fewer samples below the surface)
+        let reflect_with = |ggx: &Ggx| ggx.sample_reflection_bounded(wo, u1, u2);
         match kind {
             Kind::Fuzz | Kind::Diffuse => Some(microfacet::cosine_hemisphere(u1, u2)),
             Kind::Coat => reflect_with(&self.coat),
