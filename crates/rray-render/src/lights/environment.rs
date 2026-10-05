@@ -517,11 +517,13 @@ impl Environment {
     #[inline]
     pub fn sample(&self, u1: f32, u2: f32) -> Option<(V3, f32)> {
         let (u, v, pdf_uv) = self.dist.sample(u1, u2);
-        let sin_theta = (v * PI).sin();
+        let d = uv_to_dir(u, v);
+        // sin θ is the direction's horizontal length (no second sin of v·π)
+        let sin_theta = (d.x * d.x + d.z * d.z).sqrt();
         if sin_theta <= 1e-6 || pdf_uv <= 0.0 {
             return None;
         }
-        Some((uv_to_dir(u, v), pdf_uv / (2.0 * PI * PI * sin_theta)))
+        Some((d, pdf_uv / (2.0 * PI * PI * sin_theta)))
     }
 
     /// MIS weight of the light-sampling strategy (pdf `light`, already × sample
@@ -548,7 +550,8 @@ impl Environment {
     #[inline]
     pub fn pdf(&self, d: &V3) -> f32 {
         let (u, v) = dir_to_uv(d);
-        let sin_theta = (v * PI).sin();
+        // sin(acos(y)) = √(1 − y²): no sin of the round-tripped angle
+        let sin_theta = (1.0 - d.y * d.y).max(0.0).sqrt();
         if sin_theta <= 1e-6 {
             return 0.0;
         }

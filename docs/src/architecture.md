@@ -196,11 +196,24 @@ The flattening step splices every subtree into the final 32-byte node array. Tra
 is the 32-byte records, plus, on the hybrid path, 8-byte sort keys and a second record array
 during the gather.
 
+**Tried and reverted: a 4-wide BVH.** Collapsing the binary tree into 4-wide nodes (four child
+boxes as structure-of-arrays, tested together) halved nodes visited per ray, but on the lion scene
+it was **15 % slower** (8.17 vs 9.59 Mrays/s for identical rays). It did ~40 box tests per ray
+instead of ~32, with 128-byte nodes and per-node sorting. A wide BVH only pays with hand-tuned
+SIMD and compressed nodes, so the binary BVH stays.
+
 ## Ray traversal
 
 - **Closest hit**: fixed stack, both children tested, near child first. Each stacked node keeps
   its entry distance and is skipped once a closer hit exists.
 - **Any hit** (shadow rays): early exit at the first blocker.
+- **Triangles**: two-sided Möller–Trumbore whose barycentric and distance tests compare against
+  determinant-scaled bounds, so the one division happens only for an accepted hit. Results are
+  bit-identical to dividing first.
+
+**Build flags.** `.cargo/config.toml` compiles for the building machine's CPU
+(`target-cpu=native`), enabling AVX2 / FMA on x86-64, where the default target is SSE2 only. For
+portable x86 binaries use `target-cpu=x86-64-v3` or remove the file.
 
 The same code serves the top level and every BLAS; callers supply the leaf test as a closure.
 

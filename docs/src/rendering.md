@@ -169,6 +169,16 @@ to every non-curve hit (they're exact, not approximations):
 
 Curves are exempt: their rounded ribbon normal is deliberately tilted away from the ribbon.
 
+### Profiling
+
+To find where render time goes, profile a release build with debug symbols, e.g. with
+[samply](https://github.com/mstange/samply) (macOS and Linux):
+
+```sh
+CARGO_PROFILE_RELEASE_DEBUG=true cargo build --release -p rray
+samply record ./target/release/rray scene.usda -spp 16 -o /tmp/p.exr
+```
+
 ### Measuring noise
 
 To judge a change, compare against a high-sample reference rather than by eye:

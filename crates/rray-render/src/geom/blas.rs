@@ -437,7 +437,9 @@ impl Blas {
             }
             return (t > 0.0 && t < t_max).then_some((t, 0.0, 0.0));
         }
-        // Two-sided Möller–Trumbore on indexed vertices
+        // Two-sided Möller–Trumbore on indexed vertices. The barycentric and distance
+        // tests compare against det-scaled bounds, so the division happens only for
+        // an accepted hit (most candidates are rejected)
         let a = self.pos(pr.v[0]);
         let e1 = self.pos(pr.v[1]) - a;
         let e2 = self.pos(pr.v[2]) - a;
@@ -446,19 +448,24 @@ impl Blas {
         if det.abs() < 1e-20 {
             return None;
         }
-        let inv = 1.0 / det;
+        // Work with |det| and flip the scaled values' sign for back-facing triangles
+        let (adet, sgn) = if det > 0.0 { (det, 1.0) } else { (-det, -1.0) };
         let s = o.coords - a;
-        let u = s.dot(&p) * inv;
-        if !(0.0..=1.0).contains(&u) {
+        let us = s.dot(&p) * sgn;
+        if us < 0.0 || us > adet {
             return None;
         }
         let q = s.cross(&e1);
-        let v = d.dot(&q) * inv;
-        if v < 0.0 || u + v > 1.0 {
+        let vs = d.dot(&q) * sgn;
+        if vs < 0.0 || us + vs > adet {
             return None;
         }
-        let t = e2.dot(&q) * inv;
-        (t > 0.0 && t < t_max).then_some((t, u, v))
+        let ts = e2.dot(&q) * sgn;
+        if ts <= 0.0 || ts >= t_max * adet {
+            return None;
+        }
+        let inv = 1.0 / adet;
+        Some((ts * inv, us * inv, vs * inv))
     }
 
     /// Part index of primitive `i` (for material maps / visibility).

@@ -174,11 +174,11 @@ impl Scene {
         let bounds = bounds_of(instances.iter().map(|i| &i.aabb));
         let tlas = FlatBvh::build(&mut instances);
         let mut seen = std::collections::HashSet::new();
-        let (mut unique, mut nodes) = (0usize, tlas.as_ref().map_or(0, |t| t.nodes.len()));
+        let (mut unique, mut nodes) = (0usize, tlas.as_ref().map_or(0, |t| t.node_counts().0));
         for b in &blas {
             if seen.insert(Arc::as_ptr(b)) {
                 unique += b.triangles;
-                nodes += b.bvh.as_ref().map_or(0, |t| t.nodes.len());
+                nodes += b.bvh.as_ref().map_or(0, |t| t.node_counts().0);
             }
         }
         Scene {

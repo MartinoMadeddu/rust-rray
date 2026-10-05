@@ -67,8 +67,10 @@ impl RtRay {
         }
         (t0 <= t1).then_some(t0)
     }
+
 }
 
+/// Ray-tracing BVH: binary, 32-byte nodes, children adjacent.
 pub struct FlatBvh {
     pub nodes: Vec<Node>,
 }
@@ -686,6 +688,11 @@ impl FlatBvh {
 
     pub fn memory(&self) -> usize {
         self.nodes.capacity() * std::mem::size_of::<Node>()
+    }
+
+    /// Node count (kept as a method so callers don't depend on the layout).
+    pub fn node_counts(&self) -> (usize, usize) {
+        (self.nodes.len(), self.nodes.len())
     }
 
     /// Closest-hit traversal: front to back, culling any node that starts beyond

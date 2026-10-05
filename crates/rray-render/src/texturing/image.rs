@@ -122,17 +122,47 @@ impl Image {
     #[inline]
     pub fn texel(&self, x: usize, y: usize) -> [f32; 4] {
         let i = (y * self.width + x) * self.channels;
-        match self.channels {
-            1 => {
-                let l = self.value(i, true);
-                [l, l, l, 1.0]
+        let nc = self.channels;
+        // One match on the pixel format per texel (not per channel), and the sRGB
+        // table fetched once: this runs for every texture lookup
+        let mut c = [0.0f32, 0.0, 0.0, 1.0];
+        match &self.pixels {
+            Pixels::U8(d) => {
+                let px = &d[i..i + nc];
+                if self.srgb {
+                    let lut = srgb_lut();
+                    for k in 0..nc.min(3) {
+                        c[k] = if nc == 2 && k == 1 { px[k] as f32 / 255.0 } else { lut[px[k] as usize] };
+                    }
+                    if nc >= 4 {
+                        c[3] = px[3] as f32 / 255.0;
+                    }
+                } else {
+                    for k in 0..nc.min(4) {
+                        c[k] = px[k] as f32 / 255.0;
+                    }
+                }
             }
-            2 => {
-                let l = self.value(i, true);
-                [l, l, l, self.value(i + 1, false)]
+            Pixels::F16(d) => {
+                for k in 0..nc.min(4) {
+                    c[k] = d[i + k].to_f32();
+                }
             }
-            3 => [self.value(i, true), self.value(i + 1, true), self.value(i + 2, true), 1.0],
-            _ => [self.value(i, true), self.value(i + 1, true), self.value(i + 2, true), self.value(i + 3, false)],
+            Pixels::F32(d) => {
+                c[..nc.min(4)].copy_from_slice(&d[i..i + nc.min(4)]);
+            }
+            Pixels::U16(_) => {
+                for k in 0..nc.min(4) {
+                    let color = !(nc == 2 && k == 1 || k == 3);
+                    c[k] = self.value(i + k, color);
+                }
+            }
+        }
+        match nc {
+            1 => [c[0], c[0], c[0], 1.0],
+            2 => [c[0], c[0], c[0], c[1]],
+            3 => [c[0], c[1], c[2], 1.0],
+            _ => c,
         }
     }
 }

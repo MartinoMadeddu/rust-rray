@@ -62,34 +62,77 @@ const SOBOL_DIM3: [u32; 32] = [
     0x58800080, 0xe54000c0, 0x79e00020, 0xb6d00050, 0x800800f8, 0xc00c0074, 0x200200a2, 0x50050093,
 ];
 
-/// Sobol dimensions 2 or 3 (Joe–Kuo direction numbers; verified against SciPy).
-#[inline]
-fn sobol_table(index: u64, table: &[u32; 32]) -> u32 {
-    let mut v = 0u32;
-    let mut a = index;
+
+/// Generator columns of the Pascal-matrix dimension (Sobol dimension 1).
+const fn pascal_columns() -> [u32; 32] {
+    let mut cols = [0u32; 32];
+    let mut c = 0x8000_0000u32;
     let mut k = 0;
-    while a != 0 && k < 32 {
-        if a & 1 != 0 {
-            v ^= table[k];
-        }
-        a >>= 1;
+    while k < 32 {
+        cols[k] = c;
+        c ^= c >> 1;
         k += 1;
     }
-    v
+    cols
 }
 
-/// First two Sobol dimensions: van der Corput and the Pascal-matrix dimension.
+/// Byte tables for a generator matrix: `t[b][x]` is the XOR of the columns
+/// selected by byte `x` at byte position `b` of the index. A 32-bit index then
+/// needs four lookups instead of a loop over its bits.
+const fn byte_tables(cols: [u32; 32]) -> [[u32; 256]; 4] {
+    let mut t = [[0u32; 256]; 4];
+    let mut b = 0;
+    while b < 4 {
+        let mut x = 0;
+        while x < 256 {
+            let mut v = 0u32;
+            let mut bit = 0;
+            while bit < 8 {
+                if x & (1 << bit) != 0 {
+                    v ^= cols[b * 8 + bit];
+                }
+                bit += 1;
+            }
+            t[b][x] = v;
+            x += 1;
+        }
+        b += 1;
+    }
+    t
+}
+
+static SOBOL_T1: [[u32; 256]; 4] = byte_tables(pascal_columns());
+static SOBOL_T2: [[u32; 256]; 4] = byte_tables(SOBOL_DIM2);
+static SOBOL_T3: [[u32; 256]; 4] = byte_tables(SOBOL_DIM3);
+
+/// Generator matrix × index (low 32 bits) with byte tables.
+#[inline(always)]
+fn sobol_bytes(index: u64, t: &[[u32; 256]; 4]) -> u32 {
+    let i = index as u32;
+    t[0][(i & 0xff) as usize] ^ t[1][((i >> 8) & 0xff) as usize] ^ t[2][((i >> 16) & 0xff) as usize] ^ t[3][(i >> 24) as usize]
+}
+
+/// First two Sobol dimensions: van der Corput (a bit reversal) and the
+/// Pascal-matrix dimension. Indices beyond 32 bits (huge images × sample
+/// counts) fall back to the bit loop, whose higher Pascal columns are non-zero.
 #[inline]
 fn sobol(index: u64, dim: u32) -> u32 {
+    if dim == 0 {
+        // Columns beyond bit 31 shift out entirely, so only the low 32 bits matter
+        return (index as u32).reverse_bits();
+    }
+    if index >> 32 == 0 {
+        return sobol_bytes(index, &SOBOL_T1);
+    }
     let mut v = 0u32;
     let mut a = index;
-    let mut c = 0x8000_0000u32; // current generator column
+    let mut c = 0x8000_0000u32;
     while a != 0 {
         if a & 1 != 0 {
             v ^= c;
         }
         a >>= 1;
-        c = if dim == 0 { c >> 1 } else { c ^ (c >> 1) };
+        c ^= c >> 1;
     }
     v
 }
@@ -162,8 +205,8 @@ impl ZSobol {
         [
             to_unit(fast_owen(sobol(index, 0), h as u32)),
             to_unit(fast_owen(sobol(index, 1), (h >> 32) as u32)),
-            to_unit(fast_owen(sobol_table(index, &SOBOL_DIM2), h2 as u32)),
-            to_unit(fast_owen(sobol_table(index, &SOBOL_DIM3), (h2 >> 32) as u32)),
+            to_unit(fast_owen(sobol_bytes(index, &SOBOL_T2), h2 as u32)),
+            to_unit(fast_owen(sobol_bytes(index, &SOBOL_T3), (h2 >> 32) as u32)),
         ]
     }
 }

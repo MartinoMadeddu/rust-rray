@@ -345,21 +345,53 @@ impl OpenPbrBsdf {
     /// weighted lobe list at this hit. `outs` are the material program's output
     /// values; `regularize` applies path regularization to its microfacet lobes.
     pub fn prepare_layered(surface: &rray_shade::Surface, outs: &[rray_shade::V4], s: &State, regularize: bool) -> Self {
-        let mut b = Self::prepare(&Material::default(), s, None, 0.5);
-        b.n_lobes = 0;
-        let layered = Layered::build(surface, outs, b.wo, s.front, regularize, &b.frame);
-        b.emission = surface
+        // Only the shading frame and view direction are shared with the OpenPBR stack;
+        // the OpenPBR fields below are inert (every evaluation, pdf and sampling path
+        // goes to `layered` first). Building them directly skips a full OpenPBR setup
+        // (albedo tables, Fresnel, lobe list) per hit that used to be thrown away.
+        let frame = Frame::from_normal(s.n);
+        let mut wo = frame.to_local(&s.wo);
+        if wo.z < 1e-4 {
+            wo.z = 1e-4;
+            wo = wo.normalize();
+        }
+        let layered = Layered::build(surface, outs, wo, s.front, regularize, &frame);
+        let emission = surface
             .emission
             .and_then(|e| outs.get(e as usize))
             .map_or(V3::zeros(), |v| V3::new(v[0], v[1], v[2]).map(|x| x.max(0.0)));
         let (diffuse, specular, transmission, roughness) = layered.preview();
-        b.preview = PreviewTerms { diffuse, specular, transmission, roughness };
-        b.interior_absorption = None;
-        b.selected_channel = None;
-        b.channel_weight = None;
-        b.thin_walled = false;
-        b.layered = Some(layered);
-        b
+        let inert_ggx = Ggx::from_roughness(0.5, 0.0);
+        Self {
+            frame,
+            wo,
+            lobes: [Lobe { kind: Kind::Diffuse, weight: V3::zeros(), under_coat: false, prob: 0.0 }; MAX_LOBES],
+            n_lobes: 0,
+            spec: inert_ggx,
+            coat: inert_ggx,
+            eta: 1.5,
+            n_base: 1.5,
+            eta_coat: 1.5,
+            spec_tint: V3::zeros(),
+            trans_tint: V3::zeros(),
+            metal_f0: V3::zeros(),
+            metal_edge: V3::zeros(),
+            metal_scale: V3::zeros(),
+            film: None,
+            rho: V3::zeros(),
+            sigma: 0.0,
+            fuzz_roughness: 0.5,
+            coat_weight: 0.0,
+            coat_base_scale: V3::repeat(1.0),
+            coat_color: V3::repeat(1.0),
+            thin_walled: false,
+            emission,
+            interior_absorption: None,
+            selected_channel: None,
+            channel_weight: None,
+            preview: PreviewTerms { diffuse, specular, transmission, roughness },
+            layered: Some(layered),
+        }
     }
 
     /// For closure materials: light passing straight through the surface
