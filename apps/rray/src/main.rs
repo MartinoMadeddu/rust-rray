@@ -274,6 +274,8 @@ fn main() -> ExitCode {
         dome_pole: args.dome_pole,
         import_curves: args.import_curves,
         use_dome: args.use_dome,
+        // Exits right after writing: never free the stage or import data
+        release: rray_usd::StageRelease::Keep,
     };
     let session = match Session::load_usd(&input, &opts, &mut log) {
         Ok(s) => s,

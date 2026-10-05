@@ -103,28 +103,7 @@ impl Distribution2D {
         Self { w, h, func, cond_cdf, marg_cdf, total: total.max(1e-20) as f32 }
     }
 
-    /// Returns (u, v, pdf over the unit square).
-    fn sample(&self, u1: f32, u2: f32) -> (f32, f32, f32) {
-        let j = find_interval(&self.marg_cdf, u1);
-        let (m0, m1) = (self.marg_cdf[j], self.marg_cdf[j + 1]);
-        let dv = if m1 > m0 { (u1 - m0) / (m1 - m0) } else { 0.5 };
-
-        let cdf = &self.cond_cdf[j * (self.w + 1)..(j + 1) * (self.w + 1)];
-        let i = find_interval(cdf, u2);
-        let (c0, c1) = (cdf[i], cdf[i + 1]);
-        let du = if c1 > c0 { (u2 - c0) / (c1 - c0) } else { 0.5 };
-
-        let pdf = self.func[j * self.w + i] / self.total * (self.w * self.h) as f32;
-        ((i as f32 + du) / self.w as f32, (j as f32 + dv) / self.h as f32, pdf)
-    }
-
-    fn pdf(&self, u: f32, v: f32) -> f32 {
-        let i = ((u.rem_euclid(1.0) * self.w as f32) as usize).min(self.w - 1);
-        let j = ((v * self.h as f32) as usize).min(self.h - 1);
-        self.func[j * self.w + i] / self.total * (self.w * self.h) as f32
-    }
-
-    /// Like `sample`, but returns the cell (i, j), the uniform position inside it
+    /// Sample a cell: returns the cell (i, j), the uniform position inside it
     /// (du, dv) and the cell's pdf over the unit square.
     fn sample_cell(&self, u1: f32, u2: f32) -> (usize, usize, f32, f32, f32) {
         let j = find_interval(&self.marg_cdf, u1);

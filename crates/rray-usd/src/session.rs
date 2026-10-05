@@ -31,11 +31,21 @@ pub struct SessionOptions {
     pub import_curves: bool,
     /// Use a DomeLight as the environment
     pub use_dome: bool,
+    /// Releasing the USD stage and import data after loading
+    pub release: crate::StageRelease,
 }
 
 impl Default for SessionOptions {
     fn default() -> Self {
-        Self { time: None, max_triangles: 0, subdiv_max_level: 3, dome_pole: crate::DomePole::Auto, import_curves: true, use_dome: true }
+        Self {
+            time: None,
+            max_triangles: 0,
+            subdiv_max_level: 3,
+            dome_pole: crate::DomePole::Auto,
+            import_curves: true,
+            use_dome: true,
+            release: crate::StageRelease::Background,
+        }
     }
 }
 
@@ -60,7 +70,7 @@ impl Session {
     pub fn load_usd(path: &Path, opts: &SessionOptions, log: &mut dyn FnMut(&str)) -> Result<Session, String> {
         let t0 = Instant::now();
         render::warm_up();
-        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves })?;
+        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release })?;
         log(&format!(
             "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
             imp.nodes.len().saturating_sub(1),
@@ -136,13 +146,21 @@ impl Session {
 
         let lights = LightSet::new(&imp.lights);
         let t_env = t_env0.elapsed();
-        // Free the import's leftovers (hierarchy tree with paths, per-instance bindings,
-        // names), timed: on huge stages this can take a while
+        // The import's leftovers (hierarchy tree with paths, per-instance bindings,
+        // names): kept or freed in the background, like the stage
         let t_free0 = Instant::now();
-        drop(std::mem::take(&mut imp.nodes));
-        drop(std::mem::take(&mut imp.bindings));
-        drop(std::mem::take(&mut imp.prototype_names));
-        drop(std::mem::take(&mut imp.lights));
+        let leftovers = (
+            std::mem::take(&mut imp.nodes),
+            std::mem::take(&mut imp.bindings),
+            std::mem::take(&mut imp.prototype_names),
+            std::mem::take(&mut imp.lights),
+        );
+        match opts.release {
+            crate::StageRelease::Keep => std::mem::forget(leftovers),
+            crate::StageRelease::Background => {
+                std::thread::spawn(move || drop(leftovers));
+            }
+        }
         let t_free = t_free0.elapsed();
         let s = |d: Duration| d.as_secs_f64();
         log(&format!(

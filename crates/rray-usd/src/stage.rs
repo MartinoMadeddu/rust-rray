@@ -7,8 +7,17 @@ use crate::*;
 // Entry point
 // ---------------------------------------------------------------------------
 
+thread_local! {
+    /// Stages released with `StageRelease::Background`. openusd's `Stage` is built on
+    /// `Rc`, so it can't be freed on another thread: it's parked here and freed when
+    /// this thread exits (the GUI loads on a short-lived thread, which ends after
+    /// handing the result over).
+    static PARKED: std::cell::RefCell<Vec<Stage>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let t0 = Instant::now();
+    let release = opts.release;
     let path_str = path.to_str().ok_or("USD path is not valid UTF-8")?;
     let stage = Stage::open(path_str).map_err(|e| format!("Failed to open stage: {e}"))?;
     let t_open = t0.elapsed();
@@ -363,12 +372,26 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     // Teardown of the import context and the composed stage, timed: on huge stages
     // freeing millions of small allocations can take a long time
     let t_ctx = Instant::now();
-    drop(ctx);
+    let how = match release {
+        StageRelease::Keep => {
+            // Headless: the process exits soon; skip freeing entirely
+            std::mem::forget(ctx);
+            std::mem::forget(stage);
+            "kept until exit"
+        }
+        StageRelease::Background => {
+            // The context borrows the stage, so it's freed here. The stage (50 s to free
+            // on the Moana island) is parked until this thread exits
+            drop(ctx);
+            PARKED.with(|p| p.borrow_mut().push(stage));
+            "freed when the loading thread ends"
+        }
+    };
     let ctx_s = t_ctx.elapsed().as_secs_f64();
-    let t_stage = Instant::now();
-    drop(stage);
-    let stage_s = t_stage.elapsed().as_secs_f64();
-    result.warnings.push(format!("Teardown: import context {ctx_s:.2} s · USD stage {stage_s:.2} s · import total incl. teardown {:.2} s", t0.elapsed().as_secs_f64()));
+    result.warnings.push(format!(
+        "Teardown: import context {ctx_s:.2} s · USD stage {how} · import total {:.2} s",
+        t0.elapsed().as_secs_f64()
+    ));
     Ok(result)
 }
 

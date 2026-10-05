@@ -202,10 +202,14 @@ impl App {
         let subdiv_max_level = self.usd_subd_max;
         let dome_pole = self.usd_dome_pole;
         let import_curves = self.usd_import_curves;
-        self.pool.spawn(move || {
-            // The openusd Stage is !Send: open, traverse and drop it all on this worker
+        // A short-lived thread per load: the openusd Stage is !Send, so it's opened,
+        // traversed and finally freed on this thread. The import parks the stage and it's
+        // freed when the thread ends, after the result has been handed to the UI (freeing
+        // the Moana island's stage takes ~50 s). Parallel import steps use rayon's pool.
+        std::thread::spawn(move || {
+            // The openusd Stage is !Send: open, traverse and drop it all on this thread
             // Textures are deferred: the viewport doesn't need them, Render loads them on demand
-            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles, subdiv_max_level, dome_pole, import_curves });
+            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles, subdiv_max_level, dome_pole, import_curves, release: usd::StageRelease::Background });
             let dome = result.as_ref().ok().and_then(|r| r.dome.clone());
             let _ = tx.send(WorkerMsg::UsdLoaded { path, result });
             ctx.request_repaint();

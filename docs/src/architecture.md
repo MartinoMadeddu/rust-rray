@@ -250,6 +250,14 @@ its geometry:
   (import context, USD stage), so time outside rendering is accounted for.
 - **Exit.** `rray` exits without freeing the scene after writing the image; freeing millions of
   objects one by one took minutes, and the OS reclaims the memory at once.
+- **Releasing the stage.** Freeing the composed USD stage took 50 s on the Moana island, plus
+  ~9 s for the import context and leftovers. `UsdOptions::release` controls it:
+  - `StageRelease::Keep` (`rray`): never freed, since the process exits after rendering.
+  - `StageRelease::Background` (GUI, the default): openusd's `Stage` is built on `Rc`, so it
+    can't be freed on another thread. It's parked in a thread-local slot on the loading thread
+    and freed when that thread exits; the GUI loads on a short-lived thread that ends after
+    handing the result to the UI, so the app never waits for it. The import leftovers are freed
+    on a background thread; the import context, which borrows the stage, is freed in place.
 
 ## Parallel mesh translation
 

@@ -171,6 +171,20 @@ pub enum DomePole {
     Z,
 }
 
+/// What happens to the composed USD stage (and other import data) once the
+/// import is done. Freeing the Moana island's stage took 50 s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum StageRelease {
+    /// Free it after the result is handed over: the stage is parked on the loading
+    /// thread and freed when that thread exits (the GUI loads on a short-lived
+    /// thread). Import leftovers are freed on a background thread.
+    #[default]
+    Background,
+    /// Never free it: the process exits soon after (headless `rray`), and the
+    /// OS reclaims the memory at once
+    Keep,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct UsdOptions {
     /// Time code to evaluate at. `None` = stage start time (or default values).
@@ -187,6 +201,8 @@ pub struct UsdOptions {
     pub dome_pole: DomePole,
     /// Import BasisCurves (off = skip them, e.g. to compare load / render cost)
     pub import_curves: bool,
+    /// Releasing the stage after import
+    pub release: StageRelease,
 }
 
 impl Default for UsdOptions {
@@ -198,6 +214,7 @@ impl Default for UsdOptions {
             subdiv_max_level: 3,
             dome_pole: DomePole::Auto,
             import_curves: true,
+            release: StageRelease::Background,
         }
     }
 }
