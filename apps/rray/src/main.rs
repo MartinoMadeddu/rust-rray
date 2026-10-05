@@ -31,8 +31,8 @@ Options:
     -res d                  Resolution divisor (e.g. 2 renders at half size).
     -spp n                  Samples per pixel (default 16).
     -max-depth n            Maximum path depth (default 4).
-    -sampler name           zsobol (default), zsobol4d (joint 4D stratification per bounce
-                            and light sample) or random.
+    -sampler name           zsobol4d (default; joint 4D stratification per bounce and light
+                            sample), zsobol or random.
     -transmit-shadow 0|1    Transmissive shadows (default 1): shadow rays pass through glass
                             and cut-outs, tinted, refraction ignored, caustics off. 0 = shadow
                             rays stop at every surface. Per object: primvars:rray:opaque.
@@ -110,7 +110,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         res: 1.0,
         spp: 16,
         max_depth: 4,
-        sampler: SamplerKind::ZSobol,
+        sampler: SamplerKind::ZSobol4D,
         filter: PixelFilter::Box,
         filter_width: 0.0,
         texture_footprint: 1.0,

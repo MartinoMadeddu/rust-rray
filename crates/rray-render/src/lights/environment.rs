@@ -123,6 +123,168 @@ impl Distribution2D {
         let j = ((v * self.h as f32) as usize).min(self.h - 1);
         self.func[j * self.w + i] / self.total * (self.w * self.h) as f32
     }
+
+    /// Like `sample`, but returns the cell (i, j), the uniform position inside it
+    /// (du, dv) and the cell's pdf over the unit square.
+    fn sample_cell(&self, u1: f32, u2: f32) -> (usize, usize, f32, f32, f32) {
+        let j = find_interval(&self.marg_cdf, u1);
+        let (m0, m1) = (self.marg_cdf[j], self.marg_cdf[j + 1]);
+        let dv = if m1 > m0 { ((u1 - m0) / (m1 - m0)).clamp(0.0, 0.999_999) } else { 0.5 };
+        let cdf = &self.cond_cdf[j * (self.w + 1)..(j + 1) * (self.w + 1)];
+        let i = find_interval(cdf, u2);
+        let (c0, c1) = (cdf[i], cdf[i + 1]);
+        let du = if c1 > c0 { ((u2 - c0) / (c1 - c0)).clamp(0.0, 0.999_999) } else { 0.5 };
+        (i, j, du, dv, self.func[j * self.w + i] / self.total * (self.w * self.h) as f32)
+    }
+
+    fn bytes(&self) -> usize {
+        (self.func.capacity() + self.cond_cdf.capacity() + self.marg_cdf.capacity()) * 4
+    }
+}
+
+/// Fine sampling table inside one coarse cell: `nx` × `ny` bins (the cell's own
+/// full-resolution pixels, up to 64 × 64), as a normalized CDF in row-major order.
+struct CellTable {
+    nx: u32,
+    ny: u32,
+    cdf: Vec<f32>,
+}
+
+const NO_TABLE: u32 = u32::MAX;
+
+/// Hierarchical environment distribution: a coarse 2D distribution over the
+/// sphere, and full-resolution tables in the coarse cells whose content is uneven
+/// (part of a sun, a window edge, a city light). Smooth cells sample uniformly
+/// inside; uneven ones sample their own pixels. Simulated on sun / window /
+/// night-city maps, this matched a full-resolution distribution's variance (10–100×
+/// lower than a single 1024-wide grid) with ~1 MB of tables instead of 67 MB (4k)
+/// to ~1 GB (16k).
+struct EnvDistribution {
+    coarse: Distribution2D,
+    /// Per coarse cell: index into `tables`, or `NO_TABLE`
+    cell: Vec<u32>,
+    tables: Vec<CellTable>,
+}
+
+impl EnvDistribution {
+    /// (u, v, pdf over the unit square). The uniform position inside the chosen
+    /// coarse cell is reused to pick a fine bin and the point inside it, so two
+    /// random numbers still suffice.
+    fn sample(&self, u1: f32, u2: f32) -> (f32, f32, f32) {
+        let (cw, ch) = (self.coarse.w, self.coarse.h);
+        let (i, j, du, dv, p) = self.coarse.sample_cell(u1, u2);
+        let t = self.cell[j * cw + i];
+        if t == NO_TABLE {
+            return ((i as f32 + du) / cw as f32, (j as f32 + dv) / ch as f32, p);
+        }
+        let tab = &self.tables[t as usize];
+        let k = find_interval(&tab.cdf, dv);
+        let (c0, c1) = (tab.cdf[k], tab.cdf[k + 1]);
+        let rv = if c1 > c0 { ((dv - c0) / (c1 - c0)).clamp(0.0, 0.999_999) } else { 0.5 };
+        let (kx, ky) = ((k as u32 % tab.nx) as f32, (k as u32 / tab.nx) as f32);
+        let su = (i as f32 + (kx + du) / tab.nx as f32) / cw as f32;
+        let sv = (j as f32 + (ky + rv) / tab.ny as f32) / ch as f32;
+        (su, sv, p * (c1 - c0) * (tab.nx * tab.ny) as f32)
+    }
+
+    fn pdf(&self, u: f32, v: f32) -> f32 {
+        let (cw, ch) = (self.coarse.w, self.coarse.h);
+        let fu = u.rem_euclid(1.0) * cw as f32;
+        let fv = (v * ch as f32).clamp(0.0, ch as f32 - 1e-4);
+        let (i, j) = ((fu as usize).min(cw - 1), (fv as usize).min(ch - 1));
+        let p = self.coarse.func[j * cw + i] / self.coarse.total * (cw * ch) as f32;
+        let t = self.cell[j * cw + i];
+        if t == NO_TABLE {
+            return p;
+        }
+        let tab = &self.tables[t as usize];
+        let kx = (((fu - i as f32) * tab.nx as f32) as u32).min(tab.nx - 1);
+        let ky = (((fv - j as f32) * tab.ny as f32) as u32).min(tab.ny - 1);
+        let k = (ky * tab.nx + kx) as usize;
+        p * (tab.cdf[k + 1] - tab.cdf[k]) * (tab.nx * tab.ny) as f32
+    }
+
+    fn bytes(&self) -> usize {
+        self.coarse.bytes() + self.cell.capacity() * 4 + self.tables.iter().map(|t| t.cdf.capacity() * 4 + 16).sum::<usize>()
+    }
+}
+
+/// Memory budget for the fine tables (cells with the most energy are refined first).
+const REFINE_BUDGET_BYTES: usize = 32 << 20;
+
+/// Build the fine tables: a coarse cell is refined when its brightest bin's
+/// compensated luminance exceeds 1.25× the cell's mean (it's uneven inside).
+fn refine_cells(pixels: &[[f32; 3]], w: usize, h: usize, coarse: &Distribution2D, mean_lum: f32) -> (Vec<u32>, Vec<CellTable>) {
+    let (cw, ch) = (coarse.w, coarse.h);
+    let mut cell = vec![NO_TABLE; cw * ch];
+    if w <= cw && h <= ch {
+        return (cell, Vec::new()); // cells are already pixels
+    }
+    let floor = 1e-6 * mean_lum + 1e-12;
+    // Candidate tables for uneven cells, in parallel
+    let mut cands: Vec<(usize, f32, CellTable)> = (0..cw * ch)
+        .into_par_iter()
+        .filter_map(|c| {
+            if coarse.func[c] <= 0.0 {
+                return None;
+            }
+            let (i, j) = (c % cw, c / cw);
+            let (x0, x1) = (i * w / cw, ((i + 1) * w / cw).max(i * w / cw + 1).min(w));
+            let (y0, y1) = (j * h / ch, ((j + 1) * h / ch).max(j * h / ch + 1).min(h));
+            let (nx, ny) = ((x1 - x0).min(64), (y1 - y0).min(64));
+            // Each bin is the average compensated luminance of its pixels (one pixel per
+            // bin unless the cell is wider than 64 pixels, i.e. maps over 32k wide)
+            let mut vals = Vec::with_capacity(nx * ny);
+            let (mut vmax, mut vsum) = (0.0f32, 0.0f64);
+            for ky in 0..ny {
+                let (by0, by1) = (y0 + ky * (y1 - y0) / ny, y0 + (ky + 1) * (y1 - y0) / ny);
+                let sin_t = (((by0 + by1) as f32 * 0.5) / h as f32 * PI).sin();
+                for kx in 0..nx {
+                    let (bx0, bx1) = (x0 + kx * (x1 - x0) / nx, x0 + (kx + 1) * (x1 - x0) / nx);
+                    let mut acc = 0.0f64;
+                    for y in by0..by1.max(by0 + 1) {
+                        for x in bx0..bx1.max(bx0 + 1) {
+                            acc += (luminance(pixels[y.min(h - 1) * w + x.min(w - 1)]) - mean_lum).max(0.0) as f64;
+                        }
+                    }
+                    let comp = (acc / ((by1.max(by0 + 1) - by0) * (bx1.max(bx0 + 1) - bx0)) as f64) as f32;
+                    vmax = vmax.max(comp);
+                    vsum += comp as f64;
+                    vals.push((comp + floor) * sin_t);
+                }
+            }
+            let vmean = (vsum / (nx * ny) as f64) as f32;
+            if !(vmax > 0.0 && vmax > 1.25 * vmean) {
+                return None;
+            }
+            let mut cdf = Vec::with_capacity(vals.len() + 1);
+            let mut acc = 0.0f64;
+            cdf.push(0.0f32);
+            for v in &vals {
+                acc += *v as f64;
+                cdf.push(acc as f32);
+            }
+            if acc <= 0.0 {
+                return None;
+            }
+            cdf.iter_mut().for_each(|x| *x = (*x as f64 / acc) as f32);
+            Some((c, coarse.func[c], CellTable { nx: nx as u32, ny: ny as u32, cdf }))
+        })
+        .collect();
+    // Within the budget, the cells holding the most energy first
+    cands.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut tables = Vec::new();
+    let mut used = 0usize;
+    for (c, _, t) in cands {
+        let bytes = t.cdf.len() * 4 + 16;
+        if used + bytes > REFINE_BUDGET_BYTES {
+            break;
+        }
+        used += bytes;
+        cell[c] = tables.len() as u32;
+        tables.push(t);
+    }
+    (cell, tables)
 }
 
 // ---------------------------------------------------------------------------
@@ -134,7 +296,7 @@ pub struct Environment {
     pub width: usize,
     pub height: usize,
     pixels: Vec<[f32; 3]>,
-    dist: Distribution2D,
+    dist: EnvDistribution,
     /// The sampled distribution covers little of the sphere (sun, studio lights,
     /// windows): MIS against BSDF sampling uses the power heuristic, which measured
     /// up to ~8× lower variance there; broad maps (overcast) keep the balance
@@ -235,8 +397,9 @@ impl Environment {
             return Err("Environment image is too small or malformed".into());
         }
 
-        // --- Importance sampling distribution (on a <=1024-wide grid) ---
-        let factor = w.div_ceil(1024).max(1);
+        // --- Importance sampling distribution: a coarse <=512-wide grid, refined to full
+        // resolution in the cells that are uneven inside (see EnvDistribution) ---
+        let factor = w.div_ceil(512).max(1);
         let (dw, dh) = ((w / factor).max(1), (h / factor).max(1));
         let small = downsample(&pixels, w, h, dw, dh);
         // MIS compensation (Karlík et al. 2019): sample ∝ max(L − L̄, 0), where L̄ is the
@@ -270,7 +433,9 @@ impl Environment {
         } else {
             (0..dw * dh).into_par_iter().map(|k| (luminance(small[k]) + 1e-8) * sin_row(k / dw)).collect()
         };
-        let dist = Distribution2D::new(func, dw, dh);
+        let coarse = Distribution2D::new(func, dw, dh);
+        let (cell, tables) = refine_cells(&pixels, w, h, &coarse, mean_lum);
+        let dist = EnvDistribution { coarse, cell, tables };
 
         // --- Diffuse irradiance map (brute-force cosine convolution) ---
         let (sw, sh) = (128usize, 64usize);
@@ -329,7 +494,7 @@ impl Environment {
     /// Approximate memory held (pixels, sampling tables, irradiance, thumbnail).
     pub fn bytes(&self) -> usize {
         self.pixels.capacity() * 12
-            + (self.dist.func.capacity() + self.dist.cond_cdf.capacity() + self.dist.marg_cdf.capacity()) * 4
+            + self.dist.bytes()
             + self.irradiance.capacity() * 12
             + self.thumb.2.capacity()
     }

@@ -146,7 +146,7 @@ impl Default for RenderSettings {
             legacy_roulette: false,
             transmissive_shadows: true,
             heatmap_max: 64,
-            sampler: SamplerKind::ZSobol,
+            sampler: SamplerKind::ZSobol4D,
             bucket_size: 32,
         }
     }

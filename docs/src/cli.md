@@ -43,7 +43,7 @@ cargo install --path apps/rray
 |---|---|---|
 | `-spp n` | Samples per pixel. | `16` |
 | `-max-depth n` | Maximum path depth (bounces). | `4` |
-| `-sampler name` | `zsobol` (Z-ordered Sobol), `zsobol4d` (joint 4D stratification per bounce and light sample) or `random`. See [Sampling](rendering.md#sampling). | `zsobol` |
+| `-sampler name` | `zsobol4d` (joint 4D stratification per bounce and light sample), `zsobol` (Z-ordered Sobol, 2D pairs) or `random`. See [Sampling](rendering.md#sampling). | `zsobol4d` |
 | `-legacy-rr` | Previous Russian roulette, for comparisons. | off |
 | `-transmit-shadow 0\|1` | Transmissive shadows: shadow rays pass through glass and cut-outs, tinted, refraction ignored. `0` = they stop at every surface. See [Transmissive shadows](rendering.md#transmissive-shadows). | `1` |
 | `-filter name` | Pixel filter: `box` or `mitchell` (see [Pixel filtering](rendering.md#pixel-filtering)). | `box` |

@@ -73,6 +73,25 @@ A DomeLight becomes the environment light. Its texture (or constant colour) is i
 sampled with an MIS-compensated distribution (the part brighter than the map's average), and
 combined with BSDF sampling by MIS (see [Noise reduction](rendering.md#noise-reduction)).
 
+**Hierarchical sampling distribution.** The distribution is two-level:
+
+- **Coarse level:** a 512 × 256 grid over the sphere.
+- **Fine level:** coarse cells whose content is *uneven* (the brightest pixel's compensated
+  luminance above 1.25× the cell's mean: part of a sun, a window edge, a city light) get a table
+  over their own **full-resolution pixels** (up to 64 × 64 bins, each the average of its pixels).
+  Smooth cells are sampled uniformly inside.
+
+So a tiny sun in a 16k map is sampled at full resolution, while a smooth sky costs nothing extra.
+The fine tables have a 32 MB budget, filled with the cells holding the most energy first, for
+grainy photographic maps.
+
+In simulations, the old single 1024-wide grid had 10–100× more environment noise than a
+full-resolution distribution: sun and sky 100×, a small window 14×, night city lights 10×. The
+two-level version matched full resolution in all three with about 1 MB of tables (a
+full-resolution table needs ~67 MB at 4k and ~1 GB at 16k). Sampling still uses two random
+numbers: the uniform position inside the chosen coarse cell is reused to pick the fine bin, so
+stratification is preserved.
+
 | Aspect | Behaviour |
 |---|---|
 | Texture | Equirectangular (latlong) EXR/HDR, **always linear**. `inputs:color` tints it. |

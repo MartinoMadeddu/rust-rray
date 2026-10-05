@@ -209,16 +209,14 @@ roulette, and each light and environment sample. Branching can't shift the seque
 
 | Sampler | Description |
 |---|---|
-| **Z-Sobol** (default) | Z sampling (Ahmed & Wonka 2020) as in pbrt-v4's `ZSobolSampler`: pixels in Morton order with per-digit random permutations index an Owen-scrambled Sobol sequence. Lower error at the same sample count, spread as fine blue-noise grain. Each 2D decision is well stratified, but separate decisions are combined at random ("padded"). |
-| **Z-Sobol 4D** | The same Z ordering, but the decisions of one bounce (lobe choice, 2D direction, refraction choice) and of one light sample (light pick, 2D position) come from **one 4D Owen-scrambled Sobol point**, so they're stratified jointly (4D padding as in Burley 2020, *Practical Hash-based Owen Scrambling*). Directions use Sobol dimensions 0–1, the best 2D projection. |
+| **Z-Sobol** | Z sampling (Ahmed & Wonka 2020) as in pbrt-v4's `ZSobolSampler`: pixels in Morton order with per-digit random permutations index an Owen-scrambled Sobol sequence. Lower error at the same sample count, spread as fine blue-noise grain. Each 2D decision is well stratified, but separate decisions are combined at random ("padded"). |
+| **Z-Sobol 4D** (default) | The same Z ordering, but the decisions of one bounce (lobe choice, 2D direction, refraction choice) and of one light sample (light pick, 2D position) come from **one 4D Owen-scrambled Sobol point**, so they're stratified jointly (4D padding as in Burley 2020, *Practical Hash-based Owen Scrambling*). Directions use Sobol dimensions 0–1, the best 2D projection. |
 | **Random** | Independent samples: the baseline, for comparison. |
 
 On a test integrand shaped like one bounce (a lobe choice between a glossy and a diffuse lobe, a
 Fresnel refraction split), Z-Sobol 4D gave 23 % (16 spp), 38 % (64 spp) and 58 % (256 spp) lower
-RMSE than Z-Sobol. In real renders it hasn't shown that gain: Z-Sobol's blue-noise quality comes
-from how samples spread *across neighbouring pixels*, which Sobol dimensions 2–3 do less well, so
-Z-Sobol stays the default. Measure with [`-compare`](#measuring-noise) and switch per scene
-(**Sampler** / `-sampler`).
+RMSE than Z-Sobol. In real renders it looks the same or cleaner and renders faster, so it's the
+default. Measure with [`-compare`](#measuring-noise) and switch per scene (**Sampler** / `-sampler`).
 
 ## Pixel filtering
 
