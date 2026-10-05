@@ -60,6 +60,8 @@ Options:
                             caustic fireflies). Also -path-regularization.
     -clamp v                Firefly clamp on indirect light (default 20, 0 = off).
     -compare ref.exr        After rendering, print the error (RMSE, relMSE) against a reference.
+                            Use EXR references for noise (linear light); a PNG / JPEG reference
+                            is compared in display space, against the render encoded as PNG.
     -diff a.exr ref.exr     Only compare two images and exit (no scene needed).
     -info                   Verbose progress and statistics.
     -help, -h               Print this message.
@@ -380,13 +382,25 @@ fn main() -> ExitCode {
         t0.elapsed().as_secs_f64()
     );
     if let Some(reference) = &args.compare {
-        match output::read_linear(reference).and_then(|(rw, rh, r)| {
+        match output::read_for_compare(reference).and_then(|(rw, rh, r, display_ref)| {
             if (rw, rh) != (out.width, out.height) {
                 return Err(format!("reference is {rw}×{rh}, render is {}×{}", out.width, out.height));
             }
-            output::compare(&out.linear, &r)
+            if display_ref {
+                // A PNG / JPEG reference holds display values: compare in display space,
+                // encoding the render exactly as rray writes PNGs
+                let render_display: Vec<f32> = display.iter().map(|&b| b as f32 / 255.0).collect();
+                output::compare(&render_display, &r).map(|e| (e, true))
+            } else {
+                output::compare(&out.linear, &r).map(|e| (e, false))
+            }
         }) {
-            Ok(e) => println!("{}", format_error(&e, render_s)),
+            Ok((e, display_space)) => {
+                println!("{}", format_error(&e, render_s));
+                if display_space {
+                    println!("{DISPLAY_NOTE}");
+                }
+            }
             Err(e) => eprintln!("rray: -compare: {e}"),
         }
     }
@@ -433,11 +447,27 @@ fn format_error(e: &output::ImageError, seconds: f64) -> String {
 }
 
 /// `-diff a.exr ref.exr`: compare two images without rendering.
+/// Printed after comparisons done in display space (PNG / JPEG inputs).
+const DISPLAY_NOTE: &str = "(compared in display space: PNG / JPEG values are tone-mapped and sRGB-encoded, so means \
+and errors are of displayed values, not light. Renders encoded with a different view transform (e.g. the GUI's \
+ACES look) can't match exactly. For noise measurement, compare linear EXRs.)";
+
 fn diff_images(a: &std::path::Path, b: &std::path::Path) -> Result<String, String> {
-    let (aw, ah, ai) = output::read_linear(a)?;
-    let (bw, bh, bi) = output::read_linear(b)?;
+    let (aw, ah, ai, ad) = output::read_for_compare(a)?;
+    let (bw, bh, bi, bd) = output::read_for_compare(b)?;
     if (aw, ah) != (bw, bh) {
         return Err(format!("sizes differ: {aw}×{ah} vs {bw}×{bh}"));
     }
-    Ok(format_error(&output::compare(&ai, &bi)?, 0.0))
+    if ad != bd {
+        let (lin, disp) = if ad { (b, a) } else { (a, b) };
+        return Err(format!(
+            "can't compare a linear image ({}) with a display-encoded one ({}): their values mean different \
+             things (light vs displayed brightness), and tone mapping isn't reliably invertible. Compare two EXRs \
+             (for noise) or two PNGs (for looks).",
+            lin.display(),
+            disp.display()
+        ));
+    }
+    let line = format_error(&output::compare(&ai, &bi)?, 0.0);
+    Ok(if ad { format!("{line}\n{DISPLAY_NOTE}") } else { line })
 }

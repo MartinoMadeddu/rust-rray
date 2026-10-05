@@ -50,6 +50,16 @@ pub fn read_linear(path: &Path) -> Result<(usize, usize, Vec<f32>), String> {
     Ok((w, h, img.into_rgba32f().into_raw()))
 }
 
+/// An image for comparisons: RGBA values, and whether they're **display-referred**
+/// (8/16-bit integer formats such as PNG / JPEG: encoded for the screen, values as
+/// stored in 0–1) rather than linear (float formats: EXR, HDR, float TIFF).
+pub fn read_for_compare(path: &Path) -> Result<(usize, usize, Vec<f32>, bool), String> {
+    let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let display = !matches!(img.color(), image::ColorType::Rgb32F | image::ColorType::Rgba32F);
+    Ok((w, h, img.into_rgba32f().into_raw(), display))
+}
+
 /// Error of a render against a reference (linear RGB, alpha ignored).
 #[derive(Clone, Copy, Debug)]
 pub struct ImageError {

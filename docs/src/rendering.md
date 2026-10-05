@@ -159,6 +159,21 @@ rray scene.usda -spp 64 -o test.exr -compare ref.exr   # error vs reference
 rray -diff a.exr ref.exr                               # compare two existing images
 ```
 
+**Use EXRs for noise.** EXR values are linear light, which is what noise measurements need.
+PNG / JPEG files hold *display* values: tone-mapped (the ACES look, exposure) and sRGB-encoded.
+Comparisons handle both, but never mix them:
+
+- `-compare ref.png` compares in display space: the render is encoded exactly as `rray` writes PNGs
+  (plain sRGB, no ACES), then compared with the PNG's stored values. A reference saved from the
+  GUI with the ACES look on can't match exactly.
+- `-diff a.png b.png` compares the two PNGs' displayed values.
+- `-diff a.exr b.png` is refused: light and displayed brightness aren't comparable, and tone
+  mapping isn't reliably invertible.
+
+Display-space results are flagged with a note. Their means are of displayed values (an sRGB
+display value of about 0.41 corresponds to about 0.15 in linear light), so don't compare them
+with linear means.
+
 | Metric | Meaning |
 |---|---|
 | RMSE | Root-mean-square error (linear RGB). |
