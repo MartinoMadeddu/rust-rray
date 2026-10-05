@@ -196,6 +196,11 @@ The flattening step splices every subtree into the final 32-byte node array. Tra
 is the 32-byte records, plus, on the hybrid path, 8-byte sort keys and a second record array
 during the gather.
 
+**Tried and reverted: cache-line-aligned sibling pairs.** Storing each node's two children as one
+64-byte-aligned pair (root at index 1) measured 2.5 % slower on Apple Silicon (10.64 vs 10.91
+Mrays/s): the extra index arithmetic per node cost more than the alignment saved, the hardware
+prefetcher evidently already covering the straddling cases.
+
 **Tried and reverted: a 4-wide BVH.** Collapsing the binary tree into 4-wide nodes (four child
 boxes as structure-of-arrays, tested together) halved nodes visited per ray, but on the lion scene
 it was **15 % slower** (8.17 vs 9.59 Mrays/s for identical rays). It did ~40 box tests per ray
