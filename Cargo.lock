@@ -3068,6 +3068,7 @@ dependencies = [
  "rray-mtlx",
  "rray-render",
  "rray-shade",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]

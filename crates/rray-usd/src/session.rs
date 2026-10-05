@@ -87,10 +87,28 @@ impl Session {
         materials.extend(imp.materials.iter().map(|(_, m)| *m));
         slot_networks.extend(networks.iter().cloned());
 
-        let instancing = (!imp.instances.is_empty()).then(|| InstancingInput {
-            blas: imp.prototypes,
-            instances: Arc::new(imp.instances),
-            maps: imp.bindings.iter().map(|b| b.materials.clone()).collect(),
+        // Material maps: one per distinct content, not one per instance (headless
+        // renders don't need per-instance visibility, which is what bindings carry
+        // their own maps for in the GUI)
+        let instancing = (!imp.instances.is_empty()).then(|| {
+            let mut index: HashMap<&[u32], u32> = HashMap::new();
+            let mut maps: Vec<Vec<u32>> = Vec::new();
+            let remap: Vec<u32> = imp
+                .bindings
+                .iter()
+                .map(|b| {
+                    *index.entry(b.materials.as_slice()).or_insert_with(|| {
+                        maps.push(b.materials.clone());
+                        (maps.len() - 1) as u32
+                    })
+                })
+                .collect();
+            let mut instances = imp.instances;
+            for inst in instances.iter_mut() {
+                inst.map = remap.get(inst.map as usize).copied().unwrap_or(inst.map);
+            }
+            log(&format!("Instancing: {} instances, {} distinct material maps", instances.len(), maps.len()));
+            InstancingInput { blas: imp.prototypes, instances: Arc::new(instances), maps }
         });
         let scene = Arc::new(Scene::build(objects, instancing));
         log(&format!("Scene: {} BVH nodes, built in {:.0} ms", scene.node_count, scene.build_time.as_secs_f64() * 1000.0));

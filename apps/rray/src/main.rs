@@ -432,7 +432,12 @@ fn main() -> ExitCode {
             );
         }
     }
-    ExitCode::SUCCESS
+    // Done: exit without tearing down the scene. Freeing millions of objects one by
+    // one can take minutes on huge scenes; the OS reclaims the memory at once
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    std::process::exit(0)
 }
 
 fn format_error(e: &output::ImageError, seconds: f64) -> String {

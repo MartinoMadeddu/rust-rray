@@ -482,7 +482,7 @@ fn build_mesh(job: MeshJob) -> BuiltMesh {
     let computed = (authored.is_none() && smooth_normals)
         .then(|| vertex_normals(&points, &counts, &indices));
 
-    let mut face_bucket: HashMap<usize, usize> = HashMap::new();
+    let mut face_bucket: HashMap<usize, usize> = HashMap::default();
     for (bi, faces) in subsets.iter().enumerate() {
         for &f in faces {
             face_bucket.insert(f, bi);

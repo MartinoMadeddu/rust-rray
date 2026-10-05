@@ -46,8 +46,8 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         time,
         root,
         base_dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
-        materials: HashMap::new(),
-        proto_cache: HashMap::new(),
+        materials: HashMap::default(),
+        proto_cache: HashMap::default(),
         proto_geoms: Vec::new(),
         mesh_queue: Vec::new(),
         mesh_queue_bytes: 0,
@@ -55,6 +55,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         mesh_parts: Vec::new(),
         proto_names: Vec::new(),
         bindings: Vec::new(),
+        remap_cache: HashMap::default(),
         tree: vec![UsdNode {
             name: "/".into(),
             path: "/".into(),
@@ -72,12 +73,12 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         render_settings: None,
         render_settings_path: stage.stage_metadata("renderSettingsPrimPath").ok().flatten().and_then(|v| tok(&v)),
         stats: UsdStats::default(),
-        skipped: HashMap::new(),
+        skipped: HashMap::default(),
         textured_inputs: 0,
-        networks: HashMap::new(),
-        unsupported_nodes: HashMap::new(),
+        networks: HashMap::default(),
+        unsupported_nodes: HashMap::default(),
         mtlx_refs: scan_mtlx_references(path),
-        mtlx_docs: HashMap::new(),
+        mtlx_docs: HashMap::default(),
         skel_warned: false,
         emitted: 0,
         max_triangles: opts.max_triangles,
@@ -111,7 +112,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
 
     // Load every texture the networks reference, once each, in parallel
     let mut keys: Vec<TextureKey> = Vec::new();
-    let mut seen: HashSet<TextureKey> = HashSet::new();
+    let mut seen: HashSet<TextureKey> = HashSet::default();
     for net in ctx.networks.values() {
         for k in net.texture_keys() {
             if seen.insert(k.clone()) {
@@ -120,7 +121,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         }
     }
     let results = if opts.load_textures { texturing::load_all(&keys) } else { Vec::new() };
-    let mut loaded: HashMap<TextureKey, Arc<Texture>> = HashMap::new();
+    let mut loaded: HashMap<TextureKey, Arc<Texture>> = HashMap::default();
     let mut texture_errors = Vec::new();
     for (k, r) in keys.into_iter().zip(results) {
         match r {
@@ -140,9 +141,9 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     stats.textures = seen.len(); // referenced files (loaded or not)
     stats.texture_bytes = texture_bytes;
     let mut networks: Vec<Option<Arc<ShadingNetwork>>> = Vec::new();
-    let mut mat_index: HashMap<String, usize> = HashMap::new();
+    let mut mat_index: HashMap<String, usize> = HashMap::default();
     let mut materials: Vec<(String, Material)> = Vec::new();
-    let mut chunk_index: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut chunk_index: HashMap<(usize, usize), usize> = HashMap::default();
     let Emit { batches: _, instances: inst_refs } = emit;
     // Material key → index in the output table (registers new materials on first use)
     let ctx_materials = &ctx.materials;
@@ -176,7 +177,9 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
 
     // Instances: keep references to non-empty prototypes, compact the bindings they use
     let proto_parts: Vec<usize> = proto_geoms.iter().map(|p| p.iter().map(Part::primitive_count).sum()).collect();
-    let mut binding_index: HashMap<u32, u32> = HashMap::new();
+    let mut binding_index: HashMap<u32, u32> = HashMap::default();
+    // Material indices per shared key list (resolved once per list, not per instance)
+    let mut keys_materials: HashMap<usize, Vec<u32>> = HashMap::default();
     let mut bindings: Vec<UsdBinding> = Vec::new();
     let mut instances: Vec<InstanceDesc> = Vec::with_capacity(inst_refs.len());
     for r in &inst_refs {
@@ -185,10 +188,12 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         }
         let map = *binding_index.entry(r.binding).or_insert_with(|| {
             let b = &ctx.bindings[r.binding as usize];
-            bindings.push(UsdBinding {
-                materials: b.keys.iter().map(|k| material_of(k.as_deref().unwrap_or(DEFAULT_KEY)) as u32).collect(),
-                nodes: b.nodes.clone(),
-            });
+            let id = Arc::as_ptr(&b.keys) as *const () as usize;
+            let materials = keys_materials
+                .entry(id)
+                .or_insert_with(|| b.keys.iter().map(|k| material_of(k.as_deref().unwrap_or(DEFAULT_KEY)) as u32).collect())
+                .clone();
+            bindings.push(UsdBinding { materials, nodes: b.nodes.clone() });
             (bindings.len() - 1) as u32
         });
         instances.push(InstanceDesc { blas: r.proto, map, xform: r.xf });

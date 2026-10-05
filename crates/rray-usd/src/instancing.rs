@@ -39,7 +39,7 @@ impl<'s> Ctx<'s> {
         // Geometry is stored once per prototype; instances only reference it
         let id = self.proto_geoms.len() as u32;
         let own = Binding {
-            keys: emit.batches.iter().map(|b| b.key.clone()).collect(),
+            keys: emit.batches.iter().map(|b| b.key.clone()).collect::<Vec<_>>().into(),
             nodes: emit.batches.iter().map(|b| b.node).collect(),
         };
         self.proto_geoms.push(emit.batches.into_iter().map(|b| b.part).collect());
@@ -71,8 +71,26 @@ impl<'s> Ctx<'s> {
     /// Resolve a binding into a new context: inherited materials fill `None`
     /// keys, and local nodes map through `map` (or all to `node`).
     pub(crate) fn remap_binding(&mut self, src: &Binding, inh: &Inherit, map: Option<&[usize]>, node: usize) -> u32 {
-        let inherited = inh.material.clone().map(|p| self.material_key(&p));
-        let keys = src.keys.iter().map(|k| k.clone().or_else(|| inherited.clone())).collect();
+        // Keys: shared, not copied. A prototype that names all its materials keeps its
+        // own list; otherwise the list for (this prototype, this inherited material)
+        // is built once and reused by every instance with the same combination
+        let keys = if src.keys.iter().all(Option::is_some) {
+            src.keys.clone()
+        } else {
+            let id = Arc::as_ptr(&src.keys) as *const () as usize;
+            let mat = inh.material.as_deref();
+            let cached = self.remap_cache.get(&id).and_then(|v| v.iter().find(|(m, _)| m.as_deref() == mat)).map(|(_, k)| k.clone());
+            match cached {
+                Some(k) => k,
+                None => {
+                    let inherited = inh.material.clone().map(|p| self.material_key(&p));
+                    let k: Arc<[Option<String>]> =
+                        src.keys.iter().map(|k| k.clone().or_else(|| inherited.clone())).collect::<Vec<_>>().into();
+                    self.remap_cache.entry(id).or_default().push((inh.material.clone(), k.clone()));
+                    k
+                }
+            }
+        };
         let nodes = src.nodes.iter().map(|&n| map.map_or(node, |mp| mp.get(n).copied().unwrap_or(node))).collect();
         self.bindings.push(Binding { keys, nodes });
         (self.bindings.len() - 1) as u32

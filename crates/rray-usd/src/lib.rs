@@ -21,7 +21,9 @@
 //! `Stage` is `!Send`, so a load runs on one thread and only the translated
 //! result crosses threads.
 
-use std::collections::{HashMap, HashSet};
+// Fast non-cryptographic hashing for internal maps (paths, keys, indices): the
+// default SipHash guards against adversarial input, which a renderer doesn't need
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -107,7 +109,9 @@ enum PartSrc {
 /// of a prototype's parts, in some context.
 #[derive(Clone)]
 struct Binding {
-    keys: Vec<Option<String>>,
+    /// Shared between instances: instances that resolve to the same keys (the
+    /// prototype's own, or the same inherited material) share one list
+    keys: Arc<[Option<String>]>,
     nodes: Vec<usize>,
 }
 
@@ -167,6 +171,10 @@ struct Ctx<'s> {
     proto_names: Vec<String>,
     /// All bindings created while instancing (InstRef::binding indexes this)
     bindings: Vec<Binding>,
+    /// remap_binding cache: source key list (by address) → (inherited material
+    /// path, resolved key list). Key lists live as long as the import, so their
+    /// addresses are stable identities
+    remap_cache: HashMap<usize, Vec<(Option<String>, Arc<[Option<String>]>)>>,
     /// Hierarchy under construction (swapped out while extracting prototypes)
     tree: Vec<UsdNode>,
     cur_node: usize,

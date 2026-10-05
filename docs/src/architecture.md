@@ -222,6 +222,24 @@ portable x86 binaries use `target-cpu=x86-64-v3` or remove the file.
 
 The same code serves the top level and every BLAS; callers supply the leaf test as a closure.
 
+## Instancing at scale
+
+Scenes with millions of instances (the Moana island) stress the importer's bookkeeping more than
+its geometry:
+
+- **Shared material keys.** An instance's binding (material key per prototype part) is a shared,
+  reference-counted list. A prototype that names all its materials gives every instance the
+  same list; one that inherits a material builds the list once per (prototype, inherited
+  material) and reuses it. Previously every instance cloned every key string.
+- **Material maps.** Resolving a key list to material indices is cached per list. Per-instance
+  hierarchy nodes stay per instance, since the GUI uses them for visibility, selection and stats.
+  The headless session (`rray`) also deduplicates identical material maps by content, so the
+  scene holds a few hundred maps instead of one per instance.
+- **Hashing.** Internal maps in `rray-usd` use FxHash (`rustc-hash`) instead of SipHash, which
+  only matters for adversarial input.
+- **Exit.** `rray` exits without freeing the scene after writing the image; freeing millions of
+  objects one by one took minutes, and the OS reclaims the memory at once.
+
 ## Parallel mesh translation
 
 The USD walk itself is sequential (it reads through `openusd`'s stage and builds the hierarchy

@@ -214,7 +214,7 @@ impl<'s> Ctx<'s> {
 /// read with `rray-mtlx`. Only text layers are scanned; binary `.usdc` layers
 /// return nothing.
 pub(crate) fn scan_mtlx_references(layer: &Path) -> HashMap<String, (String, String)> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let Ok(text) = std::fs::read_to_string(layer) else { return out };
     if !text.trim_start().starts_with("#usda") {
         return out;
