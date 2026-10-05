@@ -699,20 +699,28 @@ impl FlatBvh {
     /// the current closest hit. `leaf(first, count, t_max, counters)` tests the
     /// leaf's primitives and lowers `t_max` when it finds a closer hit.
     #[inline]
-    pub fn closest(
+    pub fn closest(&self, ray: &RtRay, t_max: &mut f32, c: &mut Counters, leaf: impl FnMut(u32, u32, &mut f32, &mut Counters)) {
+        self.closest_from(0, ray, t_max, c, leaf)
+    }
+
+    /// [`FlatBvh::closest`] over the subtree rooted at node `start` (re-braided
+    /// top-level entries start partway down an instance's BVH).
+    #[inline]
+    pub fn closest_from(
         &self,
+        start: u32,
         ray: &RtRay,
         t_max: &mut f32,
         c: &mut Counters,
         mut leaf: impl FnMut(u32, u32, &mut f32, &mut Counters),
     ) {
-        let Some(root) = self.nodes.first() else { return };
+        let Some(root) = self.nodes.get(start as usize) else { return };
         if ray.enter(root, *t_max).is_none() {
             return;
         }
         let mut stack = [(0u32, 0.0f32); STACK];
         let mut sp = 0usize;
-        let mut idx = 0u32;
+        let mut idx = start;
         loop {
             let n = &self.nodes[idx as usize];
             c.nodes += 1;
@@ -760,14 +768,20 @@ impl FlatBvh {
 
     /// Any-hit traversal for shadow rays: returns as soon as `leaf` reports a hit.
     #[inline]
-    pub fn any(&self, ray: &RtRay, t_max: f32, c: &mut Counters, mut leaf: impl FnMut(u32, u32, &mut Counters) -> bool) -> bool {
-        let Some(root) = self.nodes.first() else { return false };
+    pub fn any(&self, ray: &RtRay, t_max: f32, c: &mut Counters, leaf: impl FnMut(u32, u32, &mut Counters) -> bool) -> bool {
+        self.any_from(0, ray, t_max, c, leaf)
+    }
+
+    /// [`FlatBvh::any`] over the subtree rooted at node `start`.
+    #[inline]
+    pub fn any_from(&self, start: u32, ray: &RtRay, t_max: f32, c: &mut Counters, mut leaf: impl FnMut(u32, u32, &mut Counters) -> bool) -> bool {
+        let Some(root) = self.nodes.get(start as usize) else { return false };
         if ray.enter(root, t_max).is_none() {
             return false;
         }
         let mut stack = [0u32; STACK];
         let mut sp = 0usize;
-        let mut idx = 0u32;
+        let mut idx = start;
         loop {
             let n = &self.nodes[idx as usize];
             c.nodes += 1;

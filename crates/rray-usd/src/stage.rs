@@ -338,7 +338,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         warnings.push("No renderable geometry found".into());
     }
 
-    Ok(UsdImport {
+    let mut result = UsdImport {
         name: path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
         path: path.to_path_buf(),
         nodes: std::mem::take(&mut ctx.tree),
@@ -359,7 +359,17 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         meters_per_unit,
         time_range,
         time,
-    })
+    };
+    // Teardown of the import context and the composed stage, timed: on huge stages
+    // freeing millions of small allocations can take a long time
+    let t_ctx = Instant::now();
+    drop(ctx);
+    let ctx_s = t_ctx.elapsed().as_secs_f64();
+    let t_stage = Instant::now();
+    drop(stage);
+    let stage_s = t_stage.elapsed().as_secs_f64();
+    result.warnings.push(format!("Teardown: import context {ctx_s:.2} s · USD stage {stage_s:.2} s · import total incl. teardown {:.2} s", t0.elapsed().as_secs_f64()));
+    Ok(result)
 }
 
 impl<'s> Ctx<'s> {

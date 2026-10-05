@@ -60,7 +60,7 @@ impl Session {
     pub fn load_usd(path: &Path, opts: &SessionOptions, log: &mut dyn FnMut(&str)) -> Result<Session, String> {
         let t0 = Instant::now();
         render::warm_up();
-        let imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves })?;
+        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves })?;
         log(&format!(
             "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
             imp.nodes.len().saturating_sub(1),
@@ -70,10 +70,14 @@ impl Session {
             imp.lights.len(),
             imp.cameras.len()
         ));
-        let mut warnings = imp.warnings;
+        let t_import = t0.elapsed();
+        let mut warnings = std::mem::take(&mut imp.warnings);
 
         // Textures: everything the networks reference, once each, in parallel
-        let networks = resolve_textures(imp.networks, &mut warnings, log);
+        let t_tex0 = Instant::now();
+        let networks = resolve_textures(std::mem::take(&mut imp.networks), &mut warnings, log);
+        let t_tex = t_tex0.elapsed();
+        let t_setup0 = Instant::now();
 
         // Objects (local-space prims placed by their transform), then the USD material table
         let mut objects = Vec::with_capacity(imp.chunks.len());
@@ -110,10 +114,12 @@ impl Session {
             log(&format!("Instancing: {} instances, {} distinct material maps", instances.len(), maps.len()));
             InstancingInput { blas: imp.prototypes, instances: Arc::new(instances), maps }
         });
+        let t_setup = t_setup0.elapsed();
         let scene = Arc::new(Scene::build(objects, instancing));
         log(&format!("Scene: {} BVH nodes, built in {:.0} ms", scene.node_count, scene.build_time.as_secs_f64() * 1000.0));
 
         // DomeLight → environment (texture, or its constant color)
+        let t_env0 = Instant::now();
         let env = match (&imp.dome, opts.use_dome) {
             (Some(d), true) => match &d.texture {
                 Some(tex) => match envmap::load_tinted(tex, d.color) {
@@ -128,12 +134,35 @@ impl Session {
             _ => None,
         };
 
+        let lights = LightSet::new(&imp.lights);
+        let t_env = t_env0.elapsed();
+        // Free the import's leftovers (hierarchy tree with paths, per-instance bindings,
+        // names), timed: on huge stages this can take a while
+        let t_free0 = Instant::now();
+        drop(std::mem::take(&mut imp.nodes));
+        drop(std::mem::take(&mut imp.bindings));
+        drop(std::mem::take(&mut imp.prototype_names));
+        drop(std::mem::take(&mut imp.lights));
+        let t_free = t_free0.elapsed();
+        let s = |d: Duration| d.as_secs_f64();
+        log(&format!(
+            "Load breakdown: import {:.2} s · textures {:.2} s · objects & material maps {:.2} s · scene build {:.2} s · \
+             lights & environment {:.2} s · freeing import data {:.2} s · total {:.2} s",
+            s(t_import),
+            s(t_tex),
+            s(t_setup),
+            s(scene.build_time),
+            s(t_env),
+            s(t_free),
+            s(t0.elapsed())
+        ));
+
         Ok(Session {
             scene,
             materials,
             networks: slot_networks,
             env,
-            lights: LightSet::new(&imp.lights),
+            lights,
             cameras: imp.cameras,
             render_settings: imp.render_settings,
             dome: imp.dome,

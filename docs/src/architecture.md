@@ -237,6 +237,17 @@ its geometry:
   scene holds a few hundred maps instead of one per instance.
 - **Hashing.** Internal maps in `rray-usd` use FxHash (`rustc-hash`) instead of SipHash, which
   only matters for adversarial input.
+- **Tried and reverted: partial re-braiding** (Benthin et al. 2017). Building the top level over
+  `(instance, start node)` entries, with the largest 25 % of instances opened into up to 3
+  entries, made the Moana island **5.7× slower** (764 s vs 133 s) and instances per ray *rose*
+  (24.9 vs 22.7). The decisive cost was memory locality: the top-level build reorders the
+  instance array into leaf order, so a leaf's instances are contiguous; entries reaching
+  instances through an index jumped randomly into a ~6 GB array on every entry. A re-braiding
+  that copies instance data into the entries could avoid that, but the measured instance counts
+  gave no sign the opening itself would pay on this scene.
+- **Timing.** `rray -info` logs a load breakdown (import, textures, objects and material maps,
+  scene build, lights and environment, freeing import data) and the import's own teardown
+  (import context, USD stage), so time outside rendering is accounted for.
 - **Exit.** `rray` exits without freeing the scene after writing the image; freeing millions of
   objects one by one took minutes, and the OS reclaims the memory at once.
 

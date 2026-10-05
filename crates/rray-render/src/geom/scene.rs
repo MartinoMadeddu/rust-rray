@@ -172,6 +172,9 @@ impl Scene {
         }
 
         let bounds = bounds_of(instances.iter().map(|i| &i.aabb));
+        // Top level: instances reordered into leaf order, so a leaf's instances are
+        // contiguous in memory (entering instances through an index instead measured
+        // 5.7× slower on the Moana island: cache misses into the instance array)
         let tlas = FlatBvh::build(&mut instances);
         let mut seen = std::collections::HashSet::new();
         let (mut unique, mut nodes) = (0usize, tlas.as_ref().map_or(0, |t| t.node_counts().0));
