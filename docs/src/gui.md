@@ -84,7 +84,7 @@ keeps the actual values. They'll become proper AOVs with the AOV system.
 | **Ground plane** | A helper checkerboard ground under the scene (switched off automatically for USD stages). |
 | **Transmissive shadows** | Shadow rays pass through glass, water and cut-outs, tinted, without refraction (default on). See [Transmissive shadows](rendering.md#transmissive-shadows). |
 | **Path regularization** | Roughen near-specular lobes after a diffuse or rough bounce: soft caustics from objects whose shadows aren't transmissive (off by default). See [Path regularization](rendering.md#path-regularization). |
-| **Sampler** | **Z-Sobol 4D** (default), **Z-Sobol** or **Random**; see [Sampling](rendering.md#sampling). |
+| **Sampler** | **Z-Sobol** (default), **Z-Sobol 4D** or **Random**; see [Sampling](rendering.md#sampling). |
 | **Pixel filter** | **Box** or **Mitchell**, with its width in pixels (defaults 1 and 4). See [Pixel filtering](rendering.md#pixel-filtering). |
 | **Bucket size** | 16 / 32 / 64 / 128 pixels. |
 

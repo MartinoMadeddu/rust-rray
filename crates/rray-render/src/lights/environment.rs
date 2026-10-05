@@ -135,6 +135,11 @@ pub struct Environment {
     pub height: usize,
     pixels: Vec<[f32; 3]>,
     dist: Distribution2D,
+    /// The sampled distribution covers little of the sphere (sun, studio lights,
+    /// windows): MIS against BSDF sampling uses the power heuristic, which measured
+    /// up to ~8× lower variance there; broad maps (overcast) keep the balance
+    /// heuristic, which measured ~2× lower there
+    power_mis: bool,
     irr_w: usize,
     irr_h: usize,
     irradiance: Vec<[f32; 3]>,
@@ -253,6 +258,13 @@ impl Environment {
             .collect();
         // A near-constant map has nothing above its average: sample by luminance instead
         let bright: f64 = compensated.par_iter().map(|&v| v as f64).sum();
+        // Share of the sphere (by solid angle) above the average: small = peaky lighting
+        let support = (0..dw * dh)
+            .into_par_iter()
+            .map(|k| if luminance(small[k]) > mean_lum { sin_row(k / dw) as f64 } else { 0.0 })
+            .sum::<f64>()
+            / sum_w.max(1e-12);
+        let power_mis = support < 0.15;
         let func = if bright > 1e-3 * sum_l.max(1e-12) {
             compensated
         } else {
@@ -306,6 +318,7 @@ impl Environment {
             height: h,
             pixels,
             dist,
+            power_mis,
             irr_w,
             irr_h,
             irradiance,
@@ -344,6 +357,26 @@ impl Environment {
             return None;
         }
         Some((uv_to_dir(u, v), pdf_uv / (2.0 * PI * PI * sin_theta)))
+    }
+
+    /// MIS weight of the light-sampling strategy (pdf `light`, already × sample
+    /// count) against BSDF sampling (pdf `bsdf`): power heuristic for peaky maps,
+    /// balance for broad ones (see `power_mis`). The BSDF side's weight is 1 − this.
+    #[inline]
+    pub fn mis_light_weight(&self, light: f32, bsdf: f32) -> f32 {
+        if self.power_mis {
+            let (l2, b2) = (light * light, bsdf * bsdf);
+            if l2 + b2 > 0.0 { l2 / (l2 + b2) } else { 0.0 }
+        } else if light + bsdf > 0.0 {
+            light / (light + bsdf)
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether environment MIS uses the power heuristic (peaky maps).
+    pub fn power_mis(&self) -> bool {
+        self.power_mis
     }
 
     /// Solid-angle pdf of `sample` generating env-space direction `d`.

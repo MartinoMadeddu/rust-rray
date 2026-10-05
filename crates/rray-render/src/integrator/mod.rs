@@ -454,8 +454,10 @@ impl<'a> Tracer<'a> {
         self.occluded_dist(origin, dir, f32::INFINITY, stats)
     }
 
-    /// Light transmitted along a shadow ray up to `max_t`, and whether it crossed
-    /// any transmissive surface. Without transmissive shadows: 0 or 1. With them:
+    /// Light transmitted along a shadow ray up to `max_t`, and whether it crossed a
+    /// surface with *refractive* transmission (where BSDF sampling is suppressed, so
+    /// the light sample takes full MIS weight; cut-outs don't count, since BSDF rays
+    /// pass through them too). Without transmissive shadows: 0 or 1. With them:
     /// opaque surfaces block; refractive / cut-out ones tint (see `shadow_tint`),
     /// refraction ignored.
     fn visibility(&self, origin: P3, dir: V3, max_t: f32, stats: &mut Stats) -> (V3, bool) {
@@ -477,8 +479,9 @@ impl<'a> Tracer<'a> {
             if !self.shadow_transmits(&h) {
                 return (zero, crossed);
             }
-            t = t.component_mul(&self.shadow_tint(&mut h));
-            crossed = true;
+            let (tint, refractive) = self.shadow_tint(&mut h);
+            t = t.component_mul(&tint);
+            crossed |= refractive;
             if t.max() < 1e-4 {
                 return (zero, crossed);
             }
@@ -504,7 +507,8 @@ impl<'a> Tracer<'a> {
 
     /// Light passing straight through the surface at `h`: cutout opacity, and the
     /// material's transmission × (1 − Fresnel) at this angle (refraction ignored).
-    fn shadow_tint(&self, h: &mut Hit) -> V3 {
+    /// Also whether the refractive part contributes (vs a pure cut-out).
+    fn shadow_tint(&self, h: &mut Hit) -> (V3, bool) {
         let cone = h.Rl * self.pixel_spread;
         let (mat, closure) = self.shade(h, cone);
         let opacity = mat.geometry_opacity.clamp(0.0, 1.0);
@@ -526,7 +530,8 @@ impl<'a> Tracer<'a> {
             }
             None => V3::zeros(),
         };
-        V3::repeat(1.0 - opacity) + trans * opacity
+        let refractive = trans.max() * opacity > 1e-4;
+        (V3::repeat(1.0 - opacity) + trans * opacity, refractive)
     }
 
     /// Image derivatives at a hit (PBRT's `ComputeDifferentials`). With a ray

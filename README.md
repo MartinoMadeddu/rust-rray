@@ -496,8 +496,8 @@ A unidirectional path tracer:
   clamp** / `-clamp`); direct lighting and highlights never are.
 - **Shading normals:** light and BSDF samples must be on the same side of the shading and
   geometric normals, and the shading normal is adapted at grazing views (Keller et al. 2017).
-- **Russian roulette** as in PBRT-v4 (throughput-driven from the second bounce, corrected for
-  refraction; `-legacy-rr` for the old rule); **Max bounces** limits path length.
+- **Russian roulette** from the third bounce (throughput-driven, corrected for refraction;
+  `-legacy-rr` for the old rule); **Max bounces** limits path length.
 - **`ShadingPoint` / `PathState`:** one record of everything known at a hit (P, Po, N, Ns, Ng,
   UV frame, dPdu, dPdx, dNdx, dudx …, ray, ids, transforms), and the path's ray type, depths per
   lobe class and ray differential. These feed shading programs and, next, AOVs.

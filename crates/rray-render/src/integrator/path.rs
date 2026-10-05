@@ -98,9 +98,9 @@ impl<'a> Tracer<'a> {
                 if path.depth == 0 {
                     radiance += throughput.component_mul(&self.camera_background(&d));
                 } else if !through_transmission {
-                    // MIS against environment sampling (balance heuristic)
+                    // MIS against environment sampling (power or balance heuristic, per map)
                     let env_pdf = self.env.pdf(&self.to_env(&d)) * n_env as f32;
-                    let w = if last_pdf > 0.0 && !prev_skipped_nee { last_pdf / (last_pdf + env_pdf) } else { 1.0 };
+                    let w = if last_pdf > 0.0 && !prev_skipped_nee { 1.0 - self.env.mis_light_weight(env_pdf, last_pdf) } else { 1.0 };
                     add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, path.depth.saturating_sub(1));
                 }
                 break;
@@ -232,10 +232,12 @@ impl<'a> Tracer<'a> {
                         }
                         throughput /= q;
                     }
-                } else if path.depth > 1 {
-                    // PBRT-v4: survive with probability max(throughput · etaScale) when that's
-                    // below 1; bright paths always continue, and refraction's radiance scaling
-                    // doesn't make paths inside glass die early
+                } else if path.depth >= 3 {
+                    // From the 3rd bounce (starting at the 2nd, as PBRT-v4 does, measured up to
+                    // 1.7× more noise in indirect-lit areas for ~10 % less time): survive with
+                    // probability max(throughput · etaScale) when that's below 1, so bright paths
+                    // always continue and refraction's radiance scaling doesn't make paths
+                    // inside glass die early
                     // Survival is kept ≥ 5 % so surviving paths are boosted at most 20× (still
                     // unbiased; avoids rare, extreme samples from very dim paths)
                     let rr = (throughput * eta_scale).max();
@@ -322,7 +324,8 @@ impl<'a> Tracer<'a> {
             }
         }
 
-        // Environment: importance-sampled (compensated), MIS against BSDF sampling (balance heuristic)
+        // Environment: importance-sampled (compensated), MIS against BSDF sampling
+        // (power heuristic for peaky maps, balance for broad ones)
         for k in 0..n_env {
             let [e1, e2] = ps.get2(dim::ENV + 2 * k);
             let Some((d_env, env_pdf)) = self.env.sample(e1, e2) else { continue };
@@ -340,7 +343,7 @@ impl<'a> Tracer<'a> {
             }
             let light_pdf = env_pdf * n_env as f32;
             // Full weight through transmissive surfaces (BSDF sampling is suppressed there)
-            let w = if crossed { 1.0 } else { light_pdf / (light_pdf + bsdf.pdf(&wi)) };
+            let w = if crossed { 1.0 } else { self.env.mis_light_weight(light_pdf, bsdf.pdf(&wi)) };
             sum += self.env.radiance(&d_env).component_mul(&f).component_mul(&vis) * (self.env_scale * w / light_pdf);
         }
         sum

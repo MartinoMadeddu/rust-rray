@@ -8,13 +8,17 @@ Full renders use a **unidirectional path tracer**:
   [light BVH](lights.md#choosing-a-light-the-light-bvh), every distant light, and environment
   samples.
 - **Multiple importance sampling** combines light sampling with BSDF sampling: the power
-  heuristic for lights, the balance heuristic for the environment. The environment is sampled
-  from an **MIS-compensated** distribution (see [Noise reduction](#noise-reduction)).
+  heuristic for lights; for the environment, power or balance chosen per map (see
+  [Environment MIS compensation](#environment-mis-compensation)). The environment is sampled
+  from an **MIS-compensated** distribution.
 - **BSDF sampling** of the OpenPBR lobe stack to continue the path; lobes are picked by estimated
   albedo and MIS-combined.
-- **Russian roulette** (PBRT-v4): from the second bounce, a path whose throughput has dropped
-  below 1 survives with probability equal to that throughput, but never less than 5 %, so
-  surviving paths are boosted at most 20× (still unbiased; avoids rare, extreme samples). Paths with throughput ≥ 1 always
+- **Russian roulette** from the **third** bounce: a path whose throughput (corrected for
+  refraction) has dropped below 1 survives with probability equal to that throughput, but never
+  less than 5 %, so surviving paths are boosted at most 20× (still unbiased; avoids rare,
+  extreme samples). Paths with throughput ≥ 1 always continue. Starting at the second bounce,
+  as PBRT-v4 does, was ~10 % faster but measured up to 1.7× more noise on indirect-lit surfaces
+  (a cyc lit mostly by bounce light), a poor trade. Paths with throughput ≥ 1 always
   continue, and the throughput is corrected for refraction (radiance scales by 1/η² across a
   refraction), so paths inside glass don't die early. `-legacy-rr` restores the previous rule
   for comparisons. **Max bounces** / `-max-depth` caps path length.
@@ -48,9 +52,25 @@ through MIS.
 
 This is **unbiased**: every direction stays reachable, because BSDF sampling covers what
 the light distribution no longer samples. In tests with one light and one BSDF sample on a diffuse
-surface, variance fell 6× (a large soft light) to 28× (a small bright sun). With compensation the
-**balance heuristic** measured better than the power heuristic, so the environment uses it.
-A near-constant map, with nothing above its average, falls back to plain luminance sampling.
+surface, variance fell 6× (a large soft light) to 28× (a small bright sun), and about 200× for a
+sun-and-sky map in a later test.
+
+**Heuristic per map.** Which MIS heuristic works best with compensation depends on how
+concentrated the light is. Measured variance, power ÷ balance: studio softboxes 0.13, sun and
+sky 0.90, interior windows 1.01, overcast 1.95. rray measures, when the map loads, how much of
+the sphere is brighter than average. Under 15 % (peaky: sun, studio lights, windows) it uses the
+**power heuristic**, otherwise (broad, overcast) the **balance heuristic**. Both sides of the MIS
+pair use the same choice, so it stays unbiased. A near-constant map, with nothing above its
+average, falls back to plain luminance sampling.
+
+**Verification.** Both MIS pairs (local lights, environment) use the same pdfs, sample counts and
+heuristic on the light-sampling and BSDF-hit sides; the BSDF pdf is the full lobe mixture of the
+BSDF actually sampled (including regularization and caustics-off changes). The environment
+estimator was checked numerically against the exact integral for several map types (within
+±0.06 %). Full MIS weight is used only where BSDF sampling can't deliver the light: delta lights,
+light samples whose shadow ray crossed a *refractive* surface, and bounce rays leaving a surface
+that skipped light sampling. Shadow rays through pure cut-outs keep normal MIS, since bounce
+rays pass through cut-outs too.
 
 ### Transmissive shadows
 
@@ -189,14 +209,16 @@ roulette, and each light and environment sample. Branching can't shift the seque
 
 | Sampler | Description |
 |---|---|
-| **Z-Sobol** | Z sampling (Ahmed & Wonka 2020) as in pbrt-v4's `ZSobolSampler`: pixels in Morton order with per-digit random permutations index an Owen-scrambled Sobol sequence. Lower error at the same sample count, spread as fine blue-noise grain. Each 2D decision is well stratified, but separate decisions are combined at random ("padded"). |
-| **Z-Sobol 4D** (default) | The same Z ordering, but the decisions of one bounce (lobe choice, 2D direction, refraction choice) and of one light sample (light pick, 2D position) come from **one 4D Owen-scrambled Sobol point**, so they're stratified jointly (4D padding as in Burley 2020, *Practical Hash-based Owen Scrambling*). Directions use Sobol dimensions 0–1, the best 2D projection. |
+| **Z-Sobol** (default) | Z sampling (Ahmed & Wonka 2020) as in pbrt-v4's `ZSobolSampler`: pixels in Morton order with per-digit random permutations index an Owen-scrambled Sobol sequence. Lower error at the same sample count, spread as fine blue-noise grain. Each 2D decision is well stratified, but separate decisions are combined at random ("padded"). |
+| **Z-Sobol 4D** | The same Z ordering, but the decisions of one bounce (lobe choice, 2D direction, refraction choice) and of one light sample (light pick, 2D position) come from **one 4D Owen-scrambled Sobol point**, so they're stratified jointly (4D padding as in Burley 2020, *Practical Hash-based Owen Scrambling*). Directions use Sobol dimensions 0–1, the best 2D projection. |
 | **Random** | Independent samples: the baseline, for comparison. |
 
 On a test integrand shaped like one bounce (a lobe choice between a glossy and a diffuse lobe, a
 Fresnel refraction split), Z-Sobol 4D gave 23 % (16 spp), 38 % (64 spp) and 58 % (256 spp) lower
-RMSE than Z-Sobol. Real scenes gain less, since visibility and multiple bounces dilute it; measure
-with [`-compare`](#measuring-noise) and switch per scene (**Sampler** / `-sampler`).
+RMSE than Z-Sobol. In real renders it hasn't shown that gain: Z-Sobol's blue-noise quality comes
+from how samples spread *across neighbouring pixels*, which Sobol dimensions 2–3 do less well, so
+Z-Sobol stays the default. Measure with [`-compare`](#measuring-noise) and switch per scene
+(**Sampler** / `-sampler`).
 
 ## Pixel filtering
 
