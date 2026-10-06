@@ -1,0 +1,33 @@
+{
+  "_comment": "Render regression suite. Scene paths are local to your machine: edit them. Each test renders at `spp` and is compared against <test>/reference.exr, made once at `reference_spp` with --make-references. `args` are extra rray flags. Thresholds: a run is flagged if relMSE rises by more than `max_relmse_increase` (fraction) or render time by more than `max_time_increase` vs the previous run.",
+  "rray": "/Users/martinomadeddu/Documents/personalProjects/rust/rray-render/target/release/rray",
+  "max_relmse_increase": 0.05,
+  "max_time_increase": 0.05,
+  "tests": [
+    {
+      "name": "lion",
+      "scene": "/Users/martinomadeddu/Documents/personalProjects/test_scenes/Lion/lion.usda",
+      "size": [1920, 1080],
+      "spp": 64,
+      "reference_spp": 2048,
+      "args": ["-path-regularisation", "-dome-pole y"]
+    },
+    {
+      "name": "teapot",
+      "scene": "/Users/martinomadeddu/Documents/personalProjects/test_scenes/MaterialXTeapotLion-1.0/Teapot/teapot.usda",
+      "size": [1920, 1080],
+      "spp": 64,
+      "reference_spp": 2048,
+      "args": ["-path-regularisation"]
+    },
+    {
+      "name": "island",
+      "scene": "/Users/martinomadeddu/Documents/personalProjects/test_scenes/island/usd/island.usda",
+      "camera": "/island/cam/shotCam",
+      "size": [1280, 720],
+      "spp": 24,
+      "reference_spp": 128,
+      "args": ["-subd-max 1"]
+    }
+  ]
+}

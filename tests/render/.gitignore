@@ -1,0 +1,5 @@
+# Per-run images and logs, and the (large) reference images, stay local.
+# history.csv and reference.json are small and worth committing.
+*/runs/
+*.exr
+*/reference_log.txt

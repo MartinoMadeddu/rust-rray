@@ -1,0 +1,31 @@
+{
+  "timestamp": "20261006-114718",
+  "commit": "f1aa772",
+  "dirty": true,
+  "spp": 2048,
+  "wall_s": 222.3,
+  "render_s": 221.7,
+  "mrays_per_s": 23.89,
+  "total_s": 222.1,
+  "camera_rays": 4246732800,
+  "bounce_rays": 439101503,
+  "shadow_rays": 611227107,
+  "nodes_per_ray": 8.8,
+  "tri_tests_per_ray": 2.2,
+  "instances_per_ray": 1.17,
+  "bvh_nodes": 163040,
+  "scene_build_s": 0.0,
+  "prims": 31,
+  "triangles": 259864,
+  "load_breakdown": {
+    "import": 0.13,
+    "textures": 0.13,
+    "objects_material_maps": 0.0,
+    "scene_build": 0.0,
+    "lights_environment": 0.0,
+    "freeing_import_data": 0.0,
+    "total": 0.26
+  },
+  "import_s": 0.13,
+  "load_total_s": 0.26
+}
