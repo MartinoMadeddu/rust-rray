@@ -39,7 +39,7 @@ use rray_render::geom::curves::{Basis, CurveSt, Wrap};
 use rray_render::geom::{Blas, Geom, InstanceDesc, Part, PartBuilder, P3, V3};
 use rray_render::lights::{self, LightDesc, LightKind, Shape, Shaping};
 use rray_mtlx as mtlx;
-use rray_render::shading::network::{Nv, Param, ShadingNetwork, NORMAL_OUTPUT};
+use rray_render::shading::network::{Param, ShadingNetwork, NORMAL_OUTPUT};
 use rray_render::shading::Material;
 use rray_render::texturing::{self, Texture, TextureKey};
 
@@ -191,6 +191,8 @@ struct Ctx<'s> {
     cur_node: usize,
     nodes_capped: bool,
     proto_depth: usize,
+    /// Shutter offsets from the frame time (motion blur)
+    shutter: (f64, f64),
     /// Scene-layer import: prototypes asked for that the scene layer doesn't hold
     missing_protos: usize,
     lights: Vec<LightDesc>,

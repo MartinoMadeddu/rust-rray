@@ -1,0 +1,133 @@
+#usda 1.0
+(
+    doc = "Motion-blur test: moving objects and instances, static camera (frame 1, shutter 0..0.5)"
+    upAxis = "Y"
+    metersPerUnit = 1
+    startTimeCode = 1
+    endTimeCode = 2
+    renderSettingsPrimPath = "/Render/settings"
+)
+
+# Prototype for the native instance (an `over` isn't rendered by itself)
+over "Protos"
+{
+    def Sphere "Ball"
+    {
+        double radius = 0.3
+        color3f[] primvars:displayColor = [(0.9, 0.6, 0.1)]
+    }
+}
+
+def Xform "World"
+{
+    # A flat prim moving sideways
+    def Sphere "mover"
+    {
+        double radius = 0.5
+        color3f[] primvars:displayColor = [(0.8, 0.15, 0.1)]
+        double3 xformOp:translate.timeSamples = {
+            0: (-3, 0.5, 0),
+            1: (-1, 0.5, 0),
+            2: (1, 0.5, 0),
+            3: (3, 0.5, 0),
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    # A spinning cube (rotation blur)
+    def Cube "spinner"
+    {
+        double size = 1
+        color3f[] primvars:displayColor = [(0.15, 0.7, 0.2)]
+        double3 xformOp:translate = (0, 0.5, -2.5)
+        float xformOp:rotateY.timeSamples = {
+            0: 0,
+            1: 60,
+            2: 120,
+            3: 180,
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY"]
+    }
+
+    # A native instance moving up
+    def Xform "lifted" (
+        instanceable = true
+        references = </Protos/Ball>
+    )
+    {
+        double3 xformOp:translate.timeSamples = {
+            0: (2.5, 0.3, 0),
+            1: (2.5, 0.8, 0),
+            2: (2.5, 1.3, 0),
+            3: (2.5, 1.8, 0),
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    # A PointInstancer moving towards the camera (every point moves with it)
+    def PointInstancer "scatter"
+    {
+        rel prototypes = [</World/scatter/Prototypes/pebble>]
+        int[] protoIndices = [0, 0, 0]
+        point3f[] positions = [(-2, 0.15, 2), (0, 0.15, 2), (2, 0.15, 2)]
+        double3 xformOp:translate.timeSamples = {
+            0: (0, 0, -1),
+            1: (0, 0, 0),
+            2: (0, 0, 1),
+            3: (0, 0, 2),
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Scope "Prototypes"
+        {
+            def Sphere "pebble"
+            {
+                double radius = 0.15
+                color3f[] primvars:displayColor = [(0.1, 0.25, 0.85)]
+            }
+        }
+    }
+
+    def Mesh "ground"
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-8, 0, -8), (-8, 0, 8), (8, 0, 8), (8, 0, -8)]
+        color3f[] primvars:displayColor = [(0.6, 0.6, 0.6)]
+    }
+
+    def DistantLight "sun"
+    {
+        float inputs:intensity = 3
+        float inputs:angle = 1
+        float3 xformOp:rotateXYZ = (-50, 30, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def DomeLight "sky"
+    {
+        color3f inputs:color = (0.6, 0.7, 0.9)
+        float inputs:intensity = 0.5
+    }
+
+    def Camera "cam"
+    {
+        float focalLength = 30
+        float horizontalAperture = 36
+        float verticalAperture = 20.25
+        double shutter:open = 0
+        double shutter:close = 0.5
+        double3 xformOp:translate = (0, 2, 9)
+        float xformOp:rotateX = -10
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
+    }
+}
+
+def Scope "Render"
+{
+    def RenderSettings "settings"
+    {
+        rel camera = </World/cam>
+        uniform int2 resolution = (640, 360)
+    }
+}

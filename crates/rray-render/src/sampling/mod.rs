@@ -46,6 +46,9 @@ impl SamplerKind {
 pub const STRIDE: u32 = 256;
 /// Dimensions before the first bounce (camera jitter).
 const CAMERA_DIMS: u32 = 2;
+/// The shutter-time dimension (motion blur): far beyond every bounce block, so
+/// drawing it moves no other dimension and static renders stay bit-identical
+const TIME_DIM: u32 = 0xFFFF_FF00;
 
 /// Offsets within a bounce's block.
 pub mod dim {
@@ -115,6 +118,14 @@ impl<'a> PathSampler<'a> {
     /// Camera jitter (dimensions 0–1).
     pub fn camera(&mut self) -> [f32; 2] {
         self.get_abs2(0)
+    }
+
+    /// The path's time within the shutter, in [0, 1) (motion blur only).
+    pub fn time(&mut self) -> f32 {
+        match self.setup.kind {
+            SamplerKind::Random => hash_f32(self.setup.seed, self.x, self.y, self.index, TIME_DIM),
+            SamplerKind::ZSobol | SamplerKind::ZSobol4D => self.setup.zsobol.get1(self.morton, TIME_DIM),
+        }
     }
 
     #[inline]

@@ -209,7 +209,7 @@ impl App {
         std::thread::spawn(move || {
             // The openusd Stage is !Send: open, traverse and drop it all on this thread
             // Textures are deferred: the viewport doesn't need them, Render loads them on demand
-            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles, subdiv_max_level, dome_pole, import_curves, release: usd::StageRelease::Background });
+            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles, subdiv_max_level, dome_pole, import_curves, release: usd::StageRelease::Background, shutter: Some((0.0, 0.0)), camera: None });
             let dome = result.as_ref().ok().and_then(|r| r.dome.clone());
             let _ = tx.send(WorkerMsg::UsdLoaded { path, result });
             ctx.request_repaint();
@@ -631,6 +631,7 @@ impl App {
             width,
             height,
             view: self.camera.view(width, height),
+            view_close: None,
             settings,
             materials,
             networks,

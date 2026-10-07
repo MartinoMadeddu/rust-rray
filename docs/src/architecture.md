@@ -324,6 +324,20 @@ fresh load and in `rray` unless the matching flag was given.
 
 (Phase 3b, transform edits, was dropped; 3c, material edits recompiling one network, is parked.)
 
+## Motion blur (phase 4)
+
+- **Time:** a render with a shutter interval sets `RenderSettings::motion_blur`; the driver then
+  draws each camera path's time in [0, 1) from a dedicated sampler dimension (`TIME_DIM`, far
+  beyond the per-bounce blocks, so no other dimension moves) and carries it in the per-thread
+  trace context (`Stats::time`), which every traversal of the path receives.
+- **Shutter source:** `UsdOptions::shutter`, else the render camera's `shutter:open` / `close`
+  (the camera named by `rray -camera` when it's a prim path, else the RenderSettings camera),
+  read before translation so the scene layer captures the samples the shutter needs.
+- **Camera (4a-1):** a camera that moves during the shutter is imported at shutter open with its
+  pose at close attached (`UsdCamera::at_close`); the render job carries both views and each path
+  sees `View::lerp(open, close, time)`.
+- Next: object and instance transforms at ray time (4a-2), then deformation (4b).
+
 ## Instancing at scale
 
 Scenes with millions of instances (the Moana island) stress the importer's bookkeeping more than

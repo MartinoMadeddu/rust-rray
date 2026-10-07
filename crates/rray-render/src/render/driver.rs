@@ -87,9 +87,16 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
             let (off, wt) = if spp == 1 { ([0.0, 0.0], 1.0) } else { filter.sample(ps.camera()) };
             let sx = 2.0 * (x as f32 + 0.5 + off[0]) / w as f32 - 1.0;
             let sy = 1.0 - 2.0 * (y as f32 + 0.5 + off[1]) / h as f32;
-            let ray = Ray::new(view.eye, view.direction(sx, sy));
+            // Motion blur: this path's time within the shutter, and the camera then
+            // (only drawn when on, so static renders keep their sample sequence)
+            stats.time = if s.motion_blur { ps.time() } else { 0.0 };
+            let v = match (&job.view_close, s.motion_blur) {
+                (Some(close), true) => view.lerp(close, stats.time),
+                _ => view,
+            };
+            let ray = Ray::new(v.eye, v.direction(sx, sy));
             // Ray differential: one texture-footprint step (see `diff_scale`)
-            let diff = view.differential(sx, sy, w, h, diff_scale);
+            let diff = v.differential(sx, sy, w, h, diff_scale);
             let (mut c, hit) = tracer.radiance(&ray, Some(&diff), &mut ps, stats);
             if !c.iter().all(|v| v.is_finite()) {
                 c = V3::zeros();

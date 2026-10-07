@@ -33,6 +33,10 @@ pub struct SessionOptions {
     pub use_dome: bool,
     /// Releasing the USD stage and import data after loading
     pub release: crate::StageRelease,
+    /// Motion-blur shutter (offsets from the frame); `None` = the render camera's
+    pub shutter: Option<(f64, f64)>,
+    /// The camera that will render (prim path), for reading its shutter
+    pub camera: Option<String>,
 }
 
 impl Default for SessionOptions {
@@ -45,6 +49,8 @@ impl Default for SessionOptions {
             import_curves: true,
             use_dome: true,
             release: crate::StageRelease::Background,
+            shutter: None,
+            camera: None,
         }
     }
 }
@@ -59,6 +65,8 @@ pub struct Session {
     pub lights: Arc<LightSet>,
     pub cameras: Vec<UsdCamera>,
     pub render_settings: Option<UsdRenderSettings>,
+    /// The shutter the scene was translated with (offsets from the frame)
+    pub shutter: (f64, f64),
     pub dome: Option<DomeInfo>,
     pub stats: UsdStats,
     pub warnings: Vec<String>,
@@ -70,7 +78,7 @@ impl Session {
     pub fn load_usd(path: &Path, opts: &SessionOptions, log: &mut dyn FnMut(&str)) -> Result<Session, String> {
         let t0 = Instant::now();
         render::warm_up();
-        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release })?;
+        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release, shutter: opts.shutter, camera: opts.camera.clone() })?;
         log(&format!(
             "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
             imp.nodes.len().saturating_sub(1),
@@ -183,6 +191,7 @@ impl Session {
             lights,
             cameras: imp.cameras,
             render_settings: imp.render_settings,
+            shutter: imp.shutter,
             dome: imp.dome,
             stats: imp.stats,
             warnings,
@@ -219,9 +228,12 @@ impl Session {
 
     /// Render one frame (full quality, spiral buckets) on `threads` threads
     /// (None = all). `on_progress` gets the completed fraction about twice a second.
+    /// Render a frame. `view_close`: the camera at shutter close when it moves (motion
+    /// blur, with `settings.motion_blur`); `view` is then at shutter open.
     pub fn render(
         &self,
         view: View,
+        view_close: Option<View>,
         width: usize,
         height: usize,
         settings: &RenderSettings,
@@ -237,6 +249,7 @@ impl Session {
             width,
             height,
             view,
+            view_close,
             settings: settings.clone(),
             materials: self.materials.clone(),
             networks: self.networks.clone(),

@@ -16,6 +16,9 @@ pub fn is_usd_file(path: &Path) -> bool {
 #[derive(Clone, Debug)]
 pub struct UsdCamera {
     pub name: String,
+    /// The same camera at shutter close, when it moves during the shutter (motion
+    /// blur); this one is then at shutter open
+    pub at_close: Option<Box<UsdCamera>>,
     pub eye: P3,
     /// Camera basis in world space (−Z view direction, +Y up, +X right; roll preserved)
     pub forward: V3,
@@ -155,6 +158,8 @@ pub struct UsdImport {
     pub materials: Vec<(String, Material)>,
     /// Per material (aligned with `materials`): its USD source, when it has one
     pub material_sources: Vec<Option<MaterialSource>>,
+    /// The shutter the scene was translated with (offsets from `time`; equal = an instant)
+    pub shutter: (f64, f64),
     /// Texture/node network per material (same indexing as `materials`)
     pub networks: Vec<Option<Arc<ShadingNetwork>>>,
     /// Unique prototypes, each built once as a BLAS in its local space
@@ -203,7 +208,8 @@ pub enum StageRelease {
     Keep,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// (Not `Copy`: it holds the camera path.)
+#[derive(Clone, Debug)]
 pub struct UsdOptions {
     /// Time code to evaluate at. `None` = stage start time (or default values).
     pub time: Option<f64>,
@@ -221,6 +227,11 @@ pub struct UsdOptions {
     pub import_curves: bool,
     /// Releasing the stage after import
     pub release: StageRelease,
+    /// Motion-blur shutter as offsets from the frame (USD `shutter:open` / `close`).
+    /// `None`: read from the render camera (`camera`, else the RenderSettings camera)
+    pub shutter: Option<(f64, f64)>,
+    /// The camera that will render (a prim path), for reading its shutter
+    pub camera: Option<String>,
 }
 
 impl Default for UsdOptions {
@@ -233,6 +244,8 @@ impl Default for UsdOptions {
             dome_pole: DomePole::Auto,
             import_curves: true,
             release: StageRelease::Background,
+            shutter: None,
+            camera: None,
         }
     }
 }

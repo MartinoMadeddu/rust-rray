@@ -63,6 +63,9 @@ Options:
     -dump-scene             Translate the stage into rray's scene layer (rray-scene) and print
                             a summary (prims by type, geometry sizes, animated values), then
                             exit without rendering. Honours -frame, -no-curves.
+    -shutter OPEN CLOSE     Motion-blur shutter, in frames relative to the current one (e.g.
+                            -0.25 0.25). Default: the render camera's shutter:open / close.
+    -no-motion-blur         Render an instant even when the camera has a shutter.
     -compare ref.exr        After rendering, print the error (RMSE, relMSE) against a reference.
                             Use EXR references for noise (linear light); a PNG / JPEG reference
                             is compared in display space, against the render encoded as PNG.
@@ -74,6 +77,8 @@ Options:
 ";
 
 struct Args {
+    shutter: Option<(f64, f64)>,
+    no_motion_blur: bool,
     /// Flags given on the command line (aliases normalized): they win over the stage's RenderSettings
     given: std::collections::HashSet<String>,
     diff_image: Option<PathBuf>,
@@ -111,6 +116,8 @@ struct Args {
 
 fn parse_args() -> Result<Option<Args>, String> {
     let mut a = Args {
+        shutter: None,
+        no_motion_blur: false,
         given: std::collections::HashSet::new(),
         diff_image: None,
         dump_scene: false,
@@ -192,6 +199,12 @@ fn parse_args() -> Result<Option<Args>, String> {
                 }
             }
             "-filter-width" => a.filter_width = num(value(&mut it, "-filter-width")?, "-filter-width")?,
+            "-shutter" => {
+                let open: f64 = num(value(&mut it, "-shutter")?, "-shutter")?;
+                let close: f64 = num(value(&mut it, "-shutter")?, "-shutter")?;
+                a.shutter = Some((open, close));
+            }
+            "-no-motion-blur" => a.no_motion_blur = true,
             "-texture-footprint" => a.texture_footprint = num(value(&mut it, "-texture-footprint")?, "-texture-footprint")?,
             "-texture-aniso" => a.texture_max_aniso = num::<u32>(value(&mut it, "-texture-aniso")?, "-texture-aniso")?.clamp(1, 64),
             "-texture-cache" => a.texture_cache_mb = num::<f32>(value(&mut it, "-texture-cache")?, "-texture-cache")?.max(16.0) as usize,
@@ -327,6 +340,9 @@ fn main() -> ExitCode {
         use_dome: args.use_dome,
         // Exits right after writing: never free the stage or import data
         release: rray_usd::StageRelease::Keep,
+        shutter: if args.no_motion_blur { Some((0.0, 0.0)) } else { args.shutter },
+        // The shutter is read from this camera when it's given as a prim path
+        camera: args.camera.clone().filter(|c| c.starts_with('/')),
     };
     let session = match Session::load_usd(&input, &opts, &mut log) {
         Ok(s) => s,
@@ -354,9 +370,15 @@ fn main() -> ExitCode {
     let (w, h) = (((w as f32 / div).round() as usize).max(1), ((h as f32 / div).round() as usize).max(1));
 
     // Camera: the USD camera, or a framing fallback when the stage has none
+    // Motion blur: on when the scene was translated with a shutter interval
+    let motion_blur = !args.no_motion_blur && session.shutter.1 > session.shutter.0;
+    let mut view_close: Option<rray_render::camera::View> = None;
     let view = match session.camera(args.camera.as_deref()) {
         Some(cam) => {
             log(&format!("Camera: {}", cam.name));
+            if motion_blur {
+                view_close = cam.at_close.as_ref().map(|c| rray_usd::view_from_usd(c, w, h));
+            }
             rray_usd::view_from_usd(cam, w, h)
         }
         None => {
@@ -402,6 +424,15 @@ fn main() -> ExitCode {
             log(&format!("Render settings from {}: {}", rs.path, applied.join(", ")));
         }
     }
+    settings.motion_blur = motion_blur;
+    if motion_blur {
+        log(&format!(
+            "Motion blur: shutter [{}, {}] frames{}",
+            session.shutter.0,
+            session.shutter.1,
+            if view_close.is_some() { " · camera moves" } else { "" }
+        ));
+    }
     log(&format!(
         "Rendering {w}×{h}, {} spp, depth {}, {} sampler, {} filter",
         settings.spp,
@@ -412,7 +443,7 @@ fn main() -> ExitCode {
 
     let t_render = Instant::now();
     let mut last = -1i32;
-    let result = session.render(view, w, h, &settings, args.threads, &mut |p| {
+    let result = session.render(view, view_close, w, h, &settings, args.threads, &mut |p| {
         let pct = (p * 100.0) as i32;
         if pct != last {
             last = pct;

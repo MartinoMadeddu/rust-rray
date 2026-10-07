@@ -130,7 +130,15 @@ impl<'s> Ctx<'s> {
             }
             rs::PrimKind::Camera(c) => {
                 if self.proto_depth == 0 {
-                    self.camera_scene(path.as_str(), c, &world, t);
+                    // Moving during the shutter: the camera at open, plus its pose at close
+                    let (open, close) = (t + self.shutter.0, t + self.shutter.1);
+                    if close > open && sc.world_xform_samples(path, open, close).len() > 1 {
+                        let w_open = self.root * m4_from(&sc.world_xform_at(path, open));
+                        let w_close = self.root * m4_from(&sc.world_xform_at(path, close));
+                        self.camera_scene(path.as_str(), c, &w_open, open, Some((&w_close, close)));
+                    } else {
+                        self.camera_scene(path.as_str(), c, &world, t, None);
+                    }
                 }
             }
             rs::PrimKind::RenderSettings(r) => self.render_settings_scene(path.as_str(), r),

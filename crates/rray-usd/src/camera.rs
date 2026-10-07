@@ -30,8 +30,17 @@ pub fn view_from_usd(cam: &UsdCamera, width: usize, height: usize) -> View {
 }
 
 impl<'s> Ctx<'s> {
-    /// `camera`, from a scene-layer camera.
-    pub(crate) fn camera_scene(&mut self, name: &str, c: &rs::Camera, world: &M4, t: f64) {
+    /// `camera`, from a scene-layer camera. With `close` (its world transform and time
+    /// at shutter close), the camera moves during the shutter: `world` / `t` are then
+    /// at shutter open, and the close pose is attached for motion blur.
+    pub(crate) fn camera_scene(&mut self, name: &str, c: &rs::Camera, world: &M4, t: f64, close: Option<(&M4, f64)>) {
+        let mut cam = Self::camera_at(name, c, world, t);
+        cam.at_close = close.map(|(w, tc)| Box::new(Self::camera_at(name, c, w, tc)));
+        self.cameras.push(cam);
+    }
+
+    /// A camera's pose and lens at time `t` with world transform `world`.
+    fn camera_at(name: &str, c: &rs::Camera, world: &M4, t: f64) -> UsdCamera {
         let focal = c.focal_length.at(t).unwrap_or(50.0) as f64;
         let (hap, vap) = (c.horizontal_aperture, c.vertical_aperture);
         let (hoff, voff) = (c.horizontal_aperture_offset, c.vertical_aperture_offset);
@@ -43,8 +52,9 @@ impl<'s> Ctx<'s> {
             V3::new(v.x as f32, v.y as f32, v.z as f32).normalize()
         };
         let focus = c.focus_distance.at(t).unwrap_or(0.0);
-        self.cameras.push(UsdCamera {
+        UsdCamera {
             name: name.to_string(),
+            at_close: None,
             eye,
             forward: axis(0.0, 0.0, -1.0),
             right: axis(1.0, 0.0, 0.0),
@@ -57,7 +67,7 @@ impl<'s> Ctx<'s> {
             h_offset: hoff as f32,
             v_offset: voff as f32,
             clipping: c.clipping_range,
-        });
+        }
     }
 
     /// `render_settings`, from a scene-layer RenderSettings prim.

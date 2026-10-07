@@ -27,13 +27,17 @@ mod viewport;
 // Tracer
 // ---------------------------------------------------------------------------
 
-/// Per-thread counters, summed into the render's [`RayCounters`].
+/// Per-thread trace context: counters, summed into the render's [`RayCounters`],
+/// and the current path's shutter time (passed to every traversal of the path).
 #[derive(Default)]
 pub(crate) struct Stats {
     /// Closest-hit rays (camera + bounces + viewport pass-throughs)
     pub(crate) hit_rays: u64,
     pub(crate) shadow_rays: u64,
     pub(crate) rt: Counters,
+    /// The current path's time within the shutter, in [0, 1) (0 without motion
+    /// blur). Not a statistic: carried here because every traversal gets `Stats`
+    pub(crate) time: f32,
 }
 
 /// A hit, fully described (see [`ShadingPoint`]).

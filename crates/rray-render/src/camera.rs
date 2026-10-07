@@ -86,6 +86,18 @@ pub struct View {
 }
 
 impl View {
+    /// The camera between two poses (motion blur): eye and basis interpolated
+    /// linearly at `t` in [0, 1]; projection (field of view, offsets) from `self`.
+    pub fn lerp(&self, other: &View, t: f32) -> View {
+        View {
+            eye: self.eye + (other.eye - self.eye) * t,
+            fwd: self.fwd + (other.fwd - self.fwd) * t,
+            right: self.right + (other.right - self.right) * t,
+            up: self.up + (other.up - self.up) * t,
+            ..*self
+        }
+    }
+
     /// Primary ray direction for film coordinates in [-1, 1] (x right, y up).
     #[inline]
     pub fn direction(&self, sx: f32, sy: f32) -> V3 {

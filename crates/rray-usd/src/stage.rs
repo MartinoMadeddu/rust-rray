@@ -44,9 +44,11 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     // Bring Z-up stages into the renderer's Y-up world
     let root = if up_axis.eq_ignore_ascii_case("Z") { rot_axis('X', -90.0) } else { M4::identity() };
 
+    // Motion blur: the shutter, given or read from the render camera
+    let shutter = opts.shutter.unwrap_or_else(|| shutter_from_stage(&stage, opts.camera.as_deref()));
     // Scene layer: translate the open stage first; everything is then built from it
     let scene_layer = {
-        let so = crate::to_scene::SceneOptions { time, shutter: (0.0, 0.0), import_curves: opts.import_curves };
+        let so = crate::to_scene::SceneOptions { time, shutter, import_curves: opts.import_curves };
         Some(crate::to_scene::translate_stage(&stage, path, so)?)
     };
     let mut ctx = Ctx {
@@ -83,6 +85,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         cur_node: 0,
         nodes_capped: false,
         proto_depth: 0,
+        shutter,
         missing_protos: 0,
         lights: Vec::new(),
         cameras: Vec::new(),
@@ -378,6 +381,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         chunks,
         materials,
         material_sources,
+        shutter,
         networks,
         prototypes,
         prototype_names,
@@ -500,3 +504,20 @@ impl<'s> Ctx<'s> {
         i
     }
 }
+
+/// The render camera's shutter (`shutter:open` / `shutter:close`, offsets from the
+/// frame): the camera named by `hint` (a prim path), else the one the stage's
+/// RenderSettings point at. (0, 0) when none is set.
+fn shutter_from_stage(stage: &Stage, hint: Option<&str>) -> (f64, f64) {
+    let from_settings = || -> Option<String> {
+        let rs_path = stage.stage_metadata("renderSettingsPrimPath").ok().flatten().and_then(|v| tok(&v))?;
+        let rs = stage.prim(rs_path.as_str()).ok()?;
+        rs.relationship("camera").targets().ok()?.first().map(|p| p.to_string())
+    };
+    let Some(cam_path) = hint.map(str::to_string).or_else(from_settings) else { return (0.0, 0.0) };
+    let Ok(cam) = stage.prim(cam_path.as_str()) else { return (0.0, 0.0) };
+    let read = |n: &str| cam.attribute(n).get::<Value>().ok().flatten().and_then(scalar).unwrap_or(0.0);
+    let (open, close) = (read("shutter:open"), read("shutter:close"));
+    if close > open { (open, close) } else { (0.0, 0.0) }
+}
+

@@ -18,6 +18,8 @@ pub struct RenderJob {
     pub width: usize,
     pub height: usize,
     pub view: View,
+    /// The camera at shutter close, when it moves (motion blur); `view` is at open
+    pub view_close: Option<View>,
     pub settings: RenderSettings,
     pub materials: Vec<Material>,
     /// Per material slot: optional texture/node network

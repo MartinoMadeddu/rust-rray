@@ -29,6 +29,9 @@ pub struct RenderSettings {
     pub mode: RenderMode,
     pub spp: u32,
     pub max_bounces: u32,
+    /// Motion blur: each camera path gets a time within the shutter (camera and,
+    /// later, objects move during it). Off = an instant, bit-identical to before
+    pub motion_blur: bool,
     pub shadows: bool,
     pub ground: bool,
 
@@ -116,6 +119,7 @@ impl Default for RenderSettings {
             mode: RenderMode::Shaded,
             spp: 16,
             max_bounces: 4,
+            motion_blur: false,
             shadows: true,
             ground: true,
             sun_enabled: true,

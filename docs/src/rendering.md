@@ -355,3 +355,19 @@ The GUI adds the rest of the chain once the first image appears:
 First pixel 17.9 s after Open: import 15.4 s → apply on UI thread 0.3 s → scene build done at 16.6 s → first frame 1.3 s
 ```
 
+## Motion blur
+
+Motion blur is on when the render has a **shutter interval**: the render camera's
+`shutter:open` / `shutter:close` (offsets from the frame, e.g. 0 and 0.5, or −0.25 and 0.25), or
+`rray -shutter OPEN CLOSE`. Each camera path then gets its own time within the shutter (a
+dedicated sampler dimension), and everything it hits is seen at that time. `-no-motion-blur`
+renders an instant.
+
+Supported so far: **camera motion** (the camera's transform interpolated between shutter open
+and close). Moving objects and instances come next, then deforming meshes. A static scene, or
+any render without a shutter, is bit-identical to before: the time dimension is only drawn when
+motion blur is on.
+
+`tests/scenes/motion_camera.usda` is a small test: three spheres and a camera moving sideways
+during a 0–0.5 shutter at frame 1.
+
