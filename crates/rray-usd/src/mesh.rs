@@ -13,59 +13,7 @@ pub(crate) enum Interp {
 }
 
 impl<'s> Ctx<'s> {
-    // ----- geometry --------------------------------------------------------
-
-    pub(crate) fn mesh(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
-        let t = Instant::now();
-        self.mesh_untimed(prim, world, inh, out);
-        self.t_mesh += t.elapsed();
-    }
-
-    fn mesh_untimed(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
-        self.stats.meshes += 1;
-        let Some(points) = self.attr(prim, "points").and_then(vec3_array) else { return };
-        let counts = self.attr(prim, "faceVertexCounts").and_then(int_array).unwrap_or_default();
-        let indices = self.attr(prim, "faceVertexIndices").and_then(int_array).unwrap_or_default();
-        if points.is_empty() || indices.is_empty() || counts.is_empty() {
-            return;
-        }
-        let holes: HashSet<usize> = self
-            .attr(prim, "holeIndices")
-            .and_then(int_array)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|i| i as usize)
-            .collect();
-        let left_handed = self.attr_tok(prim, "orientation").as_deref() == Some("leftHanded");
-
-        // Normals and UVs as authored (any interpolation)
-        let authored = self.normals(prim, points.len(), indices.len(), counts.len());
-        let uvs = self.texcoords(prim, points.len(), indices.len(), counts.len());
-        // Other named primvars (constant ones apply to the whole part)
-        let primvars = self.primvars(prim, points.len(), indices.len(), counts.len());
-        let scheme = self.attr_tok(prim, "subdivisionScheme");
-        let tagged = matches!(scheme.as_deref(), Some("catmullClark" | "loop"));
-        let authored_level = if tagged {
-            ["primvars:rray:subdivLevel", "rray:subdivLevel", "primvars:arnold:subdiv_iterations"]
-                .iter()
-                .find_map(|&n| self.attr(prim, n).and_then(scalar))
-                .map(|v| v.max(0.0).round() as u32)
-        } else {
-            None
-        };
-        let boundary = self.attr_tok(prim, "interpolateBoundary");
-        let tags = if tagged { self.subd_tags(prim) } else { Tags::default() };
-        let base_key = self.surface_key(prim, inh);
-        let subsets = self.subsets(prim);
-        self.emit_mesh(
-            MeshInput { points, counts, indices, holes, left_handed, authored, uvs, primvars, scheme, authored_level, boundary, tags, base_key, subsets },
-            world,
-            inh,
-            out,
-        );
-    }
-
-    /// Everything after reading a mesh (shared by the USD and scene-layer paths):
+   /// Everything after reading a mesh (shared by the USD and scene-layer paths):
     /// subdivision choice, placement, triangle budget, and queueing for the
     /// parallel build.
     pub(crate) fn emit_mesh(&mut self, m: MeshInput, world: &M4, inh: &Inherit, out: &mut Emit) {
@@ -200,19 +148,6 @@ impl<'s> Ctx<'s> {
             (ratio.log(4.0).round().max(1.0) as u32).min(3)
         });
         level.min(self.subdiv_max)
-    }
-
-    /// Subdivision creases and corners (USD sharpness 10 ≈ infinitely sharp).
-    pub(crate) fn subd_tags(&self, prim: &Prim) -> Tags {
-        let ints = |n: &str| self.attr(prim, n).and_then(int_array).unwrap_or_default();
-        let floats = |n: &str| self.attr(prim, n).and_then(float_array).unwrap_or_default();
-        tags_from(
-            &ints("creaseIndices"),
-            &ints("creaseLengths"),
-            &floats("creaseSharpnesses"),
-            &ints("cornerIndices"),
-            &floats("cornerSharpnesses"),
-        )
     }
 }
 

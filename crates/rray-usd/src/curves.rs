@@ -3,46 +3,6 @@
 use crate::*;
 
 impl<'s> Ctx<'s> {
-    /// UsdGeomBasisCurves → native-basis control vertices (MoonRay/Embree layout).
-    ///
-    /// Vertices are stored once as `[x, y, z, radius]`; pinned phantom points and
-    /// periodic wrap-around vertices are written out so every segment is a window
-    /// of consecutive vertices. Nothing is converted or split here.
-    pub(crate) fn basis_curves(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
-        self.stats.gprims += 1;
-        let t_read = Instant::now();
-        let Some(points) = self.attr(prim, "points").and_then(vec3_array) else { return };
-        let counts = self.attr(prim, "curveVertexCounts").and_then(int_array).unwrap_or_default();
-        if points.is_empty() || counts.is_empty() {
-            return;
-        }
-        let widths = self.attr(prim, "widths").and_then(float_array).unwrap_or_default();
-        let normals = self.attr(prim, "normals").and_then(vec3_array).unwrap_or_default();
-        // Texture coordinates: primvars:st (or a common alias), optionally indexed
-        let st = CURVE_ST_NAMES.iter().find_map(|&name| {
-            let full = format!("primvars:{name}");
-            let mut vals = self.attr(prim, &full).and_then(vec2_array)?;
-            if let Some(idx) = self.attr(prim, &format!("{full}:indices")).and_then(int_array) {
-                vals = idx.iter().filter_map(|&i| vals.get(i as usize).copied()).collect();
-            }
-            let interp = prim.attribute(full.as_str()).get_metadata::<Value>("interpolation").ok().flatten().and_then(|v| tok(&v));
-            Some((vals, interp))
-        });
-        let input = CurveInput {
-            points,
-            counts,
-            curve_type: self.attr_tok(prim, "type"),
-            basis: self.attr_tok(prim, "basis"),
-            wrap: self.attr_tok(prim, "wrap"),
-            widths,
-            normals,
-            st,
-            label: prim.path().to_string(),
-            key: self.surface_key(prim, inh),
-        };
-        self.emit_curves(input, world, inh, out, t_read);
-    }
-
     /// Everything after reading a BasisCurves prim (shared by both import paths).
     pub(crate) fn emit_curves(&mut self, input: CurveInput, world: &M4, inh: &Inherit, out: &mut Emit, t_read: Instant) {
         let CurveInput { points, counts, curve_type, basis, wrap, widths, normals, st, label, key } = input;

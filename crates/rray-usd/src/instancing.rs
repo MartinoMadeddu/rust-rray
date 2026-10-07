@@ -84,17 +84,6 @@ impl<'s> Ctx<'s> {
                 }
                 self.proto_depth -= 1;
             }
-        } else if let Ok(p) = self.stage.prim(path) {
-            self.proto_depth += 1;
-            let id = M4::identity();
-            if include_root {
-                self.walk(&p, &id, &Inherit::default(), 0, &mut emit);
-            } else {
-                for c in p.children().unwrap_or_default() {
-                    self.walk(&c, &id, &Inherit::default(), 0, &mut emit);
-                }
-            }
-            self.proto_depth -= 1;
         }
         let nodes = std::mem::replace(&mut self.tree, saved_tree);
         self.cur_node = saved_cur;
@@ -172,28 +161,6 @@ impl<'s> Ctx<'s> {
             out.instances.push(InstRef { proto: ni.proto, binding, xf: to_rows(&(m * from_rows(&ni.xf))) });
         }
     }
-
-    pub(crate) fn point_instancer(&mut self, prim: &Prim, world: &M4, inh: &Inherit, node: usize, out: &mut Emit) {
-        self.stats.point_instancers += 1;
-        let protos: Vec<String> = prim
-            .relationship("prototypes")
-            .targets()
-            .unwrap_or_default()
-            .iter()
-            .map(|p| p.to_string())
-            .collect();
-        let idx = self.attr(prim, "protoIndices").and_then(int_array).unwrap_or_default();
-        let positions = self.attr(prim, "positions").and_then(vec3_array).unwrap_or_default();
-        let scales = self.attr(prim, "scales").and_then(vec3_array).unwrap_or_default();
-        let orients = self
-            .attr(prim, "orientations")
-            .or_else(|| self.attr(prim, "orientationsf"))
-            .and_then(quat_matrices)
-            .unwrap_or_default();
-        let invisible = !self.attr(prim, "invisibleIds").and_then(int_array).unwrap_or_default().is_empty();
-        self.emit_point_instancer(InstancerInput { protos, idx, positions, scales, orients, invisible }, world, inh, node, out);
-    }
-
     /// Expand a PointInstancer into instances (shared by both import paths).
     pub(crate) fn emit_point_instancer(&mut self, input: InstancerInput, world: &M4, inh: &Inherit, node: usize, out: &mut Emit) {
         let InstancerInput { protos, idx, positions, scales, orients, invisible } = input;

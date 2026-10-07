@@ -25,70 +25,8 @@ pub(crate) fn mtlx_library() -> Option<&'static mtlx::Library> {
     static LIB: OnceLock<Option<mtlx::Library>> = OnceLock::new();
     LIB.get_or_init(|| mtlx::Library::locate().map(|dir| mtlx::Library::load_dir(&dir))).as_ref()
 }
-
-/// A USD attribute value as a graph value (numbers keep the renderer's
-/// 4-component convention; tokens, strings and assets become strings).
-fn graph_value(v: Value) -> Option<mtlx::Value> {
-    match &v {
-        Value::AssetPath(ap) => {
-            if ap.is_empty() {
-                return None;
-            }
-            let p = ap.resolved_path().map(str::to_string).unwrap_or_else(|| ap.asset_path().to_string());
-            return Some(mtlx::Value::String(p));
-        }
-        Value::Token(_) | Value::String(_) => return tok(&v).map(mtlx::Value::String),
-        _ => {}
-    }
-    to_nv(v).map(|nv| mtlx::Value::Floats(nv.to_vec()))
-}
-
 impl<'s> Ctx<'s> {
-    /// The source of a shader input: a connection (followed through NodeGraph
-    /// outputs and interface inputs) or its authored value.
-    pub(crate) fn graph_input(&mut self, g: &mut UsdGraph, prim: &Prim, name: &str, depth: usize) -> Option<mtlx::Input> {
-        if depth > 32 {
-            return None;
-        }
-        if let Some(c) = prim.attribute(name).connections().unwrap_or_default().first() {
-            let target = c.to_string();
-            let (pp, prop) = target.split_once('.')?;
-            let src = self.stage.prim(pp).ok()?;
-            let ty = type_of(&src);
-            if prop.starts_with("inputs:") || ty == "NodeGraph" || ty == "Material" {
-                return self.graph_input(g, &src, prop, depth + 1);
-            }
-            self.graph_node(g, &src, depth + 1);
-            let output = prop.strip_prefix("outputs:").unwrap_or(prop).to_string();
-            return Some(mtlx::Input::Node { node: pp.to_string(), output: Some(output) });
-        }
-        self.attr(prim, name).and_then(graph_value).map(mtlx::Input::Value)
-    }
-
-    /// Add a shader prim (and everything it depends on) to the graph.
-    pub(crate) fn graph_node(&mut self, g: &mut UsdGraph, src: &Prim, depth: usize) {
-        let path = src.path().to_string();
-        if !g.visited.insert(path.clone()) {
-            return;
-        }
-        let id = self.attr_tok(src, "info:id").unwrap_or_default();
-        let (category, ty) = if id.is_empty() { (type_of(src), String::new()) } else { mtlx::split_nodedef(&id) };
-        let mut node = mtlx::Node { category, ty, nodedef: id.starts_with("ND_").then(|| id.clone()), ..mtlx::Node::default() };
-        for prop in src.property_names().unwrap_or_default() {
-            let prop = prop.as_str();
-            let Some(name) = prop.strip_prefix("inputs:") else { continue };
-            if let Some(input) = self.graph_input(g, src, prop, depth + 1) {
-                node.inputs.insert(name.to_string(), input);
-            }
-        }
-        // Color space authored as metadata on the file input
-        if let Some(cs) = src.attribute("inputs:file").get_metadata::<Value>("colorSpace").ok().flatten().and_then(|v| tok(&v)) {
-            node.colorspace.insert("file".to_string(), cs);
-        }
-        g.graph.nodes.insert(path, node);
-    }
-
-    /// Compile a converted graph's bindings (OpenPBR parameter name → source).
+   /// Compile a converted graph's bindings (OpenPBR parameter name → source).
     pub(crate) fn compile_network(&mut self, g: &UsdGraph, bindings: &[(String, mtlx::Input)]) -> Option<ShadingNetwork> {
         if bindings.is_empty() {
             return None;
@@ -117,17 +55,6 @@ impl<'s> Ctx<'s> {
         let has_bsdf = compiled.program.surface.as_ref().is_some_and(|s| s.bsdf.is_some() || s.emission.is_some());
         has_bsdf.then(|| ShadingNetwork::from_program(compiled.program))
     }
-
-    /// Absolute path for an asset (relative paths are relative to the root layer).
-    pub(crate) fn resolve_asset(&self, f: &str) -> String {
-        let p = PathBuf::from(f);
-        if p.is_absolute() {
-            f.to_string()
-        } else {
-            self.base_dir.join(p).to_string_lossy().into_owned()
-        }
-    }
-
     /// A material prim that references a MaterialX document: read the document
     /// with `rray-mtlx`, map its surface shader onto OpenPBR and compile the
     /// graphs feeding it.

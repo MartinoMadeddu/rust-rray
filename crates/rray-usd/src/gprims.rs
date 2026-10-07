@@ -3,33 +3,6 @@
 use crate::*;
 
 impl<'s> Ctx<'s> {
-    pub(crate) fn gprim(&mut self, prim: &Prim, ty: &str, world: &M4, inh: &Inherit, out: &mut Emit) {
-        self.stats.gprims += 1;
-        let axis = self.attr_tok(prim, "axis").unwrap_or_else(|| "Z".into());
-        let axis_m = gprim_axis(&axis);
-        let local: Vec<Geom> = match ty {
-            "Sphere" => {
-                let r = self.attr_f(prim, &["radius"], 1.0) as f32;
-                vec![Geom::Sphere { center: P3::origin(), radius: r }]
-            }
-            "Cube" => cube(self.attr_f(prim, &["size"], 2.0) as f32 * 0.5),
-            "Cylinder" | "Cylinder_1" => {
-                let r = self.attr_f(prim, &["radius", "radiusBottom"], 1.0) as f32;
-                let h = self.attr_f(prim, &["height"], 2.0) as f32;
-                cylinder(r, h)
-            }
-            "Cone" => cone(self.attr_f(prim, &["radius"], 1.0) as f32, self.attr_f(prim, &["height"], 2.0) as f32),
-            "Capsule" | "Capsule_1" => capsule(
-                self.attr_f(prim, &["radius", "radiusBottom"], 0.5) as f32,
-                self.attr_f(prim, &["height"], 1.0) as f32,
-            ),
-            "Plane" => plane(self.attr_f(prim, &["width"], 2.0) as f32, self.attr_f(prim, &["length"], 2.0) as f32),
-            _ => return,
-        };
-        let key = self.surface_key(prim, inh);
-        self.emit_gprim(local, ty == "Sphere", axis_m, key, world, inh, out);
-    }
-
     /// Place and emit a gprim's local geometry (shared by both import paths).
     /// Spheres stay analytic and ignore the axis.
     pub(crate) fn emit_gprim(&mut self, local: Vec<Geom>, sphere: bool, axis_m: M4, key: Option<String>, world: &M4, inh: &Inherit, out: &mut Emit) {

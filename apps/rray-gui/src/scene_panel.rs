@@ -73,6 +73,7 @@ impl App {
 
         ui.add_space(4.0);
         let mut rebuild = false;
+        let mut vis_toggled = false;
         let mut remove = None;
         let mut materials_changed = false;
         let mut texture_for: Option<u32> = None;
@@ -87,7 +88,7 @@ impl App {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if ui.checkbox(&mut obj.visible, "Visible").changed() {
-                            rebuild = true;
+                            vis_toggled = true; // instant: no rebuild
                         }
                         if ui.button("Remove").clicked() {
                             remove = Some(i);
@@ -122,6 +123,8 @@ impl App {
         }
         if rebuild {
             self.request_rebuild(ctx);
+        } else if vis_toggled {
+            self.apply_visibility_now(ctx);
         }
         if materials_changed {
             self.dirty = true; // materials don't need a BVH rebuild
@@ -350,8 +353,9 @@ impl App {
             self.set_usd_material(mi, m);
         }
         if vis_changed {
+            // Instant: hidden geometry is masked, not removed from the BVHs
             self.apply_usd_visibility();
-            self.request_rebuild(ctx);
+            self.apply_visibility_now(ctx);
         }
         if let Some(n) = frame_node {
             if let Some((mn, mx)) = self.usd_subtree_bounds(n) {

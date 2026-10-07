@@ -275,10 +275,39 @@ node keeps its USD type (for nodes without `info:id`) and its texture `file` col
 apertures are kept in double precision in the scene layer, because USD's fallbacks (20.955,
 15.2908) aren't exact in f32 and the field of view derives from them.
 
-**Phase 2c: the scene layer becomes the only path.** Verified bit-identical on the lion, the
-teapot and the Moana island, the scene layer is now the default import in `rray` and the GUI
-(2c-1); `rray -direct-import` keeps the old path for one transition round. 2c-2 removes the direct
-path and its stage readers.
+**Phase 2c: the scene layer is the only path.** Verified bit-identical on the lion, the teapot
+and the Moana island (and checked in the GUI), the scene layer became the default import (2c-1),
+then the direct path was removed (2c-2): the stage walk and its readers for meshes, curves,
+gprims, PointInstancers, materials (UsdShade → MaterialX graphs), lights, the dome, cameras and
+RenderSettings. The USD stage is now read only by the translator (`to_scene.rs`); everything the
+renderer gets is built from the scene layer (`from_scene.rs`, `scene_shading.rs` and the shared
+`emit_*` builders). The functions removed were found by a call-graph reachability check: those
+reachable only from the stage walk.
+
+## Instant visibility (phase 3a)
+
+Visibility in the GUI is a hybrid of masking and rebuilding:
+
+- **Builds include only what's visible.** Plain objects that are hidden aren't passed to the
+  build, and instances whose every part is hidden are left out of the top-level BVH, so hidden
+  geometry costs no top-level memory or build time. (Prims authored invisible, or with `guide` /
+  `proxy` purpose, are never built at all: the importer only lists them in the hierarchy.)
+- **Hiding is instant.** `Scene::instances`, `tlas` and `material_maps` are shared (`Arc`), so
+  `Scene::with_visibility(hidden_objects, usd_maps)` makes a new scene in milliseconds: same
+  geometry, instances and top-level BVH, new material maps and a per-instance **hidden mask**
+  (`instance_hidden`, in top-level leaf order). Closest-hit and shadow traversal skip a masked
+  instance at the top-level leaf, before transforming the ray; hidden parts inside a visible
+  instance are rejected per hit (`HIDDEN` material-map entries).
+- **Showing again is instant** for anything hidden *since* the build (it's still in the scene,
+  only masked). Showing something that was hidden *when the scene was built* starts a background
+  rebuild: `with_visibility` reports it (the scene records which material maps were dropped,
+  `dropped_maps`), and the GUI checks plain objects against `object_ids`.
+- After any rebuild, the GUI applies the current visibility to the new scene, in case toggles
+  happened meanwhile.
+
+Why not keep hidden things in the top-level BVH so that every toggle is instant: an instance
+costs about 200 bytes there (record, transforms, box, BVH nodes), so hiding most of the Moana
+island's 40M instances would keep ~4 GB around for nothing.
 
 ## Instancing at scale
 

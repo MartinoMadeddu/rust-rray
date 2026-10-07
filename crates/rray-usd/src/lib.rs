@@ -14,7 +14,6 @@
 //! | `instancing` | native instances, PointInstancer, prototypes |
 //! | `materials` | material binding, surface shaders → OpenPBR |
 //! | `materialx` | shader graphs → shading networks |
-//! | `usdlux` | UsdLux lights, DomeLight |
 //! | `camera` | cameras, RenderSettings |
 //! | `values` | `sdf::Value` conversions |
 //!
@@ -53,7 +52,6 @@ mod mesh;
 pub mod session;
 mod stage;
 mod types;
-mod usdlux;
 mod values;
 pub mod to_scene;
 mod xform;
@@ -148,7 +146,7 @@ struct ProtoData {
 
 struct Ctx<'s> {
     stage: &'s Stage,
-    /// The scene layer, when importing through it (`UsdOptions::scene_layer`)
+    /// The scene layer everything is built from (`None` only while it's created)
     scene: Option<&'s rray_scene::Scene>,
     /// Load profiling: time in attribute reads (openusd value decoding), and in
     /// mesh / curve translation

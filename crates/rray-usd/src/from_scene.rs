@@ -1,4 +1,4 @@
-//! Import through the scene layer (phase 2b-1): walk an [`rray_scene::Scene`]
+//! Import through the scene layer: walk an [`rray_scene::Scene`]
 //! instead of the USD stage, emitting the same batches as [`Ctx::walk`]. The
 //! readers here fill the same input structs as the USD readers and call the same
 //! `emit_*` functions, so the two paths can only differ in what they read.
@@ -119,7 +119,7 @@ impl<'s> Ctx<'s> {
                 return; // prototypes live below; never draw them directly
             }
             rs::PrimKind::Curves(c) => self.curves_scene(prim, c, t, &world, &inh, out),
-            // Phase 2b-2: lights, the dome, cameras and RenderSettings from the scene layer
+            // Lights, the dome, cameras and RenderSettings
             rs::PrimKind::Light(l) => {
                 if self.proto_depth == 0 {
                     match &l.kind {

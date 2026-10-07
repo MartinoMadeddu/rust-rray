@@ -1,9 +1,6 @@
-//! Phase 2b-2: materials, lights, the dome, cameras and RenderSettings read from the
-//! scene layer (`rray-scene`) instead of the USD stage.
-//!
-//! Each function mirrors its stage counterpart (`materials.rs`, `materialx.rs`,
-//! `usdlux.rs`, `camera.rs`) value for value, so both import paths produce
-//! identical render data; the stage versions go away with the direct path (2c).
+//! Materials, lights, the dome, cameras and RenderSettings, built from the scene
+//! layer (`rray-scene`). (Written as value-for-value mirrors of the former stage
+//! readers, verified bit-identical before those were removed in phase 2c.)
 
 use crate::*;
 use rray_scene as rs;

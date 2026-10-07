@@ -2,39 +2,6 @@
 
 use crate::*;
 
-impl<'s> Ctx<'s> {
-    // ----- transforms ------------------------------------------------------
-
-    pub(crate) fn local_xform(&self, prim: &Prim) -> (M4, bool) {
-        let ops: Vec<String> = match self.attr(prim, "xformOpOrder") {
-            Some(Value::TokenVec(v)) => v.iter().map(|t| t.as_str().to_string()).collect(),
-            Some(Value::StringVec(v)) => v,
-            _ => return (M4::identity(), false),
-        };
-        let mut m = M4::identity();
-        let mut reset = false;
-        for op in &ops {
-            if op == "!resetXformStack!" {
-                reset = true;
-                m = M4::identity();
-                continue;
-            }
-            let (inverse, name) = match op.strip_prefix("!invert!") {
-                Some(n) => (true, n),
-                None => (false, op.as_str()),
-            };
-            let Some(val) = self.attr(prim, name) else { continue };
-            let kind = name.split(':').nth(1).unwrap_or("");
-            let Some(mut om) = op_matrix(kind, val) else { continue };
-            if inverse {
-                om = om.try_inverse().unwrap_or(om);
-            }
-            // Column-vector convention: the first op in xformOpOrder is outermost
-            m *= om;
-        }
-        (m, reset)
-    }
-}
 
 /// gf matrices are row-major with row vectors; nalgebra here uses column vectors.
 pub(crate) fn gf_to_col(m: gf::Matrix4d) -> M4 {
@@ -72,11 +39,6 @@ pub(crate) fn quat_components(v: Value) -> Option<Vec<[f64; 4]>> {
 pub(crate) fn quat_wxyz_matrix(q: [f64; 4]) -> M4 {
     gf_to_col(gf::Matrix4d::from_quat(q))
 }
-
-pub(crate) fn quat_matrices(v: Value) -> Option<Vec<M4>> {
-    Some(quat_components(v)?.into_iter().map(quat_wxyz_matrix).collect())
-}
-
 pub(crate) fn rot_axis(axis: char, deg: f64) -> M4 {
     let a = match axis {
         'X' => Vector3::x_axis(),

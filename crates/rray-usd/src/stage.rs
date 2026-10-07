@@ -44,12 +44,10 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     // Bring Z-up stages into the renderer's Y-up world
     let root = if up_axis.eq_ignore_ascii_case("Z") { rot_axis('X', -90.0) } else { M4::identity() };
 
-    // Scene layer: translate the open stage first (geometry is then built from it)
-    let scene_layer = if opts.scene_layer {
+    // Scene layer: translate the open stage first; everything is then built from it
+    let scene_layer = {
         let so = crate::to_scene::SceneOptions { time, shutter: (0.0, 0.0), import_curves: opts.import_curves };
         Some(crate::to_scene::translate_stage(&stage, path, so)?)
-    } else {
-        None
     };
     let mut ctx = Ctx {
         stage: &stage,
@@ -123,14 +121,6 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
                 continue;
             }
             ctx.walk_scene(sc, &c, &root, &Inherit::default(), 0, &mut emit);
-        }
-    } else {
-        let roots = stage.root_prims().map_err(|e| format!("Can't list root prims: {e}"))?;
-        for name in roots {
-            let p = format!("/{}", name.as_str());
-            if let Ok(prim) = stage.prim(p.as_str()) {
-                ctx.walk(&prim, &root, &Inherit::default(), 0, &mut emit);
-            }
         }
     }
     if ctx.missing_protos > 0 {
@@ -468,11 +458,6 @@ impl<'s> Ctx<'s> {
             other => other,
         }
     }
-
-    pub(crate) fn attr_f(&self, prim: &Prim, names: &[&str], default: f64) -> f64 {
-        names.iter().find_map(|n| self.attr(prim, n).and_then(scalar)).unwrap_or(default)
-    }
-
     pub(crate) fn attr_tok(&self, prim: &Prim, name: &str) -> Option<String> {
         self.attr(prim, name).and_then(|v| tok(&v))
     }
@@ -503,145 +488,10 @@ impl<'s> Ctx<'s> {
             ));
         }
     }
-
-    // ----- hierarchy -------------------------------------------------------
-
-    pub(crate) fn add_node(&mut self, parent: usize, prim: &Prim, type_name: &str) -> usize {
-        let path = prim.path().to_string();
-        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-        self.push_node(parent, name, path, type_name.to_string(), NodeFlags::default())
-    }
-
     pub(crate) fn push_node(&mut self, parent: usize, name: String, path: String, type_name: String, flags: NodeFlags) -> usize {
         let i = self.tree.len();
         self.tree.push(UsdNode { name, path, type_name, parent: Some(parent), children: Vec::new(), flags });
         self.tree[parent].children.push(i);
         i
-    }
-
-    /// List a subtree in the hierarchy without importing anything from it.
-    pub(crate) fn display_subtree(&mut self, prim: &Prim, node: usize) {
-        for c in prim.children().unwrap_or_default() {
-            if self.tree.len() >= MAX_NODES {
-                self.nodes_capped = true;
-                return;
-            }
-            let ty = type_of(&c);
-            let n = self.add_node(node, &c, &ty);
-            self.tree[n].flags = self.tree[node].flags;
-            self.tree[n].flags.display_only = true;
-            self.display_subtree(&c, n);
-        }
-    }
-
-    pub(crate) fn walk(&mut self, prim: &Prim, parent: &M4, inh: &Inherit, parent_node: usize, out: &mut Emit) {
-        if self.aborted {
-            return;
-        }
-        self.stats.prims += 1;
-        let ty = type_of(prim);
-        let node = self.add_node(parent_node, prim, &ty);
-
-        if !prim.is_active().unwrap_or(true) {
-            self.tree[node].flags.inactive = true;
-            return;
-        }
-        if prim.is_abstract().unwrap_or(false) {
-            self.tree[node].flags.display_only = true;
-            return;
-        }
-        if matches!(ty.as_str(), "Material" | "Shader" | "NodeGraph" | "GeomSubset") {
-            self.tree[node].flags.display_only = true;
-            self.display_subtree(prim, node);
-            return;
-        }
-        if self.attr_tok(prim, "visibility").as_deref() == Some("invisible") {
-            self.tree[node].flags.invisible = true;
-            self.display_subtree(prim, node);
-            return;
-        }
-        if matches!(self.attr_tok(prim, "purpose").as_deref(), Some("guide" | "proxy")) {
-            self.tree[node].flags.non_render_purpose = true;
-            self.display_subtree(prim, node);
-            return;
-        }
-
-        let (local, reset) = self.local_xform(prim);
-        let world = if reset { self.root * local } else { parent * local };
-
-        let mut inh = inh.clone();
-        if let Some(m) = binding(prim) {
-            inh.material = Some(m);
-        }
-        // Shadow opacity override (rray's own name first; Arnold's as a fallback)
-        if let Some(v) = ["primvars:rray:opaque", "rray:opaque", "primvars:arnold:opaque"]
-            .iter()
-            .find_map(|&n| self.attr(prim, n).and_then(scalar))
-        {
-            inh.opaque = Some(v != 0.0);
-        }
-
-        // Native instancing: geometry lives under a shared /__Prototype_N
-        if prim.is_instance().unwrap_or(false) {
-            if let Ok(Some(proto)) = prim.prototype() {
-                self.stats.instances += 1;
-                self.tree[node].flags.instance = true;
-                let data = self.prototype_data(&proto.to_string(), false);
-                let map = self.graft(&data, node, NodeFlags { instance_proxy: true, ..NodeFlags::default() });
-                self.emit_instance(&data, &world, &inh, Some(map.as_slice()), node, out);
-                return;
-            }
-        }
-
-        self.cur_node = node;
-        match ty.as_str() {
-            "Mesh" => self.mesh(prim, &world, &inh, out),
-            "Sphere" | "Cube" | "Cylinder" | "Cylinder_1" | "Cone" | "Capsule" | "Capsule_1" | "Plane" => {
-                self.gprim(prim, &ty, &world, &inh, out)
-            }
-            "Points" => self.points(prim, &world, &inh, out),
-            "PointInstancer" => {
-                self.point_instancer(prim, &world, &inh, node, out);
-                return; // prototypes live below; never draw them directly
-            }
-            "DistantLight" | "SphereLight" | "RectLight" | "DiskLight" | "CylinderLight" => {
-                if self.proto_depth == 0 {
-                    self.light(prim, &ty, &world);
-                }
-            }
-            "DomeLight" | "DomeLight_1" => {
-                if self.proto_depth == 0 {
-                    self.dome(prim, &world);
-                }
-            }
-            "Camera" => {
-                if self.proto_depth == 0 {
-                    self.camera(prim, &world);
-                }
-            }
-            "RenderSettings" => self.render_settings(prim),
-            "Skeleton" | "SkelAnimation" => {
-                if !self.skel_warned {
-                    self.skel_warned = true;
-                    self.warnings.push("UsdSkel skinning isn't applied; skinned meshes render in their authored pose".into());
-                }
-            }
-            "BasisCurves" => {
-                if self.import_curves {
-                    self.basis_curves(prim, &world, &inh, out)
-                } else {
-                    *self.skipped.entry("BasisCurves (import disabled)".into()).or_default() += 1;
-                }
-            }
-            "NurbsCurves" | "HermiteCurves" | "NurbsPatch" | "TetMesh" | "Volume" | "PortalLight"
-            | "GeometryLight" => {
-                *self.skipped.entry(ty.clone()).or_default() += 1;
-            }
-            _ => {}
-        }
-
-        for c in prim.children().unwrap_or_default() {
-            self.walk(&c, &world, &inh, node, out);
-        }
     }
 }

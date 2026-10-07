@@ -170,3 +170,12 @@ Each loaded file becomes an object with a visibility toggle, **Remove**, a mater
 | **Last frame** | Mode, size, time, throughput. |
 | **Status / Rendering** | Messages, or a progress bar during a full render. |
 | **Rays** | Camera / bounce / shadow ray counts, and nodes visited, triangles tested and instances entered per ray. See [Ray counters](rendering.md#ray-counters). |
+
+## Visibility
+
+Hiding objects (the object list's **Visible** checkbox, or the USD hierarchy's checkboxes) is
+instant, even on the Moana island: hidden geometry is skipped by rays, nothing is rebuilt.
+Showing it again is instant too, unless it was already hidden when the scene was last built
+(for example hidden before reloading the stage): then the top-level BVH is rebuilt in the
+background to include it. Builds only include visible geometry, so hidden things cost no memory
+there.

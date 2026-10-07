@@ -78,11 +78,18 @@ pub struct Scene {
     pub build_time: Duration,
 
     pub blas: Vec<Arc<Blas>>,
-    /// Instances, in top-level BVH leaf order
-    pub instances: Vec<Instance>,
-    pub tlas: Option<FlatBvh>,
+    /// Instances, in top-level BVH leaf order (shared: visibility changes don't copy them)
+    pub instances: Arc<Vec<Instance>>,
+    pub tlas: Option<Arc<FlatBvh>>,
     /// Per map: part → material slot or HIDDEN
-    pub material_maps: Vec<Vec<u32>>,
+    pub material_maps: Arc<Vec<Vec<u32>>>,
+    /// Per instance (same order as `instances`): skipped by rays. Things hidden *after*
+    /// the build stay in the top-level BVH and are masked here, so hiding and showing
+    /// them again is instant ([`Scene::with_visibility`]). Empty = nothing masked
+    pub instance_hidden: Arc<Vec<bool>>,
+    /// Per material map: fully hidden when the scene was built, so its instances were
+    /// left out of the top-level BVH (showing them needs a rebuild)
+    pub dropped_maps: Arc<Vec<bool>>,
     /// First material slot of the USD material table
     pub usd_slot_base: u32,
     /// USD instanced triangles as seen by rays (every instance counted)
@@ -106,9 +113,11 @@ impl Scene {
             node_count: 0,
             build_time: Duration::ZERO,
             blas: Vec::new(),
-            instances: Vec::new(),
+            instances: Arc::new(Vec::new()),
             tlas: None,
-            material_maps: Vec::new(),
+            material_maps: Arc::new(Vec::new()),
+            instance_hidden: Arc::new(Vec::new()),
+            dropped_maps: Arc::new(Vec::new()),
             usd_slot_base: 0,
             instanced_triangles: 0,
             unique_triangles: 0,
@@ -119,7 +128,7 @@ impl Scene {
 
     /// (top-level BVH bytes, instance record + material map bytes)
     pub fn top_level_memory(&self) -> (usize, usize) {
-        let tlas = self.tlas.as_ref().map_or(0, FlatBvh::memory);
+        let tlas = self.tlas.as_ref().map_or(0, |t| t.memory());
         let inst = self.instances.capacity() * std::mem::size_of::<Instance>()
             + self.material_maps.iter().map(|m| m.capacity() * 4).sum::<usize>();
         (tlas, inst)
@@ -175,9 +184,11 @@ impl Scene {
         // Top level: instances reordered into leaf order, so a leaf's instances are
         // contiguous in memory (entering instances through an index instead measured
         // 5.7× slower on the Moana island: cache misses into the instance array)
-        let tlas = FlatBvh::build(&mut instances);
+        let tlas = FlatBvh::build(&mut instances).map(Arc::new);
         let mut seen = std::collections::HashSet::new();
         let (mut unique, mut nodes) = (0usize, tlas.as_ref().map_or(0, |t| t.node_counts().0));
+        // Instances whose every part was hidden were left out (see `make_instance`)
+        let dropped_maps: Vec<bool> = maps.iter().map(|m| !m.is_empty() && m.iter().all(|&x| x == HIDDEN)).collect();
         for b in &blas {
             if seen.insert(Arc::as_ptr(b)) {
                 unique += b.triangles;
@@ -193,11 +204,78 @@ impl Scene {
             node_count: nodes,
             build_time: t0.elapsed(),
             blas,
-            instances,
+            instances: Arc::new(instances),
             tlas,
-            material_maps: maps,
+            material_maps: Arc::new(maps),
+            instance_hidden: Arc::new(Vec::new()),
+            dropped_maps: Arc::new(dropped_maps),
             unique_triangles: unique,
             ..scene
         }
+    }
+
+    /// The same scene with different visibility, in milliseconds: geometry, instances
+    /// and the top-level BVH are shared, only the material maps and the per-instance
+    /// hidden mask are new. `hidden_objects`: ids of plain objects to hide.
+    /// `usd_maps`: new USD material maps (as given to [`Scene::build`], `HIDDEN` for
+    /// hidden parts), or `None` to keep the current ones.
+    ///
+    /// Also returns whether the requested visibility shows instances that were left out
+    /// of this scene (hidden when it was built): then a rebuild is needed to show them.
+    /// (Plain objects left out are visible from `object_ids`; the caller checks those.)
+    pub fn with_visibility(&self, hidden_objects: &std::collections::HashSet<u32>, usd_maps: Option<Vec<Vec<u32>>>) -> (Scene, bool) {
+        let n_plain = self.usd_slot_base as usize;
+        let base = self.usd_slot_base;
+        let maps: Arc<Vec<Vec<u32>>> = match usd_maps {
+            Some(um) => {
+                let mut m: Vec<Vec<u32>> = self.material_maps[..n_plain.min(self.material_maps.len())].to_vec();
+                m.extend(um.into_iter().map(|v| v.into_iter().map(|x| if x == HIDDEN { HIDDEN } else { x + base }).collect()));
+                Arc::new(m)
+            }
+            None => self.material_maps.clone(),
+        };
+        let map_hidden: Vec<bool> = maps.iter().map(|m| !m.is_empty() && m.iter().all(|&x| x == HIDDEN)).collect();
+        // A map dropped at build time that's no longer fully hidden: its instances aren't
+        // in this scene, so showing them needs a rebuild
+        let needs_rebuild = map_hidden.iter().enumerate().any(|(i, &h)| !h && self.dropped_maps.get(i).copied().unwrap_or(false));
+        let hidden: Vec<bool> = self
+            .instances
+            .par_iter()
+            .map(|i| {
+                if i.id & INSTANCED != 0 {
+                    map_hidden.get(i.map as usize).copied().unwrap_or(false)
+                } else {
+                    hidden_objects.contains(&i.id)
+                }
+            })
+            .collect();
+        let hidden = if hidden.iter().any(|&h| h) { hidden } else { Vec::new() };
+        let scene = Scene {
+            bounds: self.bounds,
+            object_ids: self.object_ids.clone(),
+            triangles: self.triangles,
+            spheres: self.spheres,
+            curves: self.curves,
+            node_count: self.node_count,
+            build_time: std::time::Duration::ZERO,
+            blas: self.blas.clone(),
+            instances: self.instances.clone(),
+            tlas: self.tlas.clone(),
+            material_maps: maps,
+            instance_hidden: Arc::new(hidden),
+            dropped_maps: self.dropped_maps.clone(),
+            usd_slot_base: self.usd_slot_base,
+            instanced_triangles: self.instanced_triangles,
+            unique_triangles: self.unique_triangles,
+            usd_instances: self.usd_instances,
+            usd_prototypes: self.usd_prototypes,
+        };
+        (scene, needs_rebuild)
+    }
+
+    /// Is the instance at `index` (top-level leaf order) hidden?
+    #[inline(always)]
+    pub fn instance_is_hidden(&self, index: u32) -> bool {
+        self.instance_hidden.get(index as usize).copied().unwrap_or(false)
     }
 }

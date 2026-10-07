@@ -125,7 +125,9 @@ pub const INSTANCED: u32 = 1 << 31;
 pub(crate) fn make_instance(blas: &[Arc<Blas>], maps: &[Vec<u32>], b: u32, map: u32, id: u32, xf: Option<Affine>) -> Option<Instance> {
     let (mn, mx) = blas.get(b as usize)?.bounds?;
     if maps.get(map as usize)?.iter().all(|&x| x == HIDDEN) {
-        return None; // fully hidden: not in the TLAS at all
+        // Hidden when the scene is built: not in the top-level BVH at all (no memory or
+        // build time spent on it); showing it later triggers a rebuild
+        return None;
     }
     let Some(xf) = xf else {
         return Some(Instance { blas: b, map, id, identity: true, xf: Affine::identity(), inv: Affine::identity(), aabb: Aabb::with_bounds(mn, mx), node_index: 0 });

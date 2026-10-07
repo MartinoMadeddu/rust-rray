@@ -203,10 +203,6 @@ pub struct UsdOptions {
     pub import_curves: bool,
     /// Releasing the stage after import
     pub release: StageRelease,
-    /// Import through the scene layer (`rray-scene`, the default): translate the
-    /// stage, then build everything from the translated scene. `false` selects the
-    /// old direct import, kept for one transition round (phase 2c removes it)
-    pub scene_layer: bool,
 }
 
 impl Default for UsdOptions {
@@ -219,7 +215,6 @@ impl Default for UsdOptions {
             dome_pole: DomePole::Auto,
             import_curves: true,
             release: StageRelease::Background,
-            scene_layer: true,
         }
     }
 }

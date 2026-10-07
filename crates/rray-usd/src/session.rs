@@ -33,9 +33,6 @@ pub struct SessionOptions {
     pub use_dome: bool,
     /// Releasing the USD stage and import data after loading
     pub release: crate::StageRelease,
-    /// Import through the scene layer (`rray-scene`, the default); `false` = the old
-    /// direct import (transition only)
-    pub scene_layer: bool,
 }
 
 impl Default for SessionOptions {
@@ -48,7 +45,6 @@ impl Default for SessionOptions {
             import_curves: true,
             use_dome: true,
             release: crate::StageRelease::Background,
-            scene_layer: true,
         }
     }
 }
@@ -74,7 +70,7 @@ impl Session {
     pub fn load_usd(path: &Path, opts: &SessionOptions, log: &mut dyn FnMut(&str)) -> Result<Session, String> {
         let t0 = Instant::now();
         render::warm_up();
-        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release, scene_layer: opts.scene_layer })?;
+        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release })?;
         log(&format!(
             "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
             imp.nodes.len().saturating_sub(1),

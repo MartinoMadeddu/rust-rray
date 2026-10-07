@@ -15,8 +15,8 @@ Each run prints a table (render time, Mrays/s, relMSE, nodes per ray, with diffe
 the previous run) and exits with code 1 if a test failed or regressed: relMSE up by more than
 5 % or render time up by more than 10 % (both set in `suite.json`).
 
-A test can reuse another test's reference with `"reference_from"` (for example `lion_direct`,
-the lion imported with `-direct-import`, against `lion`'s reference), to check that two code paths give
+A test can reuse another test's reference with `"reference_from"` (for example the lion
+rendered with a different setting, against `lion`'s reference), to check that two code paths give
 the same image: rray's sampler is deterministic, so identical relMSE means an identical image.
 
 ## What's stored

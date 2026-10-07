@@ -209,7 +209,7 @@ impl App {
         std::thread::spawn(move || {
             // The openusd Stage is !Send: open, traverse and drop it all on this thread
             // Textures are deferred: the viewport doesn't need them, Render loads them on demand
-            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles, subdiv_max_level, dome_pole, import_curves, release: usd::StageRelease::Background, scene_layer: true });
+            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles, subdiv_max_level, dome_pole, import_curves, release: usd::StageRelease::Background });
             let dome = result.as_ref().ok().and_then(|r| r.dome.clone());
             let _ = tx.send(WorkerMsg::UsdLoaded { path, result });
             ctx.request_repaint();
@@ -448,22 +448,12 @@ impl App {
         self.dirty = true;
     }
 
-    /// Rebuild the BVH in the background from all visible objects.
-    pub(crate) fn request_rebuild(&mut self, ctx: &egui::Context) {
-        self.build_gen += 1;
-        let build_gen = self.build_gen;
-        let parts: Vec<_> = self
-            .objects
-            .iter()
-            .filter(|o| o.visible)
-            .map(|o| (o.id, o.blas.clone(), o.xform))
-            .collect();
-        // Instanced geometry: prototypes are reused; only material maps (which also
-        // encode per-prim visibility) and the top-level BVH are rebuilt
-        let instancing = self.usd.as_ref().filter(|u| !u.instances.is_empty()).map(|u| {
-            let eff = effective_visibility(u);
-            let maps = u
-                .bindings
+    /// USD material maps with the hierarchy's current visibility (`HIDDEN` parts).
+    fn usd_visibility_maps(&self) -> Option<Vec<Vec<u32>>> {
+        let u = self.usd.as_ref().filter(|u| !u.instances.is_empty())?;
+        let eff = effective_visibility(u);
+        Some(
+            u.bindings
                 .iter()
                 .map(|b| {
                     b.materials
@@ -472,9 +462,42 @@ impl App {
                         .map(|(&m, &n)| if eff.get(n).copied().unwrap_or(true) { m } else { scene::HIDDEN })
                         .collect()
                 })
-                .collect();
-            scene::InstancingInput { blas: u.blas.clone(), instances: u.instances.clone(), maps }
-        });
+                .collect(),
+        )
+    }
+
+    /// Apply the current visibility (object checkboxes and the USD hierarchy) without
+    /// rebuilding: what's in the scene is masked, which takes milliseconds even with
+    /// millions of instances. Showing something that was hidden when the scene was
+    /// built (so it isn't in it) also starts a background rebuild that includes it.
+    pub(crate) fn apply_visibility_now(&mut self, ctx: &egui::Context) {
+        let hidden: HashSet<u32> = self.objects.iter().filter(|o| !o.visible).map(|o| o.id).collect();
+        let maps = self.usd_visibility_maps();
+        let (scene, instances_missing) = self.scene.with_visibility(&hidden, maps);
+        self.scene = Arc::new(scene);
+        self.dirty = true;
+        let built: HashSet<u32> = self.scene.object_ids.iter().copied().collect();
+        let objects_missing = self.objects.iter().any(|o| o.visible && !built.contains(&o.id));
+        if (instances_missing || objects_missing) && !self.building {
+            self.request_rebuild(ctx);
+        }
+    }
+
+    /// Rebuild the BVH in the background from the visible objects (hidden ones cost no
+    /// memory or build time; showing them later rebuilds again).
+    pub(crate) fn request_rebuild(&mut self, ctx: &egui::Context) {
+        self.build_gen += 1;
+        let build_gen = self.build_gen;
+        let parts: Vec<_> = self.objects.iter().filter(|o| o.visible).map(|o| (o.id, o.blas.clone(), o.xform)).collect();
+        // Instanced geometry: prototypes are reused; only material maps (which also
+        // encode per-prim visibility) and the top-level BVH are rebuilt
+        let maps = self.usd_visibility_maps();
+        let instancing = self
+            .usd
+            .as_ref()
+            .filter(|u| !u.instances.is_empty())
+            .zip(maps)
+            .map(|(u, maps)| scene::InstancingInput { blas: u.blas.clone(), instances: u.instances.clone(), maps });
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         self.building = true;
@@ -690,6 +713,9 @@ impl App {
                         }
                     }
                     self.scene = scene;
+                    // Visibility may have changed while building: apply the current state
+                    // (which rebuilds again only if something shown meanwhile is missing)
+                    self.apply_visibility_now(ctx);
                     if self.frame_on_build {
                         self.frame_on_build = false;
                         self.frame_all();

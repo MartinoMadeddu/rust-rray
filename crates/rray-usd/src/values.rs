@@ -91,26 +91,6 @@ pub(crate) fn float_array(v: Value) -> Option<Vec<f32>> {
         },
     }
 }
-
-/// Any USD value → [f32; 4] (floats broadcast, vec2 → xy, color3/vec3 → xyz1).
-pub(crate) fn to_nv(v: Value) -> Option<Nv> {
-    match v {
-        Value::Float(f) => Some([f; 4]),
-        Value::Double(d) => Some([d as f32; 4]),
-        Value::Int(i) => Some([i as f32; 4]),
-        Value::Bool(b) => Some([if b { 1.0 } else { 0.0 }; 4]),
-        Value::Vec2f(p) => Some([p.x, p.y, 0.0, 0.0]),
-        Value::Vec3f(p) => Some([p.x, p.y, p.z, 1.0]),
-        Value::Vec3d(p) => Some([p.x as f32, p.y as f32, p.z as f32, 1.0]),
-        Value::Vec4f(p) => Some([p.x, p.y, p.z, p.w]),
-        other => match other.coerce_to_kind(ValueKind::Vec3f) {
-            Ok(Value::Vec3f(p)) => Some([p.x, p.y, p.z, 1.0]),
-            Ok(_) => None,
-            Err(_) => None,
-        },
-    }
-}
-
 /// Any numeric USD value or array → (components, values padded to [f32; 4]).
 /// Scalars give one value. `None` for non-numeric values (strings, tokens, …).
 pub(crate) fn numeric_values(v: Value) -> Option<(u8, Vec<[f32; 4]>)> {

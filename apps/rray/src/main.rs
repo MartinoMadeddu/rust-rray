@@ -60,9 +60,6 @@ Options:
                             reflections aren't followed after a diffuse bounce (no reflective
                             caustic fireflies). Also -path-regularization.
     -clamp v                Firefly clamp on indirect light (default 20, 0 = off).
-    -direct-import          Import with the old direct path instead of rray's scene layer (the
-                            default). Kept for one transition round, to compare (images match).
-                            -scene-layer (the default) is still accepted.
     -dump-scene             Translate the stage into rray's scene layer (rray-scene) and print
                             a summary (prims by type, geometry sizes, animated values), then
                             exit without rendering. Honours -frame, -no-curves.
@@ -79,7 +76,6 @@ Options:
 struct Args {
     diff_image: Option<PathBuf>,
     dump_scene: bool,
-    scene_layer: bool,
     input: Option<PathBuf>,
     output: Option<PathBuf>,
     camera: Option<String>,
@@ -115,7 +111,6 @@ fn parse_args() -> Result<Option<Args>, String> {
     let mut a = Args {
         diff_image: None,
         dump_scene: false,
-        scene_layer: true,
         input: None,
         output: None,
         camera: None,
@@ -204,9 +199,8 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-no-curves" => a.import_curves = false,
             "-path-regularisation" | "-path-regularization" => a.regularize = true,
             "-dump-scene" => a.dump_scene = true,
-            // The scene layer is the default import path; -scene-layer stays accepted
-            "-scene-layer" => a.scene_layer = true,
-            "-direct-import" => a.scene_layer = false,
+            // The scene layer is the only import path; the old flag is still accepted
+            "-scene-layer" => {}
             "-legacy-rr" => a.legacy_rr = true,
             "-transmit-shadow" | "-transmit-shadows" => {
                 a.transmit_shadows = match value(&mut it, "-transmit-shadow")?.to_ascii_lowercase().as_str() {
@@ -321,7 +315,6 @@ fn main() -> ExitCode {
         use_dome: args.use_dome,
         // Exits right after writing: never free the stage or import data
         release: rray_usd::StageRelease::Keep,
-        scene_layer: args.scene_layer,
     };
     let session = match Session::load_usd(&input, &opts, &mut log) {
         Ok(s) => s,

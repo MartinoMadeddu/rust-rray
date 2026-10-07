@@ -245,6 +245,10 @@ impl<'a> Tracer<'a> {
             let scene = self.scene;
             tlas.closest(&r, &mut t_max, &mut stats.rt, |first, count, t, c| {
                 for ii in first..first + count {
+                    // Hidden (GUI visibility): skipped before entering the instance
+                    if scene.instance_is_hidden(ii) {
+                        continue;
+                    }
                     let inst = &scene.instances[ii as usize];
                     c.instance_entries += 1;
                     let blas = &scene.blas[inst.blas as usize];
@@ -428,6 +432,9 @@ impl<'a> Tracer<'a> {
         let scene = self.scene;
         tlas.any(&r, max_t, &mut stats.rt, |first, count, c| {
             for ii in first..first + count {
+                if scene.instance_is_hidden(ii) {
+                    continue;
+                }
                 let inst = &scene.instances[ii as usize];
                 c.instance_entries += 1;
                 let blas = &scene.blas[inst.blas as usize];
