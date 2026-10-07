@@ -28,6 +28,10 @@ It comes as two applications on top of one renderer library:
   [Rendering and output](rendering.md).
 - **Scale**: prototypes are stored once and placed by instances in a two-level BVH. Scenes
   with tens of billions of effective triangles render in a few GB of memory.
+- **Scene layer**: USD is translated into `rray-scene`, a USD-shaped, time-sampled scene
+  description with change tracking, which the renderer builds from. See [Architecture](architecture.md).
+- **Motion blur**: camera, transforms and deforming meshes. See [Rendering and output](rendering.md).
+- **GUI**: instant visibility, and `.usda` override-layer export. See [The GUI](gui.md).
 
 ## How this guide is organised
 

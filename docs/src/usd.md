@@ -9,11 +9,11 @@ lists what is translated.
 
 | Feature | Support |
 |---|---|
-| `.usda`, `.usdc`, `.usdz` | ✅ |
-| `upAxis = "Z"` | ✅ The stage is rotated into the renderer's Y-up space. |
+| `.usda`, `.usdc`, `.usdz` | Yes |
+| `upAxis = "Z"` | Yes. The stage is rotated into the renderer's Y-up space. |
 | `metersPerUnit` | Read and shown; scenes aren't rescaled. |
-| Time samples | ✅ Evaluated at the requested frame (`-frame`, **Reload at frame**). |
-| `active = false`, `visibility = invisible`, `purpose = guide / proxy` | ✅ Skipped (shown dimmed in the GUI hierarchy). |
+| Time samples | Yes. Evaluated at the requested frame (`-frame`, **Reload at frame**); with a shutter, sampled across it for motion blur. |
+| `active = false`, `visibility = invisible`, `purpose = guide / proxy` | Yes. Skipped (shown dimmed in the GUI hierarchy). |
 | Composition errors | Reported as import notes. |
 
 ## Transforms
@@ -28,15 +28,15 @@ transform, like an instance. Nothing is baked into world space.
 
 | Prim | Support |
 |---|---|
-| **Mesh** | ✅ N-gons (fan-triangulated), `holeIndices`, `orientation = leftHanded`, normals of any interpolation (vertex, faceVarying, uniform, constant, indexed), UVs from `primvars:st` (or `st0`, `UVMap`, `uv`, `map1`), and every other numeric primvar (see [Primvars](#primvars)). Vertices are shared unless their attributes differ. |
-| **Subdivision** (authored `subdivisionScheme` catmullClark / loop) | ✅ Catmull-Clark refinement with limit-surface projection, a level per mesh, `interpolateBoundary`, creases and corners. See [Subdivision surfaces](#subdivision-surfaces). |
-| **GeomSubset** (`familyName` materialBind) | ✅ Per-face material assignments. |
-| **Sphere** | ✅ Analytic (exact ellipsoids under non-uniform scale). |
-| **Cube, Cylinder, Cone, Capsule, Plane** | ✅ Tessellated. |
-| **Points** | ✅ One sphere per point, radius = width / 2. |
-| **BasisCurves** | ✅ See [Curves](#curves). |
-| NurbsCurves, HermiteCurves, NurbsPatch, TetMesh, Volume | ❌ Skipped (listed in import notes). |
-| UsdSkel | ❌ Skinned meshes render in their authored pose (one import note). |
+| **Mesh** | Yes. N-gons (fan-triangulated), `holeIndices`, `orientation = leftHanded`, normals of any interpolation (vertex, faceVarying, uniform, constant, indexed), UVs from `primvars:st` (or `st0`, `UVMap`, `uv`, `map1`), and every other numeric primvar (see [Primvars](#primvars)). Vertices are shared unless their attributes differ. |
+| **Subdivision** (authored `subdivisionScheme` catmullClark / loop) | Yes. Catmull-Clark refinement with limit-surface projection, a level per mesh, `interpolateBoundary`, creases and corners. See [Subdivision surfaces](#subdivision-surfaces). |
+| **GeomSubset** (`familyName` materialBind) | Yes. Per-face material assignments. |
+| **Sphere** | Yes. Analytic (exact ellipsoids under non-uniform scale). |
+| **Cube, Cylinder, Cone, Capsule, Plane** | Yes. Tessellated. |
+| **Points** | Yes. One sphere per point, radius = width / 2. |
+| **BasisCurves** | Yes. See [Curves](#curves). |
+| NurbsCurves, HermiteCurves, NurbsPatch, TetMesh, Volume | No. Skipped (listed in import notes). |
+| UsdSkel | No. Skinned meshes render in their authored pose (one import note). |
 
 ### Subdivision surfaces
 
@@ -72,9 +72,9 @@ The import notes report how many meshes were subdivided, at which levels, and th
 
 | Attribute | Support |
 |---|---|
-| `interpolateBoundary` | ✅ `edgeAndCorner` (default), `edgeOnly`. `none` is treated as `edgeOnly`. |
-| `creaseIndices`, `creaseLengths`, `creaseSharpnesses` | ✅ Semi-sharp creases: sharpness ≥ 1 is sharp and drops by 1 per level, fractions blend. Per-crease and per-edge sharpness both work. |
-| `cornerIndices`, `cornerSharpnesses` | ✅ |
+| `interpolateBoundary` | Yes. `edgeAndCorner` (default), `edgeOnly`. `none` is treated as `edgeOnly`. |
+| `creaseIndices`, `creaseLengths`, `creaseSharpnesses` | Yes. Semi-sharp creases: sharpness ≥ 1 is sharp and drops by 1 per level, fractions blend. Per-crease and per-edge sharpness both work. |
+| `cornerIndices`, `cornerSharpnesses` | Yes |
 | `faceVaryingLinearInterpolation` | UVs are always refined linearly. |
 | Normals | Computed from the refined surface. Authored normals are ignored, as USD specifies. |
 
@@ -124,12 +124,12 @@ for the layout.
 
 | Attribute | Support |
 |---|---|
-| `type` linear / cubic | ✅ |
-| `basis` bezier, bspline, catmullRom | ✅ Converted exactly to Bézier segments. |
-| `wrap` nonperiodic, periodic, pinned | ✅ Pinned curves get USD's phantom endpoints. |
-| `widths` | ✅ constant, uniform, vertex (interpolated with the curve basis, as USD specifies), varying. Missing widths default to 0.01. |
-| `normals` | ✅ When authored, curves render as **oriented ribbons** (e.g. grass blades). Otherwise they are **ray-facing ribbons** shaded with a rounded normal, reading as round fibres. |
-| `primvars:st` (or `st0`, `uv`, `UVMap`, `map1`) | ✅ Any interpolation, indexed or not. **uniform** / **constant** are stored per curve (e.g. the scalp UV at each hair's root). **vertex** / **varying** are stored per vertex and interpolated along the curve with its basis. Without authored `st`, textures see (position along the curve 0 → 1, position across the fibre). |
+| `type` linear / cubic | Yes |
+| `basis` bezier, bspline, catmullRom | Yes. Converted exactly to Bézier segments. |
+| `wrap` nonperiodic, periodic, pinned | Yes. Pinned curves get USD's phantom endpoints. |
+| `widths` | Yes. constant, uniform, vertex (interpolated with the curve basis, as USD specifies), varying. Missing widths default to 0.01. |
+| `normals` | Yes. When authored, curves render as **oriented ribbons** (e.g. grass blades). Otherwise they are **ray-facing ribbons** shaded with a rounded normal, reading as round fibres. |
+| `primvars:st` (or `st0`, `uv`, `UVMap`, `map1`) | Yes. Any interpolation, indexed or not. **uniform** / **constant** are stored per curve (e.g. the scalp UV at each hair's root). **vertex** / **varying** are stored per vertex and interpolated along the curve with its basis. Without authored `st`, textures see (position along the curve 0 → 1, position across the fibre). |
 
 Curves are currently shaded with OpenPBR. A dedicated hair BSDF (MaterialX `chiang_hair_bsdf`)
 is on the [roadmap](limitations.md).
@@ -138,10 +138,10 @@ is on the [roadmap](limitations.md).
 
 | Feature | Support |
 |---|---|
-| Native instancing (`instanceable = true`) | ✅ Each prototype is stored once; instances reference it. Instance proxies appear in the hierarchy. |
-| **PointInstancer** | ✅ `protoIndices`, `positions`, `orientations`, `scales`. `invisibleIds` is ignored. |
-| Nested instancing | ✅ Flattened into a single level of instances with composed transforms. |
-| Per-instance material inheritance | ✅ Instances of one prototype can inherit different material bindings. |
+| Native instancing (`instanceable = true`) | Yes. Each prototype is stored once; instances reference it. Instance proxies appear in the hierarchy. |
+| **PointInstancer** | Yes. `protoIndices`, `positions`, `orientations`, `scales`. `invisibleIds` is ignored. |
+| Nested instancing | Yes. Flattened into a single level of instances with composed transforms. |
+| Per-instance material inheritance | Yes. Instances of one prototype can inherit different material bindings. |
 
 The render scene is two-level: one BVH per prototype, plus a top-level BVH of instances (see
 [Architecture](architecture.md#the-render-scene)). Very large environments stay cheap: a park
@@ -151,16 +151,16 @@ with 2.9 million instances and 56 billion effective triangles stores 60 million.
 
 | Feature | Support |
 |---|---|
-| `material:binding`, `material:binding:full`, `material:binding:preview` | ✅ Inherited down the hierarchy. |
-| Collection-based bindings | ❌ |
-| `primvars:displayColor` | ✅ Used when nothing is bound. |
-| MaterialX **OpenPBR Surface** (`ND_open_pbr_surface_surfaceshader`) | ✅ All parameters map 1:1. |
-| MaterialX / Autodesk **Standard Surface** | ✅ Converted to OpenPBR. |
-| **UsdPreviewSurface** | ✅ Converted (diffuse, metallic, roughness, IOR, clearcoat, opacity, emission). |
-| **OmniPBR** | ✅ Basic parameters. |
-| MaterialX **closure materials** (`surface` + pbrlib BSDF nodes, `ND_surface`) | ✅ Rendered with a general layered BSDF. See [Materials › Closure materials](materials.md#materialx-closure-materials-layered-bsdf). |
-| Shader graphs (textures, math nodes) | ✅ See [Textures and shader networks](textures.md). |
-| Materials referenced from `.mtlx` files | ✅ Read directly with `rray-mtlx` (USD can't compose `.mtlx` layers without its MaterialX plugin); references in `.usda` root layers. See [`.mtlx` documents](textures.md#mtlx-documents). |
+| `material:binding`, `material:binding:full`, `material:binding:preview` | Yes. Inherited down the hierarchy. |
+| Collection-based bindings | No |
+| `primvars:displayColor` | Yes. Used when nothing is bound. |
+| MaterialX **OpenPBR Surface** (`ND_open_pbr_surface_surfaceshader`) | Yes. All parameters map 1:1. |
+| MaterialX / Autodesk **Standard Surface** | Yes. Converted to OpenPBR. |
+| **UsdPreviewSurface** | Yes. Converted (diffuse, metallic, roughness, IOR, clearcoat, opacity, emission). |
+| **OmniPBR** | Yes. Basic parameters. |
+| MaterialX **closure materials** (`surface` + pbrlib BSDF nodes, `ND_surface`) | Yes. Rendered with a general layered BSDF. See [Materials › Closure materials](materials.md#materialx-closure-materials-layered-bsdf). |
+| Shader graphs (textures, math nodes) | Yes. See [Textures and shader networks](textures.md). |
+| Materials referenced from `.mtlx` files | Yes. Read directly with `rray-mtlx` (USD can't compose `.mtlx` layers without its MaterialX plugin); references in `.usda` root layers. See [`.mtlx` documents](textures.md#mtlx-documents). |
 | Other shader ids (e.g. renderer-specific) | Fall back to UsdPreviewSurface-style inputs, or the default material. |
 
 See [Materials](materials.md) for how each is mapped.
@@ -171,24 +171,24 @@ All UsdLux light types except mesh and portal lights. See [Lights](lights.md).
 
 | Light | Support |
 |---|---|
-| DistantLight, SphereLight, RectLight, DiskLight, CylinderLight | ✅ |
-| DomeLight, DomeLight_1 | ✅ As the environment map. |
-| `treatAsPoint` spheres | ✅ Point lights. |
-| ShapingAPI (cone, softness, focus) | ✅ |
-| GeometryLight / MeshLight, PortalLight | ❌ |
-| RectLight textures | ❌ Constant color (listed in import notes). |
+| DistantLight, SphereLight, RectLight, DiskLight, CylinderLight | Yes |
+| DomeLight, DomeLight_1 | Yes. As the environment map. |
+| `treatAsPoint` spheres | Yes. Point lights. |
+| ShapingAPI (cone, softness, focus) | Yes |
+| GeometryLight / MeshLight, PortalLight | No |
+| RectLight textures | No. Constant color (listed in import notes). |
 
 ## Cameras
 
 | Attribute | Support |
 |---|---|
-| Transform | ✅ Full basis, roll included. |
-| `focalLength`, `horizontalAperture`, `verticalAperture` | ✅ |
-| `horizontalApertureOffset`, `verticalApertureOffset` | ✅ |
+| Transform | Yes. Full basis, roll included. |
+| `focalLength`, `horizontalAperture`, `verticalAperture` | Yes |
+| `horizontalApertureOffset`, `verticalApertureOffset` | Yes |
 | Aspect conform | USD's default **expandAperture**: when the image aspect differs from the film back, the aperture grows to fit. |
 | `clippingRange` | Read, not applied. |
-| `focusDistance`, `fStop` (depth of field) | ❌ |
-| Motion blur | ❌ |
+| `focusDistance`, `fStop` (depth of field) | No |
+| Motion blur (`shutter:open` / `shutter:close`) | Yes. Camera, transforms and deforming meshes. |
 
 `rray` renders through the camera named by `-camera`, else the RenderSettings camera, else the
 first camera on the stage.
@@ -197,10 +197,21 @@ first camera on the stage.
 
 | Attribute | Support |
 |---|---|
-| `resolution` | ✅ Default image size for `rray`. |
-| `camera` relationship | ✅ Default camera for `rray`. |
-| Stage metadata `renderSettingsPrimPath` | ✅ Picks which RenderSettings prim to use. |
-| RenderProduct / RenderVar (AOVs) | ❌ Planned with AOV output. |
+| `resolution` | Yes. Default image size (`rray` and the GUI). |
+| `camera` relationship | Yes. Default camera (`rray` and the GUI). |
+| Stage metadata `renderSettingsPrimPath` | Yes. Picks which RenderSettings prim to use. |
+| RenderProduct / RenderVar (AOVs) | No. Planned with AOV output. |
+
+RenderSettings can also carry rray's own settings as `rray:*` attributes (`samplesPerPixel`,
+`maxBounces`, `sampler`, `pixelFilter`, …), as written by the GUI's *Export layer…*; both the
+GUI and `rray` apply them (see [Render settings from the stage](cli.md#render-settings-from-the-stage)).
+
+## Time samples and motion blur
+
+The stage is first translated into rray's scene layer, keeping the time samples a shutter needs
+(see [Architecture](architecture.md#scene-layer-rray-scene)). With a shutter (the render
+camera's `shutter:open` / `shutter:close`), animated transforms, cameras and mesh points give
+motion blur; see [Rendering and output](rendering.md#motion-blur).
 
 ## Memory guard
 

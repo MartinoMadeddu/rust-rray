@@ -46,18 +46,21 @@ documents) would be a sibling of `rray-usd`.
 
 ## `rray-usd` modules
 
-| Module | Translates |
+| Module | Role |
 |---|---|
-| `stage.rs` | Entry point (`load`), traversal, the hierarchy tree, the import result |
-| `xform.rs` | xformOps, matrices, placement |
-| `mesh.rs` | Meshes, subdivision, normals / UV primvars, GeomSubsets |
+| `stage.rs` | Entry point (`load`): translate → walk → assemble the import result |
+| `to_scene.rs` | USD stage → scene layer (`rray-scene`); the only code reading the stage |
+| `from_scene.rs` | Scene-layer walk: transforms, motion keys, visibility, bindings, the hierarchy tree |
+| `xform.rs` | xformOps, matrices, placement, quaternions |
+| `mesh.rs` | Meshes, subdivision, normals / UV primvars, GeomSubsets, deformation keys |
 | `curves.rs` | BasisCurves |
 | `gprims.rs` | Sphere, Cube, Cylinder, Cone, Capsule, Plane, Points |
 | `instancing.rs` | Native instances, PointInstancer, prototypes |
-| `materials.rs` | Bindings and surface shaders → OpenPBR |
-| `materialx.rs` | UsdShade graphs → `rray-mtlx` graphs → compiled programs; materials referencing `.mtlx` documents |
-| `usdlux.rs` | UsdLux lights, DomeLight |
-| `camera.rs` | Cameras, RenderSettings, USD camera → `View` |
+| `scene_materials.rs` | Captured networks → OpenPBR parameters and shading networks |
+| `scene_lights.rs` | UsdLux lights, DomeLight |
+| `camera.rs` | Cameras, RenderSettings (`rray:*`), USD camera → `View` |
+| `materials.rs` / `materialx.rs` | Material keys and sources; MaterialX documents and compilation |
+| `export.rs` | `.usda` override-layer export |
 | `values.rs` | `sdf::Value` conversions |
 | `session.rs` | Headless load + render, used by the CLI |
 

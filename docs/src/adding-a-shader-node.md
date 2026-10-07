@@ -59,7 +59,7 @@ and reported, and the parameter keeps its constant value.
 |---|---|
 | A material lobe or OpenPBR feature | `rray-render/src/shading/openpbr.rs` (lobe stack), plus a lobe module next to `microfacet.rs` |
 | Per-hit data for shader nodes (position, normal, …) | `rray_shade::Context`, filled by the renderer in `rray-render/src/shading/network.rs` |
-| A light type | `rray-render/src/lights/shapes.rs` (sampling, pdf, intersection), `lights/mod.rs` (bounds, emission), `rray-usd/src/usdlux.rs` (import) |
+| A light type | `rray-render/src/lights/shapes.rs` (sampling, pdf, intersection), `lights/mod.rs` (bounds, emission), `rray-usd/src/to_scene.rs` (capture) and `rray-usd/src/scene_lights.rs` (import) |
 | A geometry type | `rray-render/src/geom/` (primitive storage + `Blas::intersect` / `surface`), then its USD translator in `rray-usd` |
 | A USD attribute | The matching `rray-usd` module; shared helpers are in `values.rs` and `xform.rs` |
 | A render setting | `rray-render/src/render/settings.rs`, then the GUI (`settings_panel.rs`) and CLI (`apps/rray/src/main.rs`) |

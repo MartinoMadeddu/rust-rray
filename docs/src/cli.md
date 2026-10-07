@@ -54,6 +54,13 @@ cargo install --path apps/rray
 | `-bucket n` | Bucket size in pixels. Buckets render in a spiral from the centre. | `32` |
 | `-threads n` | Number of render threads. | all cores |
 
+### Motion blur
+
+| Option | Meaning | Default |
+|---|---|---|
+| `-shutter OPEN CLOSE` | Shutter in frames relative to the current one (e.g. `-0.25 0.25`) | the render camera's `shutter:open` / `close` |
+| `-no-motion-blur` | Render an instant | off |
+
 ### Scene translation
 
 | Option | Description | Default |

@@ -10,7 +10,10 @@
 | Materials | Generalized-Schlick transmission isn't supported; subsurface renders as diffuse; transmission scattering is ignored; no bump / height maps yet (normal maps are supported); anisotropy direction doesn't follow UV tangents yet. |
 | Ray offsets | Secondary rays start a fixed, scene-scaled distance off the surface. The robust offset of Wächter & Binder 2019 needs hit points reconstructed from barycentrics, planned together. |
 | Lights | No mesh or portal lights, RectLight textures, IES profiles or light linking. Transmissive shadows ignore refraction; sharp refractive caustics need a dedicated technique (manifold next-event estimation, planned). |
-| Camera | No depth of field or motion blur; clipping range isn't applied. |
+| Camera | No depth of field; clipping range isn't applied. |
+| Motion blur | Camera, transforms and deforming meshes only: not yet `velocities`, animated PointInstancer arrays or deforming curves. Transforms interpolate linearly (large rotations between samples shear slightly). Motion blur is in `rray`; the GUI renders instants. |
+| Scene layer | Prims under `over` (undefined) prims are traversed, unlike USD's default. Ptex textures aren't supported. |
+| GUI export | Material edits are written for `open_pbr_surface`, `standard_surface` and `UsdPreviewSurface` shaders only (not `.mtlx`-defined or other renderers' shaders). |
 | Output | Beauty only: no AOVs, no denoising. |
 | Rendering | Single-pass: no progressive or adaptive sampling yet. |
 | GUI | Scene management isn't shared with the headless `Session` yet. |
@@ -26,6 +29,9 @@ Roughly in the order planned:
 3. **Denoising** with Intel Open Image Denoise, using the albedo and normal AOVs.
 4. **Bump and height maps**, and anisotropy along UV tangents.
 5. **Progressive and adaptive rendering**, with Z++ temporal sample ordering across passes.
-6. **Displacement** on top of subdivision, then **motion blur**.
-7. **GUI on the shared `Session`**, then **incremental sync** for fast animation scrubbing.
-8. **More lights**: textured rect lights, IES profiles, mesh lights, light linking.
+6. **Motion blur, remaining**: `velocities`, animated PointInstancer arrays, deforming curves.
+7. **Displacement** on top of subdivision.
+8. **Incremental edits through the scene layer**: material edits recompiling one network
+   (parked), streaming meshes out of the scene layer to lower peak memory; GUI on the shared
+   `Session`.
+9. **More lights**: textured rect lights, IES profiles, mesh lights, light linking.
