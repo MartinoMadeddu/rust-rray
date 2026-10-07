@@ -5,6 +5,7 @@ edition.workspace = true
 description = "OpenUSD translation for the rray renderer"
 
 [dependencies]
+rray-scene.workspace = true
 rustc-hash.workspace = true
 rray-mtlx.workspace = true
 rray-shade.workspace = true

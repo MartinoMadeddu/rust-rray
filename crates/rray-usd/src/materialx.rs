@@ -16,7 +16,7 @@ use crate::*;
 #[derive(Default)]
 pub(crate) struct UsdGraph {
     pub(crate) graph: mtlx::Graph,
-    visited: HashSet<String>,
+    pub(crate) visited: HashSet<String>,
 }
 
 /// MaterialX's node libraries, loaded once (from `RRAY_MTLX_LIBRARIES` or the

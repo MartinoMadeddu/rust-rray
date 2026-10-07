@@ -43,20 +43,24 @@ use rray_render::texturing::{self, Texture, TextureKey};
 
 mod camera;
 mod curves;
+mod from_scene;
 mod gprims;
 mod instancing;
 mod materials;
 mod materialx;
+mod scene_shading;
 mod mesh;
 pub mod session;
 mod stage;
 mod types;
 mod usdlux;
 mod values;
+pub mod to_scene;
 mod xform;
 
 pub use camera::view_from_usd;
 pub use stage::load;
+pub use to_scene::{translate as translate_to_scene, SceneOptions, Translated};
 pub use types::*;
 
 // Crate-internal helpers, visible to every module through `use crate::*`
@@ -144,6 +148,8 @@ struct ProtoData {
 
 struct Ctx<'s> {
     stage: &'s Stage,
+    /// The scene layer, when importing through it (`UsdOptions::scene_layer`)
+    scene: Option<&'s rray_scene::Scene>,
     /// Load profiling: time in attribute reads (openusd value decoding), and in
     /// mesh / curve translation
     t_attr: std::cell::Cell<std::time::Duration>,
@@ -180,6 +186,8 @@ struct Ctx<'s> {
     cur_node: usize,
     nodes_capped: bool,
     proto_depth: usize,
+    /// Scene-layer import: prototypes asked for that the scene layer doesn't hold
+    missing_protos: usize,
     lights: Vec<LightDesc>,
     cameras: Vec<UsdCamera>,
     dome: Option<DomeInfo>,

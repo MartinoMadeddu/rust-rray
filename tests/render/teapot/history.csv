@@ -1,0 +1,3 @@
+timestamp,commit,dirty,note,status,render_s,total_s,mrays_per_s,rmse,relmse,relmse_x_time,mean,reference_mean,nodes_per_ray,tri_tests_per_ray,instances_per_ray,import_s,scene_build_s,load_total_s
+20261006-163503,cb47e54,True,,ok,10.6,10.9,15.55,0.021633,3.6e-05,0.0004,0.820643,0.82063,8.8,2.2,1.17,0.13,0.0,0.26
+20261006-225526,cb47e54,True,,ok,8.6,8.9,19.3,0.021633,3.6e-05,0.0003,0.820643,0.82063,8.8,2.2,1.17,0.11,0.0,0.26

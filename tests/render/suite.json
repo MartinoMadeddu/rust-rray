@@ -12,6 +12,13 @@
       "reference_spp": 2048,
       "args": ["-path-regularisation", "-dome-pole y"]
     },
+    { "name": "lion_dr",
+      "reference_from": "lion",
+      "scene": "/Users/martinomadeddu/Documents/personalProjects/test_scenes/Lion/lion.usda",
+      "size": [1920, 1080],
+      "spp": 64,
+      "args": ["-path-regularisation", "-dome-pole y", "-direct-import"] 
+    },
     {
       "name": "teapot",
       "scene": "/Users/martinomadeddu/Documents/personalProjects/test_scenes/MaterialXTeapotLion-1.0/Teapot/teapot.usda",
@@ -28,6 +35,16 @@
       "spp": 24,
       "reference_spp": 128,
       "args": ["-subd-max 1"]
+    },
+    {
+      "name": "island_dr",
+      "reference_from": "island",
+      "scene": "/Users/martinomadeddu/Documents/personalProjects/test_scenes/island/usd/island.usda",
+      "camera": "/island/cam/shotCam",
+      "size": [1280, 720],
+      "spp": 24,
+      "reference_spp": 128,
+      "args": ["-subd-max 1", "-direct-import"]
     }
   ]
 }

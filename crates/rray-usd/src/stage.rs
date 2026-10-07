@@ -44,8 +44,16 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     // Bring Z-up stages into the renderer's Y-up world
     let root = if up_axis.eq_ignore_ascii_case("Z") { rot_axis('X', -90.0) } else { M4::identity() };
 
+    // Scene layer: translate the open stage first (geometry is then built from it)
+    let scene_layer = if opts.scene_layer {
+        let so = crate::to_scene::SceneOptions { time, shutter: (0.0, 0.0), import_curves: opts.import_curves };
+        Some(crate::to_scene::translate_stage(&stage, path, so)?)
+    } else {
+        None
+    };
     let mut ctx = Ctx {
         stage: &stage,
+        scene: scene_layer.as_ref().map(|t| &t.scene),
         t_attr: std::cell::Cell::new(std::time::Duration::ZERO),
         t_mesh: std::time::Duration::ZERO,
         t_mesh_build: std::time::Duration::ZERO,
@@ -76,6 +84,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         cur_node: 0,
         nodes_capped: false,
         proto_depth: 0,
+        missing_protos: 0,
         lights: Vec::new(),
         cameras: Vec::new(),
         dome: None,
@@ -100,12 +109,33 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
 
     let mut emit = Emit::default();
     let t_walk0 = Instant::now();
-    let roots = stage.root_prims().map_err(|e| format!("Can't list root prims: {e}"))?;
-    for name in roots {
-        let p = format!("/{}", name.as_str());
-        if let Ok(prim) = stage.prim(p.as_str()) {
-            ctx.walk(&prim, &root, &Inherit::default(), 0, &mut emit);
+    if let Some(sc) = ctx.scene {
+        // Through the scene layer
+        if let Some(t) = &scene_layer {
+            ctx.warnings.push(format!("Scene layer: translated in {:.2} s ({} prims)", t.seconds, sc.len()));
+            ctx.warnings.extend(t.warnings.iter().cloned());
         }
+        // Native-instance prototypes (`/__Prototype_N`) are root prims in the scene
+        // layer but not part of the stage's root list: reached only through instances
+        let root_path = rray_scene::Path::root();
+        for c in sc.children(&root_path).to_vec() {
+            if c.name().starts_with("__Prototype") {
+                continue;
+            }
+            ctx.walk_scene(sc, &c, &root, &Inherit::default(), 0, &mut emit);
+        }
+    } else {
+        let roots = stage.root_prims().map_err(|e| format!("Can't list root prims: {e}"))?;
+        for name in roots {
+            let p = format!("/{}", name.as_str());
+            if let Ok(prim) = stage.prim(p.as_str()) {
+                ctx.walk(&prim, &root, &Inherit::default(), 0, &mut emit);
+            }
+        }
+    }
+    if ctx.missing_protos > 0 {
+        let n = ctx.missing_protos;
+        ctx.warnings.push(format!("Scene layer: {n} prototype(s) requested but not translated (first ones listed above)"));
     }
     // Build the meshes still queued (in parallel), then swap every placeholder for its
     // finished part, in traversal order
@@ -374,9 +404,17 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let t_ctx = Instant::now();
     let how = match release {
         StageRelease::Keep => {
-            // Headless: the process exits soon; skip freeing entirely
+            // Headless: the process exits soon; skip freeing the stage. The scene layer
+            // is a different matter: it's several GB on large scenes (raw points,
+            // topology, primvars, instancer arrays) and nothing needs it once the render
+            // structures are built, so free it now, on another thread, so it doesn't
+            // stay resident through the render (keeping it got rray killed for lack of
+            // memory on the Moana island)
             std::mem::forget(ctx);
             std::mem::forget(stage);
+            if let Some(t) = scene_layer {
+                std::thread::spawn(move || drop(t));
+            }
             "kept until exit"
         }
         StageRelease::Background => {
@@ -384,6 +422,10 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             // on the Moana island) is parked until this thread exits
             drop(ctx);
             PARKED.with(|p| p.borrow_mut().push(stage));
+            // The scene layer is plain data: free it on another thread
+            if let Some(t) = scene_layer {
+                std::thread::spawn(move || drop(t));
+            }
             "freed when the loading thread ends"
         }
     };

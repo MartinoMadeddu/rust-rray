@@ -9,7 +9,11 @@ impl<'s> Ctx<'s> {
     pub(crate) fn material_key(&mut self, mat_path: &str) -> String {
         let key = format!("mat:{mat_path}");
         if !self.materials.contains_key(&key) {
-            let (mat, net) = self.resolve_material(mat_path);
+            // Through the scene layer: its captured network (phase 2b-2)
+            let (mat, net) = match self.scene {
+                Some(sc) => self.resolve_material_scene(sc, mat_path),
+                None => self.resolve_material(mat_path),
+            };
             let name = mat_path.rsplit('/').next().unwrap_or(mat_path).to_string();
             self.materials.insert(key.clone(), (name, mat));
             if let Some(net) = net {

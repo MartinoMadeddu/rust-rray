@@ -1,0 +1,351 @@
+//! Import through the scene layer (phase 2b-1): walk an [`rray_scene::Scene`]
+//! instead of the USD stage, emitting the same batches as [`Ctx::walk`]. The
+//! readers here fill the same input structs as the USD readers and call the same
+//! `emit_*` functions, so the two paths can only differ in what they read.
+//!
+//! Lights, the dome, cameras and render settings still read from the stage (at
+//! the scene layer's transform), as do materials; they move in phase 2b-2.
+
+use std::time::Instant;
+
+use rray_render::geom::subdiv::Tags;
+use rray_scene as rs;
+
+use crate::curves::{CurveInput, CURVE_ST_NAMES};
+use crate::gprims::{capsule, cone, cube, cylinder, gprim_axis, plane};
+use crate::instancing::InstancerInput;
+use crate::mesh::{normals_interp, primvar_interp, tags_from, texcoord_interp, MeshInput, MeshPrimvar, PRIMVAR_SKIP, TEXCOORD_NAMES};
+use crate::*;
+
+/// USD row-vector `Mat4d` → nalgebra column-vector matrix.
+fn m4_from(m: &rs::Mat4d) -> M4 {
+    M4::from_fn(|r, c| m.0[c][r])
+}
+
+fn interp_token(i: Option<rs::Interpolation>) -> Option<&'static str> {
+    i.map(|i| match i {
+        rs::Interpolation::Constant => "constant",
+        rs::Interpolation::Uniform => "uniform",
+        rs::Interpolation::Varying => "varying",
+        rs::Interpolation::Vertex => "vertex",
+        rs::Interpolation::FaceVarying => "faceVarying",
+    })
+}
+
+/// Primvar values as (components, 4-wide values).
+fn nv(v: &rs::PrimvarValues) -> (u8, Vec<[f32; 4]>) {
+    match v {
+        rs::PrimvarValues::Float(x) => (1, x.iter().map(|&a| [a, 0.0, 0.0, 0.0]).collect()),
+        rs::PrimvarValues::Float2(x) => (2, x.iter().map(|a| [a[0], a[1], 0.0, 0.0]).collect()),
+        rs::PrimvarValues::Float3(x) => (3, x.iter().map(|a| [a[0], a[1], a[2], 0.0]).collect()),
+        rs::PrimvarValues::Float4(x) => (4, x.clone()),
+        rs::PrimvarValues::Int(x) => (1, x.iter().map(|&a| [a as f32, 0.0, 0.0, 0.0]).collect()),
+    }
+}
+
+/// A primvar's values at `t`, raw (as authored, indices not applied).
+fn raw(pv: &rs::Primvar, t: f64) -> Option<(u8, Vec<[f32; 4]>)> {
+    pv.values.at(t).map(|v| nv(&v))
+}
+
+/// A primvar's values at `t`, with its indices applied.
+fn indexed(pv: &rs::Primvar, t: f64) -> Option<(u8, Vec<[f32; 4]>)> {
+    let (dims, vals) = raw(pv, t)?;
+    Some(match &pv.indices {
+        Some(idx) => (dims, idx.iter().filter_map(|&i| vals.get(i as usize).copied()).collect()),
+        None => (dims, vals),
+    })
+}
+
+fn find<'a>(pvs: &'a [rs::Primvar], name: &str) -> Option<&'a rs::Primvar> {
+    pvs.iter().find(|p| p.name == name)
+}
+
+impl<'s> Ctx<'s> {
+    /// The scene-layer counterpart of [`Ctx::walk`].
+    pub(crate) fn walk_scene(&mut self, sc: &rs::Scene, path: &rs::Path, parent: &M4, inh: &Inherit, parent_node: usize, out: &mut Emit) {
+        if self.aborted {
+            return;
+        }
+        let Some(prim) = sc.get(path) else { return };
+        self.stats.prims += 1;
+        let t = sc.time().time;
+        let ty = prim.type_name.clone();
+        let node = self.push_node(parent_node, path.name().to_string(), path.as_str().to_string(), ty.clone(), NodeFlags::default());
+
+        // (Inactive and abstract prims, shaders and subsets aren't in the scene layer)
+        if let rs::PrimKind::Material(_) = prim.kind {
+            self.tree[node].flags.display_only = true;
+            return;
+        }
+        if !prim.visible_at(t) {
+            self.tree[node].flags.invisible = true;
+            self.display_scene_subtree(sc, path, node);
+            return;
+        }
+        if matches!(prim.purpose, rs::Purpose::Guide | rs::Purpose::Proxy) {
+            self.tree[node].flags.non_render_purpose = true;
+            self.display_scene_subtree(sc, path, node);
+            return;
+        }
+
+        let local = m4_from(&prim.local_xform_at(t));
+        let world = if prim.reset_xform_stack { self.root * local } else { parent * local };
+        let mut inh = inh.clone();
+        if let Some(m) = &prim.material_binding {
+            inh.material = Some(m.as_str().to_string());
+        }
+        if let Some(o) = prim.opaque {
+            inh.opaque = Some(o);
+        }
+
+        // Native instancing: the prototype's subtree is translated once
+        if let rs::PrimKind::Instance { prototype } = &prim.kind {
+            self.stats.instances += 1;
+            self.tree[node].flags.instance = true;
+            let data = self.prototype_data(prototype.as_str(), false);
+            let map = self.graft(&data, node, NodeFlags { instance_proxy: true, ..NodeFlags::default() });
+            self.emit_instance(&data, &world, &inh, Some(map.as_slice()), node, out);
+            return;
+        }
+
+        self.cur_node = node;
+        match &prim.kind {
+            rs::PrimKind::Mesh(m) => self.mesh_scene(m, t, &world, &inh, out),
+            rs::PrimKind::Gprim(g) => self.gprim_scene(prim, g, t, &world, &inh, out),
+            rs::PrimKind::Points(p) => self.points_scene(p, t, &world, &inh, out),
+            rs::PrimKind::Instancer(i) => {
+                self.instancer_scene(i, t, &world, &inh, node, out);
+                return; // prototypes live below; never draw them directly
+            }
+            rs::PrimKind::Curves(c) => self.curves_scene(prim, c, t, &world, &inh, out),
+            // Phase 2b-2: lights, the dome, cameras and RenderSettings from the scene layer
+            rs::PrimKind::Light(l) => {
+                if self.proto_depth == 0 {
+                    match &l.kind {
+                        rs::LightKind::Dome { .. } => self.dome_scene(&prim.type_name, l, &world, t),
+                        _ => self.light_scene(path.as_str(), l, &world, t),
+                    }
+                }
+            }
+            rs::PrimKind::Camera(c) => {
+                if self.proto_depth == 0 {
+                    self.camera_scene(path.as_str(), c, &world, t);
+                }
+            }
+            rs::PrimKind::RenderSettings(r) => self.render_settings_scene(path.as_str(), r),
+            _ => match ty.as_str() {
+                "BasisCurves" => *self.skipped.entry("BasisCurves (import disabled)".into()).or_default() += 1,
+                "Skeleton" | "SkelAnimation" => {
+                    if !self.skel_warned {
+                        self.skel_warned = true;
+                        self.warnings.push("UsdSkel skinning isn't applied; skinned meshes render in their authored pose".into());
+                    }
+                }
+                "NurbsCurves" | "HermiteCurves" | "NurbsPatch" | "TetMesh" | "Volume" | "PortalLight" | "GeometryLight" => {
+                    *self.skipped.entry(ty.clone()).or_default() += 1;
+                }
+                _ => {}
+            },
+        }
+
+        for c in sc.children(path) {
+            self.walk_scene(sc, c, &world, &inh, node, out);
+        }
+    }
+
+    /// List a scene-layer subtree in the hierarchy without importing it.
+    fn display_scene_subtree(&mut self, sc: &rs::Scene, path: &rs::Path, node: usize) {
+        for c in sc.children(path) {
+            if self.tree.len() >= MAX_NODES {
+                self.nodes_capped = true;
+                return;
+            }
+            let ty = sc.get(c).map(|p| p.type_name.clone()).unwrap_or_default();
+            let n = self.push_node(node, c.name().to_string(), c.as_str().to_string(), ty, NodeFlags::default());
+            self.tree[n].flags = self.tree[node].flags;
+            self.tree[n].flags.display_only = true;
+            self.display_scene_subtree(sc, c, n);
+        }
+    }
+
+    /// Material key for a prim: its inherited binding, else its displayColor.
+    fn surface_key_scene(&mut self, primvars: &[rs::Primvar], t: f64, inh: &Inherit) -> Option<String> {
+        if let Some(m) = &inh.material {
+            let m = m.clone();
+            return Some(self.material_key(&m));
+        }
+        let (dims, vals) = raw(find(primvars, "displayColor")?, t)?;
+        let c = vals.first().filter(|_| dims >= 3)?;
+        Some(self.color_key([c[0], c[1], c[2]]))
+    }
+
+    fn mesh_scene(&mut self, m: &rs::Mesh, t: f64, world: &M4, inh: &Inherit, out: &mut Emit) {
+        let t0 = Instant::now();
+        self.stats.meshes += 1;
+        let Some(points) = m.points.at(t) else { return };
+        let counts: Vec<i64> = m.face_vertex_counts.iter().map(|&c| c as i64).collect();
+        let indices: Vec<i64> = m.face_vertex_indices.iter().map(|&i| i as i64).collect();
+        if points.is_empty() || indices.is_empty() || counts.is_empty() {
+            self.t_mesh += t0.elapsed();
+            return;
+        }
+        let (n_points, n_fv, n_faces) = (points.len(), indices.len(), counts.len());
+        let holes = m.hole_indices.iter().map(|&i| i as usize).collect();
+        let authored = m.normals.as_ref().and_then(|pv| {
+            let (dims, v) = indexed(pv, t)?;
+            if dims != 3 {
+                return None;
+            }
+            let vals: Vec<[f32; 3]> = v.iter().map(|x| [x[0], x[1], x[2]]).collect();
+            let i = normals_interp(interp_token(pv.interpolation), vals.len(), n_points, n_fv, n_faces)?;
+            Some((vals, i))
+        });
+        let uvs = TEXCOORD_NAMES.iter().find_map(|name| {
+            let pv = find(&m.primvars, name)?;
+            let (dims, v) = indexed(pv, t)?;
+            if dims != 2 {
+                return None;
+            }
+            let vals: Vec<[f32; 2]> = v.iter().map(|x| [x[0], x[1]]).collect();
+            let i = texcoord_interp(interp_token(pv.interpolation), vals.len(), n_points, n_fv, n_faces)?;
+            Some((vals, i))
+        });
+        let mut primvars = Vec::new();
+        for pv in &m.primvars {
+            if PRIMVAR_SKIP.contains(&pv.name.as_str()) {
+                continue;
+            }
+            let Some((dims, values)) = indexed(pv, t) else { continue };
+            if let Some(interp) = primvar_interp(interp_token(pv.interpolation), values.len(), n_points, n_fv, n_faces) {
+                primvars.push(MeshPrimvar { name: pv.name.clone(), dims: dims.clamp(1, 4), values, interp });
+            }
+        }
+        let sd = &m.subdivision;
+        let tagged = sd.is_tagged();
+        let as_i64 = |v: &[u32]| v.iter().map(|&x| x as i64).collect::<Vec<i64>>();
+        let tags = if tagged {
+            tags_from(&as_i64(&sd.crease_indices), &as_i64(&sd.crease_lengths), &sd.crease_sharpnesses, &as_i64(&sd.corner_indices), &sd.corner_sharpnesses)
+        } else {
+            Tags::default()
+        };
+        let base_key = self.surface_key_scene(&m.primvars, t, inh);
+        let mut subsets = Vec::new();
+        for s in &m.subsets {
+            let Some(mat) = &s.material_binding else { continue };
+            if s.faces.is_empty() {
+                continue;
+            }
+            let key = self.material_key(mat.as_str());
+            subsets.push((s.faces.iter().map(|&f| f as usize).collect(), key));
+        }
+        let input = MeshInput {
+            points,
+            counts,
+            indices,
+            holes,
+            left_handed: m.left_handed,
+            authored,
+            uvs,
+            primvars,
+            scheme: sd.scheme.clone(),
+            authored_level: if tagged { sd.level } else { None },
+            boundary: sd.interpolate_boundary.clone(),
+            tags,
+            base_key,
+            subsets,
+        };
+        self.emit_mesh(input, world, inh, out);
+        self.t_mesh += t0.elapsed();
+    }
+
+    fn curves_scene(&mut self, prim: &rs::Prim, c: &rs::Curves, t: f64, world: &M4, inh: &Inherit, out: &mut Emit) {
+        if !self.import_curves {
+            *self.skipped.entry("BasisCurves (import disabled)".into()).or_default() += 1;
+            return;
+        }
+        self.stats.gprims += 1;
+        let t_read = Instant::now();
+        let Some(points) = c.points.at(t) else { return };
+        let counts: Vec<i64> = c.curve_vertex_counts.iter().map(|&n| n as i64).collect();
+        if points.is_empty() || counts.is_empty() {
+            return;
+        }
+        // Widths and normals as authored (their rate is inferred from the length)
+        let widths: Vec<f32> = c.widths.as_ref().and_then(|pv| raw(pv, t)).map(|(_, v)| v.iter().map(|x| x[0]).collect()).unwrap_or_default();
+        let normals: Vec<[f32; 3]> = c
+            .normals
+            .as_ref()
+            .and_then(|pv| raw(pv, t))
+            .filter(|(d, _)| *d == 3)
+            .map(|(_, v)| v.iter().map(|x| [x[0], x[1], x[2]]).collect())
+            .unwrap_or_default();
+        let st = CURVE_ST_NAMES.iter().find_map(|name| {
+            let pv = find(&c.primvars, name)?;
+            let (dims, v) = indexed(pv, t)?;
+            if dims != 2 {
+                return None;
+            }
+            Some((v.iter().map(|x| [x[0], x[1]]).collect(), interp_token(pv.interpolation).map(str::to_string)))
+        });
+        let input = CurveInput {
+            points,
+            counts,
+            curve_type: Some(c.curve_type.clone()),
+            basis: Some(c.basis.clone()),
+            wrap: Some(c.wrap.clone()),
+            widths,
+            normals,
+            st,
+            label: prim.path.as_str().to_string(),
+            key: self.surface_key_scene(&c.primvars, t, inh),
+        };
+        self.emit_curves(input, world, inh, out, t_read);
+    }
+
+    fn points_scene(&mut self, p: &rs::Points, t: f64, world: &M4, inh: &Inherit, out: &mut Emit) {
+        self.stats.gprims += 1;
+        let Some(pts) = p.points.at(t) else { return };
+        let widths: Vec<f32> = p.widths.as_ref().and_then(|pv| raw(pv, t)).map(|(_, v)| v.iter().map(|x| x[0]).collect()).unwrap_or_default();
+        let key = self.surface_key_scene(&p.primvars, t, inh);
+        self.emit_points(pts, widths, key, world, inh, out);
+    }
+
+    fn gprim_scene(&mut self, prim: &rs::Prim, g: &rs::Gprim, t: f64, world: &M4, inh: &Inherit, out: &mut Emit) {
+        self.stats.gprims += 1;
+        let axis = |a: rs::Axis| match a {
+            rs::Axis::X => "X",
+            rs::Axis::Y => "Y",
+            rs::Axis::Z => "Z",
+        };
+        let (local, sphere, ax): (Vec<Geom>, bool, &str) = match *g {
+            rs::Gprim::Sphere { radius } => (vec![Geom::Sphere { center: P3::origin(), radius: radius as f32 }], true, "Z"),
+            rs::Gprim::Cube { size } => (cube(size as f32 * 0.5), false, "Z"),
+            rs::Gprim::Cylinder { radius, height, axis: a } => (cylinder(radius as f32, height as f32), false, axis(a)),
+            rs::Gprim::Cone { radius, height, axis: a } => (cone(radius as f32, height as f32), false, axis(a)),
+            rs::Gprim::Capsule { radius, height, axis: a } => (capsule(radius as f32, height as f32), false, axis(a)),
+            rs::Gprim::Plane { width, length, axis: a } => (plane(width as f32, length as f32), false, axis(a)),
+        };
+        let key = self.surface_key_scene(&prim.primvars, t, inh);
+        self.emit_gprim(local, sphere, gprim_axis(ax), key, world, inh, out);
+    }
+
+    fn instancer_scene(&mut self, i: &rs::Instancer, t: f64, world: &M4, inh: &Inherit, node: usize, out: &mut Emit) {
+        self.stats.point_instancers += 1;
+        let input = InstancerInput {
+            protos: i.prototypes.iter().map(|p| p.as_str().to_string()).collect(),
+            idx: i.proto_indices.iter().map(|&x| x as i64).collect(),
+            positions: i.positions.at(t).unwrap_or_default(),
+            scales: i.scales.as_ref().and_then(|s| s.at(t)).unwrap_or_default(),
+            // Back to (real, i, j, k) for openusd's conversion: identical matrices to the direct path
+            orients: i
+                .orientations
+                .as_ref()
+                .and_then(|o| o.at(t))
+                .map(|qs| qs.iter().map(|q| crate::xform::quat_wxyz_matrix([q[3] as f64, q[0] as f64, q[1] as f64, q[2] as f64])).collect())
+                .unwrap_or_default(),
+            invisible: !i.invisible_ids.is_empty(),
+        };
+        self.emit_point_instancer(input, world, inh, node, out);
+    }
+}

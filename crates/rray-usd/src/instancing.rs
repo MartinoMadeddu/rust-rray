@@ -22,7 +22,69 @@ impl<'s> Ctx<'s> {
         );
         let saved_cur = self.cur_node;
         let mut emit = Emit::default();
-        if let Ok(p) = self.stage.prim(path) {
+        if let Some(sc) = self.scene {
+            // Through the scene layer: the prototype's subtree is in the translated scene
+            // A path inside a native instance (an instance proxy, e.g. a PointInstancer
+            // prototype under an instanceable asset) lives in the scene layer under the
+            // instance's prototype: map it there, as USD does
+            if let Some(p) = rray_scene::Path::new(path).ok().map(|p| proxy_to_prototype(sc, p)) {
+                if !sc.contains(&p) {
+                    // Diagnose: what the stage has there, and the nearest ancestor the
+                    // scene layer does hold (an Instance = the path is inside an
+                    // instance proxy; a group = under prims the walk never reached)
+                    self.missing_protos += 1;
+                    if self.missing_protos <= 5 {
+                        let on_stage = match self.stage.prim(path) {
+                            Ok(sp) => format!("on the stage as `{}`", type_of(&sp)),
+                            Err(_) => "not on the stage either".to_string(),
+                        };
+                        let mut anc = p.parent();
+                        while let Some(a) = &anc {
+                            if sc.contains(a) {
+                                break;
+                            }
+                            anc = a.parent();
+                        }
+                        let nearest = anc.as_ref().and_then(|a| sc.get(a)).map_or("none".to_string(), |ap| {
+                            let kind = match &ap.kind {
+                                rray_scene::PrimKind::Instance { prototype } => format!("Instance of {prototype}"),
+                                rray_scene::PrimKind::Group => format!("group (`{}`)", ap.type_name),
+                                _ => format!("`{}`", ap.type_name),
+                            };
+                            format!("{} ({kind})", ap.path)
+                        });
+                        // What the instance-proxy mapping produced, and what the nearest
+                        // ancestor actually holds (to compare names)
+                        let mapped = if p.as_str() == path { "unmapped".to_string() } else { format!("mapped to {p}") };
+                        let held: Vec<String> = anc
+                            .as_ref()
+                            .map(|a| {
+                                let target = match sc.get(a).map(|ap| &ap.kind) {
+                                    Some(rray_scene::PrimKind::Instance { prototype }) => prototype.clone(),
+                                    _ => a.clone(),
+                                };
+                                sc.children(&target).iter().take(4).map(|c| c.as_str().to_string()).collect()
+                            })
+                            .unwrap_or_default();
+                        self.warnings.push(format!(
+                            "Scene layer lacks prototype {path} ({mapped}): {on_stage}; nearest ancestor in the scene layer: {nearest}; \
+                             it holds {}",
+                            if held.is_empty() { "no children".to_string() } else { held.join(", ") }
+                        ));
+                    }
+                }
+                self.proto_depth += 1;
+                let id = M4::identity();
+                if include_root {
+                    self.walk_scene(sc, &p, &id, &Inherit::default(), 0, &mut emit);
+                } else {
+                    for c in sc.children(&p) {
+                        self.walk_scene(sc, c, &id, &Inherit::default(), 0, &mut emit);
+                    }
+                }
+                self.proto_depth -= 1;
+            }
+        } else if let Ok(p) = self.stage.prim(path) {
             self.proto_depth += 1;
             let id = M4::identity();
             if include_root {
@@ -128,7 +190,14 @@ impl<'s> Ctx<'s> {
             .or_else(|| self.attr(prim, "orientationsf"))
             .and_then(quat_matrices)
             .unwrap_or_default();
-        if !self.attr(prim, "invisibleIds").and_then(int_array).unwrap_or_default().is_empty() {
+        let invisible = !self.attr(prim, "invisibleIds").and_then(int_array).unwrap_or_default().is_empty();
+        self.emit_point_instancer(InstancerInput { protos, idx, positions, scales, orients, invisible }, world, inh, node, out);
+    }
+
+    /// Expand a PointInstancer into instances (shared by both import paths).
+    pub(crate) fn emit_point_instancer(&mut self, input: InstancerInput, world: &M4, inh: &Inherit, node: usize, out: &mut Emit) {
+        let InstancerInput { protos, idx, positions, scales, orients, invisible } = input;
+        if invisible {
             self.warnings.push("PointInstancer invisibleIds are ignored".into());
         }
 
@@ -170,4 +239,44 @@ impl<'s> Ctx<'s> {
             }
         }
     }
+}
+
+/// A PointInstancer as read from USD or the scene layer, before
+/// [`Ctx::emit_point_instancer`].
+pub(crate) struct InstancerInput {
+    pub protos: Vec<String>,
+    pub idx: Vec<i64>,
+    pub positions: Vec<[f32; 3]>,
+    pub scales: Vec<[f32; 3]>,
+    /// Orientations as rotation matrices
+    pub orients: Vec<M4>,
+    pub invisible: bool,
+}
+
+/// Map an instance-proxy path to where the scene layer holds that prim: the nearest
+/// native-instance ancestor's prefix is replaced by its prototype path, repeatedly
+/// (the remainder may cross further instances inside the prototype). Paths the
+/// scene layer already holds, or that aren't under an instance, come back unchanged.
+pub(crate) fn proxy_to_prototype(sc: &rray_scene::Scene, path: rray_scene::Path) -> rray_scene::Path {
+    let mut cur = path.clone();
+    for _ in 0..16 {
+        if sc.contains(&cur) {
+            return cur;
+        }
+        let mut anc = cur.parent();
+        while let Some(a) = &anc {
+            if sc.contains(a) {
+                break;
+            }
+            anc = a.parent();
+        }
+        let Some(a) = anc else { return path };
+        let Some(rray_scene::PrimKind::Instance { prototype }) = sc.get(&a).map(|p| &p.kind) else { return path };
+        let rest = &cur.as_str()[a.as_str().len()..];
+        match rray_scene::Path::new(&format!("{}{rest}", prototype.as_str())) {
+            Ok(next) => cur = next,
+            Err(_) => return path,
+        }
+    }
+    path
 }

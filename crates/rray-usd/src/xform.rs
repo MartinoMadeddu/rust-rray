@@ -52,15 +52,29 @@ pub(crate) fn quat_matrix(v: Value) -> Option<M4> {
     }
 }
 
-pub(crate) fn quat_matrices(v: Value) -> Option<Vec<M4>> {
+/// Authored quaternion array components, in the order openusd's `from_quat`
+/// takes them (real, i, j, k). The values are `f32` (half-precision `quath`
+/// converts exactly), so the `f64` widening is exact too.
+pub(crate) fn quat_components(v: Value) -> Option<Vec<[f64; 4]>> {
     let v = match v {
         Value::QuatfVec(_) => v,
         other => other.coerce_to_kind(ValueKind::QuatfVec).ok()?,
     };
     match v {
-        Value::QuatfVec(qs) => Some(qs.into_iter().map(|q| gf_to_col(gf::Matrix4d::from_quat(q))).collect()),
+        Value::QuatfVec(qs) => Some(qs.into_iter().map(<[f64; 4]>::from).collect()),
         _ => None,
     }
+}
+
+/// Rotation matrix of a (real, i, j, k) quaternion, by openusd's own conversion.
+/// The direct import and the scene layer both use this, so instance rotations
+/// come out bit-identical.
+pub(crate) fn quat_wxyz_matrix(q: [f64; 4]) -> M4 {
+    gf_to_col(gf::Matrix4d::from_quat(q))
+}
+
+pub(crate) fn quat_matrices(v: Value) -> Option<Vec<M4>> {
+    Some(quat_components(v)?.into_iter().map(quat_wxyz_matrix).collect())
 }
 
 pub(crate) fn rot_axis(axis: char, deg: f64) -> M4 {

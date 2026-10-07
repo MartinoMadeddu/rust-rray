@@ -3055,6 +3055,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rray-scene"
+version = "0.1.0"
+
+[[package]]
 name = "rray-shade"
 version = "0.1.0"
 
@@ -3067,6 +3071,7 @@ dependencies = [
  "rayon",
  "rray-mtlx",
  "rray-render",
+ "rray-scene",
  "rray-shade",
  "rustc-hash 2.1.3",
 ]

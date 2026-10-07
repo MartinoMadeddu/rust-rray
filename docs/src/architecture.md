@@ -222,6 +222,64 @@ portable x86 binaries use `target-cpu=x86-64-v3` or remove the file.
 
 The same code serves the top level and every BLAS; callers supply the leaf test as a closure.
 
+## Scene layer (`rray-scene`)
+
+`rray-scene` is the planned source of truth between scene sources and the renderer, following
+Hydra's design: **scene sources** (the USD importer, a DCC such as XMS) fill it, and the renderer
+**syncs** its own structures (BVHs, compiled materials, light sets) from it, rebuilding only what
+changed after an edit.
+
+- **USD-shaped prims, keyed by path:** `Mesh`, `Curves`, `Points`, `Instancer`, native
+  `Instance`, `Material` (a UsdShade / MaterialX network), UsdLux `Light`, `Camera`,
+  `RenderSettings`. Edits are USD attribute changes, so they can be written back as an override
+  layer that references the original stage.
+- **Time samples** on what USD can animate (transforms, points, primvars, instancer positions /
+  orientations / scales, visibility, light intensity, camera focal length and focus), with USD's
+  rules: linear between samples, held outside them. `Sampled::within(open, close)` and
+  `Scene::world_xform_samples` give what a shutter interval needs for motion blur.
+- **Double-precision transforms** (`Mat4d`, USD's row-vector convention).
+- **Change tracking:** per-prim dirty bits (transform, points, topology, primvars, material
+  binding, visibility, material, parameters); added and removed prims; transform, visibility and
+  binding changes propagate to descendants.
+- **Dependency-free**, so a DCC can use it without the renderer.
+
+Phases: (1) the crate and its tests; (2) `rray-usd` fills `rray-scene` and a sync step builds the
+render structures, checked against the regression suite for identical images; (3) incremental
+edits and override-layer export in rray-gui; (4) motion blur from the time samples.
+
+**Phase 2a: the USD translator** (`rray_usd::translate_to_scene`, `to_scene.rs`) captures raw,
+USD-shaped data, as Hydra's UsdImaging does: meshes with their topology, primvars, subdivision
+tags and GeomSubsets; curves; points; implicit gprims (kept implicit); PointInstancers;
+native-instance prototypes, once each; materials as UsdShade / MaterialX node networks, following
+connections through NodeGraph outputs and interface inputs; UsdLux lights; cameras; RenderSettings;
+stage metadata (up axis, units, time range). Each animated attribute is read only at the time
+samples the shutter window needs (the samples inside it plus the bracketing ones, via
+`openusd`'s `time_samples_in_interval` / `bracketing_time_samples`); static ones are read once.
+Transforms are sampled at the union of their xformOps' sample times. `rray -dump-scene` prints
+what was translated.
+
+**Phase 2b-1: geometry through the scene layer** (`rray -scene-layer`). Each USD reader is split
+into an input struct and a shared `emit_*` builder, and `from_scene.rs` walks the translated scene
+instead of the stage, so both paths build geometry with the same code. Native instances stop at
+the instance (the prototype is translated once), so a path *inside* an instance, as used by
+PointInstancer prototypes under instanceable assets (Moana's coral `xgCabbage`), is mapped the way
+USD maps instance proxies: the nearest instance ancestor's prefix is replaced by its prototype
+path, repeatedly.
+
+**Phase 2b-2: everything else from the scene layer.** Materials, lights, the dome, cameras and
+RenderSettings are built from scene-layer prims (`scene_shading.rs`), mirroring the stage readers
+value for value, so the stage is only used for translation. Materials compile from the captured
+UsdShade / MaterialX networks (one material per USD `Material` prim, as before): connections were
+already resolved through NodeGraph outputs and interface inputs at translation, and each shader
+node keeps its USD type (for nodes without `info:id`) and its texture `file` color space. Camera
+apertures are kept in double precision in the scene layer, because USD's fallbacks (20.955,
+15.2908) aren't exact in f32 and the field of view derives from them.
+
+**Phase 2c: the scene layer becomes the only path.** Verified bit-identical on the lion, the
+teapot and the Moana island, the scene layer is now the default import in `rray` and the GUI
+(2c-1); `rray -direct-import` keeps the old path for one transition round. 2c-2 removes the direct
+path and its stage readers.
+
 ## Instancing at scale
 
 Scenes with millions of instances (the Moana island) stress the importer's bookkeeping more than

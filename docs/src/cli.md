@@ -76,6 +76,9 @@ cargo install --path apps/rray
 |---|---|---|
 | `-clamp v` | Firefly clamp on indirect light; `0` = off. | `20` |
 | `-path-regularisation` | Turn path regularization on: soft caustics. Off = caustics off, smooth reflections aren't followed after a diffuse bounce (see [Path regularization](rendering.md#path-regularization)). Also `-path-regularization`. | off |
+| `-diff-image d.exr` | With `-diff`: also write the per-pixel absolute difference. `-diff` itself reports how many pixels differ, their bounding box and the largest difference. | — |
+| `-direct-import` | Import with the old direct path instead of the scene layer (the default since phase 2c). Kept for one transition round, for comparisons; the images match. `-scene-layer` is still accepted and does nothing. | off |
+| `-dump-scene` | Translate the stage into rray's scene layer and print a summary (prims by type, geometry sizes, animated values), then exit without rendering. For checking the translator. | — |
 | `-compare ref.exr` | After rendering, print RMSE, relMSE, relMSE × time and means against a reference. Use EXR for noise; a PNG / JPEG reference is compared in display space (see [Measuring noise](rendering.md#measuring-noise)). | — |
 | `-diff a.exr ref.exr` | Compare two images and exit (no scene needed). Both must be linear (EXR) or both display-encoded (PNG / JPEG). | — |
 

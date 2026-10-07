@@ -219,9 +219,15 @@ def main():
     for t in tests:
         tdir = SUITE_DIR / t["name"]
         tdir.mkdir(parents=True, exist_ok=True)
-        reference = tdir / "reference.exr"
+        # A variant of another test (e.g. the same scene through -scene-layer) can
+        # share that test's reference: identical relMSE then means an identical image
+        shared = t.get("reference_from")
+        reference = (SUITE_DIR / shared / "reference.exr") if shared else (tdir / "reference.exr")
 
         if a.make_references:
+            if shared:
+                print(f"[{t['name']}] uses {shared}'s reference")
+                continue
             spp = int(t.get("reference_spp", 4096))
             print(f"[{t['name']}] reference at {spp} spp…", flush=True)
             code, out, wall = run(rray_command(rray, t, spp, reference), tdir / "reference_log.txt", f"[{t['name']}]")

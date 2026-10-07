@@ -6,11 +6,7 @@ impl<'s> Ctx<'s> {
     pub(crate) fn gprim(&mut self, prim: &Prim, ty: &str, world: &M4, inh: &Inherit, out: &mut Emit) {
         self.stats.gprims += 1;
         let axis = self.attr_tok(prim, "axis").unwrap_or_else(|| "Z".into());
-        let axis_m = match axis.as_str() {
-            "X" => rot_axis('Y', 90.0),
-            "Y" => rot_axis('X', -90.0),
-            _ => M4::identity(),
-        };
+        let axis_m = gprim_axis(&axis);
         let local: Vec<Geom> = match ty {
             "Sphere" => {
                 let r = self.attr_f(prim, &["radius"], 1.0) as f32;
@@ -30,14 +26,20 @@ impl<'s> Ctx<'s> {
             "Plane" => plane(self.attr_f(prim, &["width"], 2.0) as f32, self.attr_f(prim, &["length"], 2.0) as f32),
             _ => return,
         };
+        let key = self.surface_key(prim, inh);
+        self.emit_gprim(local, ty == "Sphere", axis_m, key, world, inh, out);
+    }
+
+    /// Place and emit a gprim's local geometry (shared by both import paths).
+    /// Spheres stay analytic and ignore the axis.
+    pub(crate) fn emit_gprim(&mut self, local: Vec<Geom>, sphere: bool, axis_m: M4, key: Option<String>, world: &M4, inh: &Inherit, out: &mut Emit) {
         let (bake, place) = self.placement(world);
-        let m = if ty == "Sphere" { bake } else { bake * axis_m };
+        let m = if sphere { bake } else { bake * axis_m };
         let nm = normal_matrix(&m);
         let geoms: Vec<Geom> = local.iter().filter_map(|g| transform_geom(g, &m, &nm)).collect();
         let mut part = Part::from_geoms(&geoms);
         part.shadow_opaque = inh.opaque;
         self.count(part.primitive_count());
-        let key = self.surface_key(prim, inh);
         out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place });
     }
 
@@ -45,6 +47,12 @@ impl<'s> Ctx<'s> {
         self.stats.gprims += 1;
         let Some(pts) = self.attr(prim, "points").and_then(vec3_array) else { return };
         let widths = self.attr(prim, "widths").and_then(float_array).unwrap_or_default();
+        let key = self.surface_key(prim, inh);
+        self.emit_points(pts, widths, key, world, inh, out);
+    }
+
+    /// Points as spheres (shared by both import paths).
+    pub(crate) fn emit_points(&mut self, pts: Vec<[f32; 3]>, widths: Vec<f32>, key: Option<String>, world: &M4, inh: &Inherit, out: &mut Emit) {
         let (bake, place) = self.placement(world);
         let nm = normal_matrix(&bake);
         let geoms: Vec<Geom> = pts
@@ -59,8 +67,16 @@ impl<'s> Ctx<'s> {
         let mut part = Part::from_geoms(&geoms);
         part.shadow_opaque = inh.opaque;
         self.count(part.primitive_count());
-        let key = self.surface_key(prim, inh);
         out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place });
+    }
+}
+
+/// The axis-alignment matrix for a gprim's `axis` token (shapes are built along Z).
+pub(crate) fn gprim_axis(axis: &str) -> M4 {
+    match axis {
+        "X" => rot_axis('Y', 90.0),
+        "Y" => rot_axis('X', -90.0),
+        _ => M4::identity(),
     }
 }
 

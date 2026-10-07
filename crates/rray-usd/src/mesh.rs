@@ -43,10 +43,36 @@ impl<'s> Ctx<'s> {
         let uvs = self.texcoords(prim, points.len(), indices.len(), counts.len());
         // Other named primvars (constant ones apply to the whole part)
         let primvars = self.primvars(prim, points.len(), indices.len(), counts.len());
+        let scheme = self.attr_tok(prim, "subdivisionScheme");
+        let tagged = matches!(scheme.as_deref(), Some("catmullClark" | "loop"));
+        let authored_level = if tagged {
+            ["primvars:rray:subdivLevel", "rray:subdivLevel", "primvars:arnold:subdiv_iterations"]
+                .iter()
+                .find_map(|&n| self.attr(prim, n).and_then(scalar))
+                .map(|v| v.max(0.0).round() as u32)
+        } else {
+            None
+        };
+        let boundary = self.attr_tok(prim, "interpolateBoundary");
+        let tags = if tagged { self.subd_tags(prim) } else { Tags::default() };
+        let base_key = self.surface_key(prim, inh);
+        let subsets = self.subsets(prim);
+        self.emit_mesh(
+            MeshInput { points, counts, indices, holes, left_handed, authored, uvs, primvars, scheme, authored_level, boundary, tags, base_key, subsets },
+            world,
+            inh,
+            out,
+        );
+    }
+
+    /// Everything after reading a mesh (shared by the USD and scene-layer paths):
+    /// subdivision choice, placement, triangle budget, and queueing for the
+    /// parallel build.
+    pub(crate) fn emit_mesh(&mut self, m: MeshInput, world: &M4, inh: &Inherit, out: &mut Emit) {
+        let MeshInput { points, counts, indices, holes, left_handed, authored, uvs, primvars, scheme, authored_level, boundary, tags, base_key, subsets } = m;
         // Only an *authored* catmullClark / loop scheme makes a subdivision surface. USD's
         // schema fallback is catmullClark, but exporters commonly leave it unauthored on
         // plain polygon meshes, and production renderers only subdivide what is tagged.
-        let scheme = self.attr_tok(prim, "subdivisionScheme");
         let tagged = matches!(scheme.as_deref(), Some("catmullClark" | "loop"));
         // Without authored normals, smooth normals unless the mesh says "none" (faceted)
         let smooth_normals = scheme.as_deref() != Some("none");
@@ -54,22 +80,19 @@ impl<'s> Ctx<'s> {
         // Subdivision surfaces: uniform Catmull-Clark + limit projection, at a level chosen
         // per mesh. USD says authored normals are ignored for subdivided meshes; normals
         // come from the limit surface. `base_face` maps refined faces to base faces.
-        let level = if tagged { self.subd_level_for(prim, counts.len()) } else { 0 };
+        let level = if tagged { self.subd_level(authored_level, counts.len()) } else { 0 };
         let subdivide = level > 0
             && counts.iter().all(|&c| c >= 3)
             && indices.iter().all(|&i| i >= 0 && (i as usize) < points.len());
         let subdiv = subdivide.then(|| {
-            let boundary = match self.attr_tok(prim, "interpolateBoundary").as_deref() {
+            let boundary = match boundary.as_deref() {
                 Some("none") => Boundary::None,
                 Some("edgeOnly") => Boundary::EdgeOnly,
                 _ => Boundary::EdgeAndCorner,
             };
-            (level, self.subd_tags(prim), boundary)
+            (level, tags, boundary)
         });
 
-        // Per-face materials via GeomSubsets, and placement (cheap; needs the stage)
-        let base_key = self.surface_key(prim, inh);
-        let subsets = self.subsets(prim);
         let (bake, place) = self.placement(world);
 
         // Triangle budget from the output size (subdivision quadruples quads per level)
@@ -165,14 +188,12 @@ impl<'s> Ctx<'s> {
     /// 2. otherwise adaptive: aim for ~20k refined faces (each level ×4), levels 1–3
     ///
     /// then capped by the import option (0 disables subdivision).
-    pub(crate) fn subd_level_for(&self, prim: &Prim, base_faces: usize) -> u32 {
+    /// Refinement level for a tagged mesh: the authored level, else adaptive (about
+    /// 20k faces), capped by the import setting.
+    pub(crate) fn subd_level(&self, authored: Option<u32>, base_faces: usize) -> u32 {
         if self.subdiv_max == 0 {
             return 0;
         }
-        let authored = ["primvars:rray:subdivLevel", "rray:subdivLevel", "primvars:arnold:subdiv_iterations"]
-            .iter()
-            .find_map(|&n| self.attr(prim, n).and_then(scalar))
-            .map(|v| v.max(0.0).round() as u32);
         let level = authored.unwrap_or_else(|| {
             const TARGET_FACES: f64 = 20_000.0;
             let ratio = TARGET_FACES / base_faces.max(1) as f64;
@@ -185,7 +206,19 @@ impl<'s> Ctx<'s> {
     pub(crate) fn subd_tags(&self, prim: &Prim) -> Tags {
         let ints = |n: &str| self.attr(prim, n).and_then(int_array).unwrap_or_default();
         let floats = |n: &str| self.attr(prim, n).and_then(float_array).unwrap_or_default();
-        let (crease_idx, crease_len, crease_sharp) = (ints("creaseIndices"), ints("creaseLengths"), floats("creaseSharpnesses"));
+        tags_from(
+            &ints("creaseIndices"),
+            &ints("creaseLengths"),
+            &floats("creaseSharpnesses"),
+            &ints("cornerIndices"),
+            &floats("cornerSharpnesses"),
+        )
+    }
+}
+
+/// Subdivision creases and corners from their USD arrays (shared by both import paths).
+pub(crate) fn tags_from(crease_idx: &[i64], crease_len: &[i64], crease_sharp: &[f32], corner_idx: &[i64], corner_sharp: &[f32]) -> Tags {
+    {
         let mut tags = Tags::default();
         // Sharpness is either one per crease or one per crease edge
         let per_edge = crease_sharp.len() != crease_len.len();
@@ -202,12 +235,14 @@ impl<'s> Ctx<'s> {
             }
             cursor += len;
         }
-        let corner_sharp = floats("cornerSharpnesses");
-        for (k, &v) in ints("cornerIndices").iter().enumerate() {
+        for (k, &v) in corner_idx.iter().enumerate() {
             tags.corners.push((v as u32, corner_sharp.get(k).copied().unwrap_or(0.0)));
         }
         tags
     }
+}
+
+impl<'s> Ctx<'s> {
 
     pub(crate) fn normals(&self, prim: &Prim, n_points: usize, n_fv: usize, n_faces: usize) -> Option<(Vec<[f32; 3]>, Interp)> {
         for name in ["primvars:normals", "normals"] {
@@ -222,26 +257,7 @@ impl<'s> Ctx<'s> {
                 .flatten()
                 .and_then(|v| tok(&v));
             // Trust the metadata when the counts agree, otherwise infer from length
-            let by_len = |len: usize| {
-                if len == n_fv {
-                    Some(Interp::FaceVarying)
-                } else if len == n_points {
-                    Some(Interp::Vertex)
-                } else if len == n_faces {
-                    Some(Interp::Uniform)
-                } else if len == 1 {
-                    Some(Interp::Constant)
-                } else {
-                    None
-                }
-            };
-            let interp = match meta.as_deref() {
-                Some("faceVarying") if vals.len() >= n_fv => Some(Interp::FaceVarying),
-                Some("vertex" | "varying") if vals.len() >= n_points => Some(Interp::Vertex),
-                Some("uniform") if vals.len() >= n_faces => Some(Interp::Uniform),
-                Some("constant") if !vals.is_empty() => Some(Interp::Constant),
-                _ => by_len(vals.len()),
-            };
+            let interp = normals_interp(meta.as_deref(), vals.len(), n_points, n_fv, n_faces);
             if let Some(i) = interp {
                 return Some((vals, i));
             }
@@ -255,12 +271,11 @@ impl<'s> Ctx<'s> {
     /// served by name from the geometry) and renderer-namespaced ones
     /// (`primvars:rray:…`, `primvars:arnold:…`).
     pub(crate) fn primvars(&self, prim: &Prim, n_points: usize, n_fv: usize, n_faces: usize) -> Vec<MeshPrimvar> {
-        const SKIP: [&str; 8] = ["normals", "st", "st0", "st_0", "uv", "UVMap", "map1", "uvs"];
         let mut out = Vec::new();
         for prop in prim.property_names().unwrap_or_default() {
             let full = prop.as_str();
             let Some(name) = full.strip_prefix("primvars:") else { continue };
-            if name.contains(':') || SKIP.contains(&name) {
+            if name.contains(':') || PRIMVAR_SKIP.contains(&name) {
                 continue; // `…:indices`, namespaced, or stored elsewhere
             }
             let Some((dims, mut values)) = self.attr(prim, full).and_then(numeric_values) else { continue };
@@ -268,19 +283,7 @@ impl<'s> Ctx<'s> {
                 values = idx.iter().filter_map(|&i| values.get(i as usize).copied()).collect();
             }
             let meta = prim.attribute(full).get_metadata::<Value>("interpolation").ok().flatten().and_then(|v| tok(&v));
-            let n = values.len();
-            let interp = match meta.as_deref() {
-                Some("faceVarying") if n >= n_fv => Some(Interp::FaceVarying),
-                Some("vertex" | "varying") if n >= n_points => Some(Interp::Vertex),
-                Some("uniform") if n >= n_faces => Some(Interp::Uniform),
-                Some("constant") if n > 0 => Some(Interp::Constant),
-                // Unauthored interpolation: USD's default is constant
-                None if n == 1 => Some(Interp::Constant),
-                _ if n == n_fv => Some(Interp::FaceVarying),
-                _ if n == n_points => Some(Interp::Vertex),
-                _ if n == n_faces => Some(Interp::Uniform),
-                _ => None,
-            };
+            let interp = primvar_interp(meta.as_deref(), values.len(), n_points, n_fv, n_faces);
             if let Some(interp) = interp {
                 out.push(MeshPrimvar { name: name.to_string(), dims: dims.clamp(1, 4), values, interp });
             }
@@ -300,17 +303,7 @@ impl<'s> Ctx<'s> {
                 .ok()
                 .flatten()
                 .and_then(|v| tok(&v));
-            let n = vals.len();
-            let interp = match meta.as_deref() {
-                Some("faceVarying") if n >= n_fv => Some(Interp::FaceVarying),
-                Some("vertex" | "varying") if n >= n_points => Some(Interp::Vertex),
-                Some("uniform") if n >= n_faces => Some(Interp::Uniform),
-                Some("constant") if n > 0 => Some(Interp::Constant),
-                _ if n == n_fv => Some(Interp::FaceVarying),
-                _ if n == n_points => Some(Interp::Vertex),
-                _ if n == n_faces => Some(Interp::Uniform),
-                _ => None,
-            };
+            let interp = texcoord_interp(meta.as_deref(), vals.len(), n_points, n_fv, n_faces);
             if let Some(i) = interp {
                 return Some((vals, i));
             }
@@ -345,6 +338,84 @@ impl<'s> Ctx<'s> {
         out
     }
 }
+
+/// A mesh as read from USD or the scene layer, before [`Ctx::emit_mesh`].
+pub(crate) struct MeshInput {
+    pub points: Vec<[f32; 3]>,
+    pub counts: Vec<i64>,
+    pub indices: Vec<i64>,
+    pub holes: HashSet<usize>,
+    pub left_handed: bool,
+    pub authored: Option<(Vec<[f32; 3]>, Interp)>,
+    pub uvs: Option<(Vec<[f32; 2]>, Interp)>,
+    pub primvars: Vec<MeshPrimvar>,
+    /// Authored `subdivisionScheme`
+    pub scheme: Option<String>,
+    pub authored_level: Option<u32>,
+    pub boundary: Option<String>,
+    pub tags: Tags,
+    pub base_key: Option<String>,
+    pub subsets: Vec<(Vec<usize>, String)>,
+}
+
+/// Normals interpolation: the authored one when the counts agree, else inferred
+/// from the array length (shared by both import paths).
+pub(crate) fn normals_interp(meta: Option<&str>, len: usize, n_points: usize, n_fv: usize, n_faces: usize) -> Option<Interp> {
+    let by_len = |len: usize| {
+        if len == n_fv {
+            Some(Interp::FaceVarying)
+        } else if len == n_points {
+            Some(Interp::Vertex)
+        } else if len == n_faces {
+            Some(Interp::Uniform)
+        } else if len == 1 {
+            Some(Interp::Constant)
+        } else {
+            None
+        }
+    };
+    match meta {
+        Some("faceVarying") if len >= n_fv => Some(Interp::FaceVarying),
+        Some("vertex" | "varying") if len >= n_points => Some(Interp::Vertex),
+        Some("uniform") if len >= n_faces => Some(Interp::Uniform),
+        Some("constant") if len > 0 => Some(Interp::Constant),
+        _ => by_len(len),
+    }
+}
+
+/// Texture-coordinate interpolation (shared by both import paths).
+pub(crate) fn texcoord_interp(meta: Option<&str>, n: usize, n_points: usize, n_fv: usize, n_faces: usize) -> Option<Interp> {
+    match meta {
+        Some("faceVarying") if n >= n_fv => Some(Interp::FaceVarying),
+        Some("vertex" | "varying") if n >= n_points => Some(Interp::Vertex),
+        Some("uniform") if n >= n_faces => Some(Interp::Uniform),
+        Some("constant") if n > 0 => Some(Interp::Constant),
+        _ if n == n_fv => Some(Interp::FaceVarying),
+        _ if n == n_points => Some(Interp::Vertex),
+        _ if n == n_faces => Some(Interp::Uniform),
+        _ => None,
+    }
+}
+
+/// Named-primvar interpolation; unauthored single values are constant (shared).
+pub(crate) fn primvar_interp(meta: Option<&str>, n: usize, n_points: usize, n_fv: usize, n_faces: usize) -> Option<Interp> {
+    match meta {
+        Some("faceVarying") if n >= n_fv => Some(Interp::FaceVarying),
+        Some("vertex" | "varying") if n >= n_points => Some(Interp::Vertex),
+        Some("uniform") if n >= n_faces => Some(Interp::Uniform),
+        Some("constant") if n > 0 => Some(Interp::Constant),
+        None if n == 1 => Some(Interp::Constant),
+        _ if n == n_fv => Some(Interp::FaceVarying),
+        _ if n == n_points => Some(Interp::Vertex),
+        _ if n == n_faces => Some(Interp::Uniform),
+        _ => None,
+    }
+}
+
+/// Primvar names stored elsewhere than as named primvars (normals, UV sets).
+pub(crate) const PRIMVAR_SKIP: [&str; 8] = ["normals", "st", "st0", "st_0", "uv", "UVMap", "map1", "uvs"];
+/// UV-set names in lookup order.
+pub(crate) const TEXCOORD_NAMES: [&str; 6] = ["st", "st0", "UVMap", "uv", "map1", "st_0"];
 
 /// Raw data of one mesh, read during the walk and built later in parallel.
 pub(crate) struct MeshJob {

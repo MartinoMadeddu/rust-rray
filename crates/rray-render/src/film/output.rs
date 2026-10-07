@@ -53,6 +53,15 @@ pub fn read_linear(path: &Path) -> Result<(usize, usize, Vec<f32>), String> {
 /// An image for comparisons: RGBA values, and whether they're **display-referred**
 /// (8/16-bit integer formats such as PNG / JPEG: encoded for the screen, values as
 /// stored in 0–1) rather than linear (float formats: EXR, HDR, float TIFF).
+/// Write a linear RGBA float buffer (as read by [`read_for_compare`]) to an image
+/// file; the format follows the extension (`.exr` keeps full float precision).
+pub fn write_rgba_f32(path: &Path, w: usize, h: usize, data: Vec<f32>) -> Result<(), String> {
+    image::Rgba32FImage::from_raw(w as u32, h as u32, data)
+        .ok_or_else(|| "image buffer size doesn't match its dimensions".to_string())?
+        .save(path)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 pub fn read_for_compare(path: &Path) -> Result<(usize, usize, Vec<f32>, bool), String> {
     let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (w, h) = (img.width() as usize, img.height() as usize);

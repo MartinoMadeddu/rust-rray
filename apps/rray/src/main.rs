@@ -60,15 +60,26 @@ Options:
                             reflections aren't followed after a diffuse bounce (no reflective
                             caustic fireflies). Also -path-regularization.
     -clamp v                Firefly clamp on indirect light (default 20, 0 = off).
+    -direct-import          Import with the old direct path instead of rray's scene layer (the
+                            default). Kept for one transition round, to compare (images match).
+                            -scene-layer (the default) is still accepted.
+    -dump-scene             Translate the stage into rray's scene layer (rray-scene) and print
+                            a summary (prims by type, geometry sizes, animated values), then
+                            exit without rendering. Honours -frame, -no-curves.
     -compare ref.exr        After rendering, print the error (RMSE, relMSE) against a reference.
                             Use EXR references for noise (linear light); a PNG / JPEG reference
                             is compared in display space, against the render encoded as PNG.
-    -diff a.exr ref.exr     Only compare two images and exit (no scene needed).
+    -diff a.exr ref.exr     Only compare two images and exit (no scene needed). Also reports how
+                            many pixels differ, their bounding box and the largest difference.
+    -diff-image d.exr       With -diff: write the per-pixel absolute difference as an image.
     -info                   Verbose progress and statistics.
     -help, -h               Print this message.
 ";
 
 struct Args {
+    diff_image: Option<PathBuf>,
+    dump_scene: bool,
+    scene_layer: bool,
     input: Option<PathBuf>,
     output: Option<PathBuf>,
     camera: Option<String>,
@@ -102,6 +113,9 @@ struct Args {
 
 fn parse_args() -> Result<Option<Args>, String> {
     let mut a = Args {
+        diff_image: None,
+        dump_scene: false,
+        scene_layer: true,
         input: None,
         output: None,
         camera: None,
@@ -189,6 +203,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-no-dome" => a.use_dome = false,
             "-no-curves" => a.import_curves = false,
             "-path-regularisation" | "-path-regularization" => a.regularize = true,
+            "-dump-scene" => a.dump_scene = true,
+            // The scene layer is the default import path; -scene-layer stays accepted
+            "-scene-layer" => a.scene_layer = true,
+            "-direct-import" => a.scene_layer = false,
             "-legacy-rr" => a.legacy_rr = true,
             "-transmit-shadow" | "-transmit-shadows" => {
                 a.transmit_shadows = match value(&mut it, "-transmit-shadow")?.to_ascii_lowercase().as_str() {
@@ -199,6 +217,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "-clamp" => a.clamp = Some(num(value(&mut it, "-clamp")?, "-clamp")?),
             "-compare" => a.compare = Some(value(&mut it, "-compare")?.into()),
+            "-diff-image" => a.diff_image = Some(value(&mut it, "-diff-image")?.into()),
             "-diff" => {
                 let x: PathBuf = value(&mut it, "-diff")?.into();
                 let y: PathBuf = value(&mut it, "-diff")?.into();
@@ -238,7 +257,7 @@ fn main() -> ExitCode {
         }
     };
     if let Some((a_path, b_path)) = &args.diff {
-        return match diff_images(a_path, b_path) {
+        return match diff_images(a_path, b_path, args.diff_image.as_deref()) {
             Ok(line) => {
                 println!("{line}");
                 ExitCode::SUCCESS
@@ -253,6 +272,32 @@ fn main() -> ExitCode {
         eprint!("rray: no input scene\n\n{USAGE}");
         return ExitCode::from(2);
     };
+    if args.dump_scene {
+        // Translate into the scene layer and report what it holds (no render)
+        let opts = rray_usd::SceneOptions { time: args.frame, shutter: (0.0, 0.0), import_curves: args.import_curves };
+        return match rray_usd::translate_to_scene(&input, opts) {
+            Ok(t) => {
+                let info = &t.scene.info;
+                println!(
+                    "Scene layer: {} · translated in {:.2} s · up axis {} · {} m/unit · time {}",
+                    input.display(),
+                    t.seconds,
+                    if info.z_up { "Z" } else { "Y" },
+                    info.meters_per_unit.map_or("?".to_string(), |m| format!("{m}")),
+                    t.scene.time().time
+                );
+                println!("{}", t.scene.summary());
+                for w in &t.warnings {
+                    println!("  note: {w}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("rray: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let output_path = args.output.clone().unwrap_or_else(|| {
         let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "render".into());
         PathBuf::from(format!("{stem}.exr"))
@@ -276,6 +321,7 @@ fn main() -> ExitCode {
         use_dome: args.use_dome,
         // Exits right after writing: never free the stage or import data
         release: rray_usd::StageRelease::Keep,
+        scene_layer: args.scene_layer,
     };
     let session = match Session::load_usd(&input, &opts, &mut log) {
         Ok(s) => s,
@@ -460,7 +506,7 @@ const DISPLAY_NOTE: &str = "(compared in display space: PNG / JPEG values are to
 and errors are of displayed values, not light. Renders encoded with a different view transform (e.g. the GUI's \
 ACES look) can't match exactly. For noise measurement, compare linear EXRs.)";
 
-fn diff_images(a: &std::path::Path, b: &std::path::Path) -> Result<String, String> {
+fn diff_images(a: &std::path::Path, b: &std::path::Path, diff_out: Option<&std::path::Path>) -> Result<String, String> {
     let (aw, ah, ai, ad) = output::read_for_compare(a)?;
     let (bw, bh, bi, bd) = output::read_for_compare(b)?;
     if (aw, ah) != (bw, bh) {
@@ -476,6 +522,44 @@ fn diff_images(a: &std::path::Path, b: &std::path::Path) -> Result<String, Strin
             disp.display()
         ));
     }
-    let line = format_error(&output::compare(&ai, &bi)?, 0.0);
+    let mut line = format_error(&output::compare(&ai, &bi)?, 0.0);
+    // Where the images differ: pixel count, bounding box, largest difference
+    let (mut n, mut x0, mut y0, mut x1, mut y1) = (0usize, usize::MAX, usize::MAX, 0usize, 0usize);
+    let (mut worst, mut worst_at) = (0.0f32, (0usize, 0usize));
+    let mut diff = vec![0.0f32; aw * ah * 4];
+    for y in 0..ah {
+        for x in 0..aw {
+            let i = (y * aw + x) * 4;
+            let mut d = 0.0f32;
+            for c in 0..3 {
+                let e = (ai[i + c] - bi[i + c]).abs();
+                diff[i + c] = e;
+                d = d.max(e);
+            }
+            diff[i + 3] = 1.0;
+            if d > 1e-6 {
+                n += 1;
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                if d > worst {
+                    (worst, worst_at) = (d, (x, y));
+                }
+            }
+        }
+    }
+    if n == 0 {
+        line.push_str("\nIdentical: no pixel differs");
+    } else {
+        line.push_str(&format!(
+            "\nDiffering pixels: {n} of {} ({:.2}%) · within x {x0}–{x1}, y {y0}–{y1} · largest difference {worst:.4} at ({}, {})",
+            aw * ah,
+            100.0 * n as f64 / (aw * ah) as f64,
+            worst_at.0,
+            worst_at.1
+        ));
+    }
+    if let Some(out) = diff_out {
+        output::write_rgba_f32(out, aw, ah, diff)?;
+        line.push_str(&format!("\nWrote the per-pixel difference to {}", out.display()));
+    }
     Ok(if ad { format!("{line}\n{DISPLAY_NOTE}") } else { line })
 }

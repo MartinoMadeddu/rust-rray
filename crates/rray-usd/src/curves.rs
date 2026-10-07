@@ -16,40 +16,57 @@ impl<'s> Ctx<'s> {
         if points.is_empty() || counts.is_empty() {
             return;
         }
-        let cubic = self.attr_tok(prim, "type").as_deref() != Some("linear");
+        let widths = self.attr(prim, "widths").and_then(float_array).unwrap_or_default();
+        let normals = self.attr(prim, "normals").and_then(vec3_array).unwrap_or_default();
+        // Texture coordinates: primvars:st (or a common alias), optionally indexed
+        let st = CURVE_ST_NAMES.iter().find_map(|&name| {
+            let full = format!("primvars:{name}");
+            let mut vals = self.attr(prim, &full).and_then(vec2_array)?;
+            if let Some(idx) = self.attr(prim, &format!("{full}:indices")).and_then(int_array) {
+                vals = idx.iter().filter_map(|&i| vals.get(i as usize).copied()).collect();
+            }
+            let interp = prim.attribute(full.as_str()).get_metadata::<Value>("interpolation").ok().flatten().and_then(|v| tok(&v));
+            Some((vals, interp))
+        });
+        let input = CurveInput {
+            points,
+            counts,
+            curve_type: self.attr_tok(prim, "type"),
+            basis: self.attr_tok(prim, "basis"),
+            wrap: self.attr_tok(prim, "wrap"),
+            widths,
+            normals,
+            st,
+            label: prim.path().to_string(),
+            key: self.surface_key(prim, inh),
+        };
+        self.emit_curves(input, world, inh, out, t_read);
+    }
+
+    /// Everything after reading a BasisCurves prim (shared by both import paths).
+    pub(crate) fn emit_curves(&mut self, input: CurveInput, world: &M4, inh: &Inherit, out: &mut Emit, t_read: Instant) {
+        let CurveInput { points, counts, curve_type, basis, wrap, widths, normals, st, label, key } = input;
+        let cubic = curve_type.as_deref() != Some("linear");
         let basis = if !cubic {
             Basis::Linear
         } else {
-            match self.attr_tok(prim, "basis").as_deref() {
+            match basis.as_deref() {
                 Some("bspline") => Basis::Bspline,
                 Some("catmullRom") => Basis::CatmullRom,
                 _ => Basis::Bezier,
             }
         };
-        let wrap = match self.attr_tok(prim, "wrap").as_deref() {
+        let wrap = match wrap.as_deref() {
             Some("periodic") => Wrap::Periodic,
             Some("pinned") => Wrap::Pinned,
             _ => Wrap::Nonperiodic,
         };
-        let widths = self.attr(prim, "widths").and_then(float_array).unwrap_or_default();
-        let normals = self.attr(prim, "normals").and_then(vec3_array).unwrap_or_default();
-        // Texture coordinates: primvars:st (or a common alias), optionally indexed
-        let st = ["primvars:st", "primvars:st0", "primvars:uv", "primvars:UVMap", "primvars:map1", "primvars:st_0"]
-            .iter()
-            .find_map(|&name| {
-                let mut vals = self.attr(prim, name).and_then(vec2_array)?;
-                if let Some(idx) = self.attr(prim, &format!("{name}:indices")).and_then(int_array) {
-                    vals = idx.iter().filter_map(|&i| vals.get(i as usize).copied()).collect();
-                }
-                let interp = prim.attribute(name).get_metadata::<Value>("interpolation").ok().flatten().and_then(|v| tok(&v));
-                Some((vals, interp))
-            });
 
         let n_points = points.len();
         let n_curves = counts.len();
         let total: usize = counts.iter().map(|&c| c.max(0) as usize).sum();
         if total > n_points {
-            self.warnings.push(format!("{}: curveVertexCounts exceed points", prim.path()));
+            self.warnings.push(format!("{label}: curveVertexCounts exceed points"));
             return;
         }
         // Width / normal interpolation, inferred from array length
@@ -294,7 +311,26 @@ impl<'s> Ctx<'s> {
         self.stats.curve_prims += 1;
         self.stats.curve_segments += part.curve_segments();
         self.count(part.primitive_count());
-        let key = self.surface_key(prim, inh);
         out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place });
     }
+}
+
+/// UV-set names curves look up, in order.
+pub(crate) const CURVE_ST_NAMES: [&str; 6] = ["st", "st0", "uv", "UVMap", "map1", "st_0"];
+
+/// A BasisCurves prim as read from USD or the scene layer, before
+/// [`Ctx::emit_curves`].
+pub(crate) struct CurveInput {
+    pub points: Vec<[f32; 3]>,
+    pub counts: Vec<i64>,
+    pub curve_type: Option<String>,
+    pub basis: Option<String>,
+    pub wrap: Option<String>,
+    pub widths: Vec<f32>,
+    pub normals: Vec<[f32; 3]>,
+    /// UVs with their authored interpolation token
+    pub st: Option<(Vec<[f32; 2]>, Option<String>)>,
+    /// Prim path, for messages
+    pub label: String,
+    pub key: Option<String>,
 }
