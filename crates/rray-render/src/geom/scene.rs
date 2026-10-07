@@ -6,7 +6,7 @@ use crate::accel::FlatBvh;
 use crate::shading::network::ShadingNetwork;
 use crate::shading::Material;
 use super::{bounds_of, Blas, Affine, Instance, InstancingInput, HIDDEN, P3};
-use super::instance::{make_instance, INSTANCED};
+use super::instance::{make_instance, InstanceMotion, MotionKeys, INSTANCED, NO_MOTION};
 use rayon::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -90,6 +90,8 @@ pub struct Scene {
     /// Per material map: fully hidden when the scene was built, so its instances were
     /// left out of the top-level BVH (showing them needs a rebuild)
     pub dropped_maps: Arc<Vec<bool>>,
+    /// Moving instances' transforms over the shutter (`Instance::motion` indexes it)
+    pub motions: Arc<Vec<InstanceMotion>>,
     /// First material slot of the USD material table
     pub usd_slot_base: u32,
     /// USD instanced triangles as seen by rays (every instance counted)
@@ -118,6 +120,7 @@ impl Scene {
             material_maps: Arc::new(Vec::new()),
             instance_hidden: Arc::new(Vec::new()),
             dropped_maps: Arc::new(Vec::new()),
+            motions: Arc::new(Vec::new()),
             usd_slot_base: 0,
             instanced_triangles: 0,
             unique_triangles: 0,
@@ -138,6 +141,37 @@ impl Scene {
     /// `objects`: (object id, BLAS, placement). Objects without a placement are
     /// identity instances (geometry already in world space).
     pub fn build(objects: Vec<(u32, Arc<Blas>, Option<[f32; 12]>)>, instancing: Option<InstancingInput>) -> Scene {
+        Scene::build_motion(objects, instancing, None)
+    }
+
+    /// [`Scene::build`] with motion blur: moving objects (by id) and USD instances (by
+    /// index in `InstancingInput::instances`) get their transforms across the shutter.
+    pub fn build_motion(
+        objects: Vec<(u32, Arc<Blas>, Option<[f32; 12]>)>,
+        instancing: Option<InstancingInput>,
+        motion: Option<&SceneMotion>,
+    ) -> Scene {
+        // Motion table first, so instances can refer to it while being built in parallel
+        let mut motions: Vec<InstanceMotion> = Vec::new();
+        let mut object_motion: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let mut instance_motion: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        if let Some(mo) = motion {
+            for (id, _, _) in &objects {
+                if let Some(m) = mo.objects.get(id).and_then(InstanceMotion::from_keys) {
+                    object_motion.insert(*id, motions.len() as u32);
+                    motions.push(m);
+                }
+            }
+            let mut keys: Vec<(&u32, &MotionKeys)> = mo.instances.iter().collect();
+            keys.sort_by_key(|(n, _)| **n);
+            for (n, k) in keys {
+                if let Some(m) = InstanceMotion::from_keys(k) {
+                    instance_motion.insert(*n, motions.len() as u32);
+                    motions.push(m);
+                }
+            }
+        }
+        let motion_of = |idx: Option<&u32>| idx.map(|&i| (i, &motions[i as usize]));
         let t0 = Instant::now();
         let object_ids: Vec<u32> = objects.iter().map(|(id, _, _)| *id).collect();
         let usd_slot_base = object_ids.len() as u32;
@@ -151,7 +185,9 @@ impl Scene {
         let mut instances: Vec<Instance> = objects
             .iter()
             .enumerate()
-            .filter_map(|(i, (id, _, xf))| make_instance(&blas, &maps, i as u32, i as u32, *id, xf.as_ref().map(Affine::from_rows)))
+            .filter_map(|(i, (id, _, xf))| {
+                make_instance(&blas, &maps, i as u32, i as u32, *id, xf.as_ref().map(Affine::from_rows), motion_of(object_motion.get(id)))
+            })
             .collect();
         drop(objects);
 
@@ -171,7 +207,15 @@ impl Scene {
                 .par_iter()
                 .enumerate()
                 .filter_map(|(n, d)| {
-                    make_instance(&blas, &maps, d.blas + bb, d.map + mb, INSTANCED | n as u32, Some(Affine::from_rows(&d.xform)))
+                    make_instance(
+                        &blas,
+                        &maps,
+                        d.blas + bb,
+                        d.map + mb,
+                        INSTANCED | n as u32,
+                        Some(Affine::from_rows(&d.xform)),
+                        motion_of(instance_motion.get(&(n as u32))),
+                    )
                 })
                 .collect();
             scene.usd_instances = usd.len();
@@ -209,6 +253,7 @@ impl Scene {
             material_maps: Arc::new(maps),
             instance_hidden: Arc::new(Vec::new()),
             dropped_maps: Arc::new(dropped_maps),
+            motions: Arc::new(motions),
             unique_triangles: unique,
             ..scene
         }
@@ -264,6 +309,7 @@ impl Scene {
             material_maps: maps,
             instance_hidden: Arc::new(hidden),
             dropped_maps: self.dropped_maps.clone(),
+            motions: self.motions.clone(),
             usd_slot_base: self.usd_slot_base,
             instanced_triangles: self.instanced_triangles,
             unique_triangles: self.unique_triangles,
@@ -273,9 +319,30 @@ impl Scene {
         (scene, needs_rebuild)
     }
 
+    /// An instance's transform and inverse at shutter time `t` (its stored pair when it
+    /// doesn't move).
+    #[inline]
+    pub fn instance_xf(&self, inst: &Instance, t: f32) -> (Affine, Affine) {
+        if inst.motion == NO_MOTION {
+            (inst.xf, inst.inv)
+        } else {
+            self.motions[inst.motion as usize].at(t)
+        }
+    }
+
     /// Is the instance at `index` (top-level leaf order) hidden?
     #[inline(always)]
     pub fn instance_is_hidden(&self, index: u32) -> bool {
         self.instance_hidden.get(index as usize).copied().unwrap_or(false)
     }
 }
+
+/// Motion-blur input for [`Scene::build_motion`]: world transforms across the shutter
+/// for moving plain objects (by object id) and USD instances (by index in
+/// `InstancingInput::instances`). Static ones are simply absent.
+#[derive(Clone, Debug, Default)]
+pub struct SceneMotion {
+    pub objects: std::collections::HashMap<u32, MotionKeys>,
+    pub instances: std::collections::HashMap<u32, MotionKeys>,
+}
+

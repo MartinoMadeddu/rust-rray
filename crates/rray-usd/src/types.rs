@@ -106,6 +106,8 @@ pub struct UsdChunk {
     pub blas: Arc<Blas>,
     /// Object→world (row-major 3×4); None = identity
     pub xform: Option<[f32; 12]>,
+    /// World transforms across the shutter when it moves (motion blur)
+    pub motion: Option<Arc<rray_render::geom::MotionKeys>>,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -160,6 +162,8 @@ pub struct UsdImport {
     pub material_sources: Vec<Option<MaterialSource>>,
     /// The shutter the scene was translated with (offsets from `time`; equal = an instant)
     pub shutter: (f64, f64),
+    /// Moving instances: (index in `instances`, world transforms across the shutter)
+    pub instance_motion: Vec<(u32, Arc<rray_render::geom::MotionKeys>)>,
     /// Texture/node network per material (same indexing as `materials`)
     pub networks: Vec<Option<Arc<ShadingNetwork>>>,
     /// Unique prototypes, each built once as a BLAS in its local space

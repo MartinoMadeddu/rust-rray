@@ -271,7 +271,7 @@ impl<'s> Ctx<'s> {
         self.stats.curve_prims += 1;
         self.stats.curve_segments += part.curve_segments();
         self.count(part.primitive_count());
-        out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place });
+        out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place, motion: place.and(self.cur_motion.clone()) });
     }
 }
 

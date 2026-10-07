@@ -336,7 +336,18 @@ fresh load and in `rray` unless the matching flag was given.
 - **Camera (4a-1):** a camera that moves during the shutter is imported at shutter open with its
   pose at close attached (`UsdCamera::at_close`); the render job carries both views and each path
   sees `View::lerp(open, close, time)`.
-- Next: object and instance transforms at ray time (4a-2), then deformation (4b).
+- **Objects and instances (4a-2):** the walk computes each top-level prim's world transforms
+  across the shutter (`MotionKeys`, from the scene layer's `world_xform_samples`, animated parents
+  included); a moving prim is always placed by a transform, and native-instance / PointInstancer
+  instances get the keys composed with their local transforms. Keys travel in side tables
+  (`UsdChunk::motion`, `UsdImport::instance_motion`, `SceneMotion`), never in the instance arrays.
+  In the scene, a moving instance holds an index into `Scene::motions` (`Instance::motion`, 4
+  bytes: `node_index` became u32, so `Instance` keeps its size on 40M-instance scenes); its
+  top-level box is the union of its boxes at every key (conservative for linear interpolation),
+  and traversal uses `Scene::instance_xf(inst, time)`. Static instances keep using their stored
+  transforms by reference, and static transforms are computed exactly as before, so static
+  scenes are bit-identical.
+- Next: deformation (4b): animated points, animated PointInstancer arrays, `velocities`.
 
 ## Instancing at scale
 

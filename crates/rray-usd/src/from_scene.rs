@@ -63,6 +63,25 @@ fn find<'a>(pvs: &'a [rs::Primvar], name: &str) -> Option<&'a rs::Primvar> {
 
 impl<'s> Ctx<'s> {
     /// The scene-layer counterpart of [`Ctx::walk`].
+    /// A prim's world transforms across the shutter (the import's root rotation
+    /// included), at the scene layer's sample times inside it plus its ends, with
+    /// times normalized to [0, 1]; `None` when the shutter is closed or it doesn't move.
+    pub(crate) fn motion_keys(&self, sc: &rs::Scene, path: &rs::Path, t: f64) -> Option<Arc<MotionKeys>> {
+        let (open, close) = (t + self.shutter.0, t + self.shutter.1);
+        if close <= open {
+            return None;
+        }
+        let samples = sc.world_xform_samples(path, open, close);
+        if samples.len() < 2 {
+            return None;
+        }
+        let span = close - open;
+        Some(Arc::new(MotionKeys {
+            times: samples.iter().map(|(ts, _)| ((ts - open) / span) as f32).collect(),
+            xforms: samples.iter().map(|(_, m)| to_rows(&(self.root * m4_from(m)))).collect(),
+        }))
+    }
+
     pub(crate) fn walk_scene(&mut self, sc: &rs::Scene, path: &rs::Path, parent: &M4, inh: &Inherit, parent_node: usize, out: &mut Emit) {
         if self.aborted {
             return;
@@ -91,6 +110,9 @@ impl<'s> Ctx<'s> {
 
         let local = m4_from(&prim.local_xform_at(t));
         let world = if prim.reset_xform_stack { self.root * local } else { parent * local };
+        // Motion blur: this prim's world transforms across the shutter, when it moves
+        // (prims inside prototypes move with their instances instead)
+        self.cur_motion = if self.proto_depth == 0 { self.motion_keys(sc, path, t) } else { None };
         let mut inh = inh.clone();
         if let Some(m) = &prim.material_binding {
             inh.material = Some(m.as_str().to_string());

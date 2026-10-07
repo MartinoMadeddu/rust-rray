@@ -58,7 +58,7 @@ impl<'s> Ctx<'s> {
         let base_bucket = subsets.len();
         for i in 0..=base_bucket {
             let key = if i == base_bucket { base_key.clone() } else { Some(subsets[i].1.clone()) };
-            out.batches.push(Batch { key, part: PartSrc::Pending { job, bucket: i as u32 }, node: self.cur_node, xform: place });
+            out.batches.push(Batch { key, part: PartSrc::Pending { job, bucket: i as u32 }, node: self.cur_node, xform: place, motion: place.and(self.cur_motion.clone()) });
         }
         let job_data = MeshJob {
             points,

@@ -101,10 +101,18 @@ impl Session {
         let mut objects = Vec::with_capacity(imp.chunks.len());
         let mut materials = Vec::with_capacity(imp.chunks.len() + imp.materials.len());
         let mut slot_networks = Vec::with_capacity(materials.capacity());
+        // Motion blur: moving objects (by id) and instances (by index)
+        let mut motion = rray_render::geom::SceneMotion::default();
         for (i, c) in imp.chunks.into_iter().enumerate() {
             materials.push(imp.materials[c.material].1);
             slot_networks.push(networks[c.material].clone());
+            if let Some(k) = &c.motion {
+                motion.objects.insert(i as u32, (**k).clone());
+            }
             objects.push((i as u32, c.blas, c.xform));
+        }
+        for (n, k) in &imp.instance_motion {
+            motion.instances.insert(*n, (**k).clone());
         }
         materials.extend(imp.materials.iter().map(|(_, m)| *m));
         slot_networks.extend(networks.iter().cloned());
@@ -133,7 +141,11 @@ impl Session {
             InstancingInput { blas: imp.prototypes, instances: Arc::new(instances), maps }
         });
         let t_setup = t_setup0.elapsed();
-        let scene = Arc::new(Scene::build(objects, instancing));
+        let moving = (motion.objects.len(), motion.instances.len());
+        let scene = Arc::new(if moving == (0, 0) { Scene::build(objects, instancing) } else { Scene::build_motion(objects, instancing, Some(&motion)) });
+        if moving != (0, 0) {
+            log(&format!("Motion blur: {} moving object(s), {} moving instance(s)", moving.0, moving.1));
+        }
         log(&format!("Scene: {} BVH nodes, built in {:.0} ms", scene.node_count, scene.build_time.as_secs_f64() * 1000.0));
 
         // DomeLight → environment (texture, or its constant color)

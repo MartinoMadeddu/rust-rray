@@ -36,7 +36,7 @@ use openusd::sdf::{Value, ValueKind};
 use openusd::usd::{Prim, Stage, TimeCode};
 use rayon::prelude::*;
 use rray_render::geom::curves::{Basis, CurveSt, Wrap};
-use rray_render::geom::{Blas, Geom, InstanceDesc, Part, PartBuilder, P3, V3};
+use rray_render::geom::{Blas, Geom, InstanceDesc, MotionKeys, Part, PartBuilder, P3, V3};
 use rray_render::lights::{self, LightDesc, LightKind, Shape, Shaping};
 use rray_mtlx as mtlx;
 use rray_render::shading::network::{Param, ShadingNetwork, NORMAL_OUTPUT};
@@ -102,6 +102,8 @@ struct Batch {
     node: usize,
     /// Object→world placement for flat prims (row-major 3×4); None = already in place
     xform: Option<[f32; 12]>,
+    /// World transforms across the shutter when the prim moves (motion blur)
+    motion: Option<Arc<MotionKeys>>,
 }
 
 /// A batch's geometry: built, or a mesh still being built in parallel (resolved
@@ -135,6 +137,8 @@ struct InstRef {
 struct Emit {
     batches: Vec<Batch>,
     instances: Vec<InstRef>,
+    /// Moving instances: (index in `instances`, world transforms across the shutter)
+    inst_motion: Vec<(usize, Arc<MotionKeys>)>,
 }
 
 /// A prototype extracted once in its own local space, with its own mini hierarchy.
@@ -189,6 +193,9 @@ struct Ctx<'s> {
     /// Hierarchy under construction (swapped out while extracting prototypes)
     tree: Vec<UsdNode>,
     cur_node: usize,
+    /// The current prim's world transforms across the shutter, when it moves (set by
+    /// the walk at the top level; `None` inside prototypes)
+    cur_motion: Option<Arc<MotionKeys>>,
     nodes_capped: bool,
     proto_depth: usize,
     /// Shutter offsets from the frame time (motion blur)

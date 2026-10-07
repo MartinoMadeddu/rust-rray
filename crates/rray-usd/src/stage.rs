@@ -83,6 +83,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             flags: NodeFlags::default(),
         }],
         cur_node: 0,
+        cur_motion: None,
         nodes_capped: false,
         proto_depth: 0,
         shutter,
@@ -134,8 +135,10 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     // Build the meshes still queued (in parallel), then swap every placeholder for its
     // finished part, in traversal order
     ctx.flush_meshes(false);
-    let batches: Vec<(Option<String>, Part, usize, Option<[f32; 12]>)> =
-        std::mem::take(&mut emit.batches).into_iter().map(|b| (b.key, ctx.resolve_part(b.part), b.node, b.xform)).collect();
+    let batches: Vec<(Option<String>, Part, usize, Option<[f32; 12]>, Option<Arc<MotionKeys>>)> = std::mem::take(&mut emit.batches)
+        .into_iter()
+        .map(|b| (b.key, ctx.resolve_part(b.part), b.node, b.xform, b.motion))
+        .collect();
     let proto_geoms: Vec<Vec<Part>> = std::mem::take(&mut ctx.proto_geoms)
         .into_iter()
         .map(|parts| parts.into_iter().map(|p| ctx.resolve_part(p)).collect())
@@ -178,7 +181,9 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let mut materials: Vec<(String, Material)> = Vec::new();
     let mut material_sources: Vec<Option<MaterialSource>> = Vec::new();
     let mut chunk_index: HashMap<(usize, usize), usize> = HashMap::default();
-    let Emit { batches: _, instances: inst_refs } = emit;
+    let Emit { batches: _, instances: inst_refs, inst_motion } = emit;
+    let inst_motion: HashMap<usize, Arc<MotionKeys>> = inst_motion.into_iter().collect();
+    let mut instance_motion: Vec<(u32, Arc<MotionKeys>)> = Vec::new();
     // Material key → index in the output table (registers new materials on first use)
     let ctx_materials = &ctx.materials;
     let ctx_networks = &ctx.networks;
@@ -195,8 +200,8 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         mat_index.insert(key.to_string(), materials.len() - 1);
         materials.len() - 1
     };
-    let mut chunk_parts: Vec<(usize, usize, Part, Option<[f32; 12]>)> = Vec::new();
-    for (key, part, node, xform) in batches {
+    let mut chunk_parts: Vec<(usize, usize, Part, Option<[f32; 12]>, Option<Arc<MotionKeys>>)> = Vec::new();
+    for (key, part, node, xform, motion) in batches {
         if part.is_empty() {
             continue;
         }
@@ -204,7 +209,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         let mi = material_of(&key);
         let ci = *chunk_index.entry((node, mi)).or_insert_with(|| {
             // All batches of one prim share its placement
-            chunk_parts.push((node, mi, Part::default(), xform));
+            chunk_parts.push((node, mi, Part::default(), xform, motion));
             chunk_parts.len() - 1
         });
         chunk_parts[ci].2.append(part);
@@ -218,7 +223,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let mut keys_materials: HashMap<usize, Vec<u32>> = HashMap::default();
     let mut bindings: Vec<UsdBinding> = Vec::new();
     let mut instances: Vec<InstanceDesc> = Vec::with_capacity(inst_refs.len());
-    for r in &inst_refs {
+    for (ri, r) in inst_refs.iter().enumerate() {
         if proto_parts.get(r.proto as usize).copied().unwrap_or(0) == 0 {
             continue;
         }
@@ -232,6 +237,9 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             bindings.push(UsdBinding { materials, nodes: b.nodes.clone() });
             (bindings.len() - 1) as u32
         });
+        if let Some(k) = inst_motion.get(&ri) {
+            instance_motion.push((instances.len() as u32, k.clone()));
+        }
         instances.push(InstanceDesc { blas: r.proto, map, xform: r.xf });
     }
     drop(inst_refs);
@@ -240,7 +248,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let t_blas0 = Instant::now();
     let chunks: Vec<UsdChunk> = chunk_parts
         .into_par_iter()
-        .map(|(node, material, part, xform)| UsdChunk { node, material, blas: Arc::new(Blas::build(vec![part])), xform })
+        .map(|(node, material, part, xform, motion)| UsdChunk { node, material, blas: Arc::new(Blas::build(vec![part])), xform, motion })
         .collect();
 
     // Build every prototype's BLAS once, in parallel
@@ -382,6 +390,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         materials,
         material_sources,
         shutter,
+        instance_motion,
         networks,
         prototypes,
         prototype_names,
@@ -478,6 +487,9 @@ impl<'s> Ctx<'s> {
     pub(crate) fn placement(&self, world: &M4) -> (M4, Option<[f32; 12]>) {
         if self.proto_depth > 0 {
             (*world, None)
+        } else if self.cur_motion.is_some() {
+            // Moving: always placed by a transform (interpolated at ray time)
+            (M4::identity(), Some(to_rows(world)))
         } else if *world == M4::identity() {
             (M4::identity(), None)
         } else {

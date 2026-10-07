@@ -8,10 +8,11 @@
     renderSettingsPrimPath = "/Render/settings"
 )
 
-# Prototype for the native instance (an `over` isn't rendered by itself)
-over "Protos"
+# Prototype for the native instance: an abstract `class` (never rendered itself), with
+# the geometry as a child (an instance shares its descendants, not its own prim)
+class Xform "BallProto"
 {
-    def Sphere "Ball"
+    def Sphere "geo"
     {
         double radius = 0.3
         color3f[] primvars:displayColor = [(0.9, 0.6, 0.1)]
@@ -52,7 +53,7 @@ def Xform "World"
     # A native instance moving up
     def Xform "lifted" (
         instanceable = true
-        references = </Protos/Ball>
+        references = </BallProto>
     )
     {
         double3 xformOp:translate.timeSamples = {

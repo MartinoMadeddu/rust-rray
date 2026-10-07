@@ -363,11 +363,24 @@ Motion blur is on when the render has a **shutter interval**: the render camera'
 dedicated sampler dimension), and everything it hits is seen at that time. `-no-motion-blur`
 renders an instant.
 
-Supported so far: **camera motion** (the camera's transform interpolated between shutter open
-and close). Moving objects and instances come next, then deforming meshes. A static scene, or
+Supported: **camera motion** (the camera's transform between shutter open and close) and
+**transform motion**: moving prims, native instances, and PointInstancers whose prim moves
+(every point moves with it), including motion inherited from animated parents. Transforms are
+interpolated linearly between the samples inside the shutter (component-wise, as USD
+interpolates resolved matrices), so large rotations between two samples shear slightly; more
+samples give smoother arcs. Not yet: deforming meshes (animated points), PointInstancers whose
+positions / orientations are themselves animated, and `velocities`. A static scene, or
 any render without a shutter, is bit-identical to before: the time dimension is only drawn when
 motion blur is on.
 
-`tests/scenes/motion_camera.usda` is a small test: three spheres and a camera moving sideways
-during a 0–0.5 shutter at frame 1.
+Time samples follow USD's rules: values are interpolated between samples and **held** outside
+them, never extrapolated. A shutter reaching before the first sample (or after the last) sees
+the object still there, so for centred shutters the animation needs samples on both sides of
+the frame.
+
+`tests/scenes/motion_camera.usda` is a small test: three spheres and a camera moving sideways at
+constant speed (samples at frames 0–3), rendered at frame 1 with a 0–0.5 shutter; try
+`-shutter -0.5 0.5` for a centred blur twice as long. `tests/scenes/motion_objects.usda` has a
+static camera and moving things: a sliding sphere, a spinning cube, a rising native instance and
+a PointInstancer moving towards the camera.
 

@@ -13,7 +13,7 @@ impl<'s> Ctx<'s> {
         let mut part = Part::from_geoms(&geoms);
         part.shadow_opaque = inh.opaque;
         self.count(part.primitive_count());
-        out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place });
+        out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place, motion: place.and(self.cur_motion.clone()) });
     }
 
     pub(crate) fn points(&mut self, prim: &Prim, world: &M4, inh: &Inherit, out: &mut Emit) {
@@ -40,7 +40,7 @@ impl<'s> Ctx<'s> {
         let mut part = Part::from_geoms(&geoms);
         part.shadow_opaque = inh.opaque;
         self.count(part.primitive_count());
-        out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place });
+        out.batches.push(Batch { key, part: PartSrc::Ready(part), node: self.cur_node, xform: place, motion: place.and(self.cur_motion.clone()) });
     }
 }
 

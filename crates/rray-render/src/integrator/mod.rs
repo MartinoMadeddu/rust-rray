@@ -12,7 +12,7 @@ use bvh::ray::Ray;
 use nalgebra::Matrix3;
 
 use crate::accel::{Counters, RtRay};
-use crate::geom::{Affine, Instance, Scene, HIDDEN, P3, V3};
+use crate::geom::{Affine, Instance, Scene, HIDDEN, NO_MOTION, P3, V3};
 use crate::lights::environment::Environment;
 use crate::lights::LightSet;
 use crate::render::{RenderMode, RenderSettings};
@@ -220,12 +220,13 @@ impl<'a> Tracer<'a> {
     /// Ray in an instance's BLAS space: (local ray, length scale).
     /// Local distances = world distances × scale. Identity instances pass through.
     #[inline]
-    fn to_instance(inst: &Instance, ray: &RtRay) -> Option<(RtRay, f32)> {
+    /// `inv`: the instance's inverse transform (at the path's time when it moves).
+    fn to_instance(inst: &Instance, inv: &Affine, ray: &RtRay) -> Option<(RtRay, f32)> {
         if inst.identity {
             return Some((*ray, 1.0));
         }
-        let lo = inst.inv.point(&ray.o);
-        let ld = inst.inv.vector(&ray.d);
+        let lo = inv.point(&ray.o);
+        let ld = inv.vector(&ray.d);
         let len = ld.norm();
         (len > 0.0 && len.is_finite()).then(|| (RtRay::new(lo, ld / len), len))
     }
@@ -238,6 +239,8 @@ impl<'a> Tracer<'a> {
 
     fn closest_hit(&self, ray: &Ray<f32, 3>, stats: &mut Stats) -> Option<Hit> {
         stats.hit_rays += 1;
+        // The path's shutter time (motion blur; 0 otherwise)
+        let time = stats.time;
         let r = RtRay::new(ray.origin, ray.direction);
         let mut t_max = f32::INFINITY;
         // (instance index, primitive index, u, v, local length scale)
@@ -257,7 +260,15 @@ impl<'a> Tracer<'a> {
                     c.instance_entries += 1;
                     let blas = &scene.blas[inst.blas as usize];
                     let Some(bbvh) = &blas.bvh else { continue };
-                    let Some((lr, len)) = Self::to_instance(inst, &r) else { continue };
+                    // Moving instances: the transform at this path's time (static ones as stored)
+                    let moved;
+                    let inv = if inst.motion == NO_MOTION {
+                        &inst.inv
+                    } else {
+                        moved = scene.instance_xf(inst, time).1;
+                        &moved
+                    };
+                    let Some((lr, len)) = Self::to_instance(inst, inv, &r) else { continue };
                     let map = scene.material_maps.get(inst.map as usize);
                     let mut lt = *t * len;
                     let mut local: Option<(u32, f32, f32)> = None;
@@ -300,21 +311,22 @@ impl<'a> Tracer<'a> {
                 let sf = blas.surface(j, &p, u, v, &ray.direction);
                 (p, sf, sf.n, sf.ng, sf.tangent, sf.bitangent, sf.dpdu, sf.dpdv, sf.uv_density, sf.dpdb, sf.dndb)
             } else {
-                let pl = inst.inv.point(&p);
-                let dl = inst.inv.vector(&ray.direction).normalize();
-                let nm = inst.inv.m.transpose();
+                let (ixf, iinv) = self.scene.instance_xf(inst, time);
+                let pl = iinv.point(&p);
+                let dl = iinv.vector(&ray.direction).normalize();
+                let nm = iinv.m.transpose();
                 let sf = blas.surface(j, &pl, u, v, &dl);
                 (
                     pl,
                     sf,
                     (nm * sf.n).normalize(),
                     (nm * sf.ng).normalize(),
-                    inst.xf.vector(&sf.tangent).normalize(),
-                    inst.xf.vector(&sf.bitangent).normalize(),
-                    inst.xf.vector(&sf.dpdu),
-                    inst.xf.vector(&sf.dpdv),
+                    ixf.vector(&sf.tangent).normalize(),
+                    ixf.vector(&sf.bitangent).normalize(),
+                    ixf.vector(&sf.dpdu),
+                    ixf.vector(&sf.dpdv),
                     sf.uv_density * len,
-                    [inst.xf.vector(&sf.dpdb[0]), inst.xf.vector(&sf.dpdb[1])],
+                    [ixf.vector(&sf.dpdb[0]), ixf.vector(&sf.dpdb[1])],
                     // Normal derivatives follow the normal transform (renormalization ignored)
                     [nm * sf.dndb[0], nm * sf.dndb[1]],
                 )
@@ -424,6 +436,7 @@ impl<'a> Tracer<'a> {
     /// Shadow ray limited to `max_t`. `dir` must be normalized.
     fn occluded_dist(&self, origin: P3, dir: V3, max_t: f32, stats: &mut Stats) -> bool {
         stats.shadow_rays += 1;
+        let time = stats.time;
         // The infinite ground plane blocks everything below the horizon
         if self.s.ground && dir.y < 0.0 && origin.y > self.ground_y {
             let t = (self.ground_y - origin.y) / dir.y;
@@ -443,7 +456,15 @@ impl<'a> Tracer<'a> {
                 c.instance_entries += 1;
                 let blas = &scene.blas[inst.blas as usize];
                 let Some(bbvh) = &blas.bvh else { continue };
-                let Some((lr, len)) = Self::to_instance(inst, &r) else { continue };
+                // Moving instances: the transform at this path's time (static ones as stored)
+                    let moved;
+                    let inv = if inst.motion == NO_MOTION {
+                        &inst.inv
+                    } else {
+                        moved = scene.instance_xf(inst, time).1;
+                        &moved
+                    };
+                    let Some((lr, len)) = Self::to_instance(inst, inv, &r) else { continue };
                 let map = scene.material_maps.get(inst.map as usize);
                 let lt = max_t * len;
                 let blocked = bbvh.any(&lr, lt, c, |f, n, c2| {

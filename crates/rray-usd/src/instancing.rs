@@ -8,6 +8,9 @@ impl<'s> Ctx<'s> {
         if let Some(d) = self.proto_cache.get(&key) {
             return d.clone();
         }
+        // The prototype walk resets the current prim's motion (prototypes don't move by
+        // themselves); keep the caller's (a moving instance or instancer) for its emission
+        let saved_motion = self.cur_motion.take();
         // Build the prototype in its own local space and its own node arena
         let saved_tree = std::mem::replace(
             &mut self.tree,
@@ -86,6 +89,7 @@ impl<'s> Ctx<'s> {
             }
         }
         let nodes = std::mem::replace(&mut self.tree, saved_tree);
+        self.cur_motion = saved_motion;
         self.cur_node = saved_cur;
         // Geometry is stored once per prototype; instances only reference it
         let id = self.proto_geoms.len() as u32;
@@ -154,11 +158,18 @@ impl<'s> Ctx<'s> {
         if !data.own.keys.is_empty() {
             let binding = self.remap_binding(&data.own, inh, map, node);
             out.instances.push(InstRef { proto: data.id, binding, xf: to_rows(m) });
+            if let Some(k) = &self.cur_motion {
+                out.inst_motion.push((out.instances.len() - 1, k.clone()));
+            }
         }
         for ni in &data.nested {
             let src = self.bindings[ni.binding as usize].clone();
             let binding = self.remap_binding(&src, inh, map, node);
-            out.instances.push(InstRef { proto: ni.proto, binding, xf: to_rows(&(m * from_rows(&ni.xf))) });
+            let local = from_rows(&ni.xf);
+            out.instances.push(InstRef { proto: ni.proto, binding, xf: to_rows(&(m * local)) });
+            if let Some(k) = &self.cur_motion {
+                out.inst_motion.push((out.instances.len() - 1, Arc::new(compose_keys(k, &local))));
+            }
         }
     }
     /// Expand a PointInstancer into instances (shared by both import paths).
@@ -198,11 +209,20 @@ impl<'s> Ctx<'s> {
             // USD applies scale, then orientation, then translation
             let m = world * t * r * s;
             for (proto, binding, local) in plan {
+                // (computed exactly as before motion blur: static renders stay bit-identical)
                 let xf = match local {
                     Some(l) => m * from_rows(l),
                     None => m,
                 };
                 out.instances.push(InstRef { proto: *proto, binding: *binding, xf: to_rows(&xf) });
+                // A moving instancer moves every point with it
+                if let Some(k) = &self.cur_motion {
+                    let point = match local {
+                        Some(l) => t * r * s * from_rows(l),
+                        None => t * r * s,
+                    };
+                    out.inst_motion.push((out.instances.len() - 1, Arc::new(compose_keys(k, &point))));
+                }
             }
         }
     }
@@ -246,4 +266,10 @@ pub(crate) fn proxy_to_prototype(sc: &rray_scene::Scene, path: rray_scene::Path)
         }
     }
     path
+}
+
+/// World motion keys followed by a fixed local transform (an instance inside a moving
+/// prim): each key times `local`.
+fn compose_keys(k: &MotionKeys, local: &M4) -> MotionKeys {
+    MotionKeys { times: k.times.clone(), xforms: k.xforms.iter().map(|x| to_rows(&(from_rows(x) * local))).collect() }
 }
