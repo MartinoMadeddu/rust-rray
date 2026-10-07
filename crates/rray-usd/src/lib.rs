@@ -4,17 +4,20 @@
 //! The composed stage (sublayers, references, payloads, variants, inherits…) is
 //! resolved by `openusd`; this crate walks it and produces renderer data:
 //!
-//! | module | translates |
+//! | module | role |
 //! |---|---|
-//! | `stage` | entry point, traversal, hierarchy tree, import result |
-//! | `xform` | xformOps, placement |
-//! | `mesh` | Mesh, GeomSubsets, normals / UV primvars |
-//! | `curves` | BasisCurves |
-//! | `gprims` | Sphere, Cube, Cylinder, Cone, Capsule, Plane, Points |
+//! | `stage` | entry point (`load`), translate → walk → assemble the import result |
+//! | `to_scene` | USD stage → scene layer (`rray-scene`): the only code reading the stage |
+//! | `from_scene` | scene-layer walk: transforms, visibility, bindings, hierarchy tree |
+//! | `mesh` / `curves` / `gprims` | geometry builders (`emit_*`): triangulation, subdivision, parts |
 //! | `instancing` | native instances, PointInstancer, prototypes |
-//! | `materials` | material binding, surface shaders → OpenPBR |
-//! | `materialx` | shader graphs → shading networks |
-//! | `camera` | cameras, RenderSettings |
+//! | `scene_materials` | materials: networks → OpenPBR parameters and shading networks |
+//! | `scene_lights` | UsdLux lights and the DomeLight |
+//! | `camera` | cameras, RenderSettings, USD camera → renderer view |
+//! | `materials` / `materialx` | material keys and sources, MaterialX documents and compilation |
+//! | `xform` | xformOps, placement, quaternions |
+//! | `export` | override-layer (`.usda`) export |
+//! | `session` | headless sessions (`rray`): load, textures, scene build |
 //! | `values` | `sdf::Value` conversions |
 //!
 //! `Stage` is `!Send`, so a load runs on one thread and only the translated
@@ -47,16 +50,18 @@ mod gprims;
 mod instancing;
 mod materials;
 mod materialx;
-mod scene_shading;
+mod scene_lights;
+mod scene_materials;
 mod mesh;
 pub mod session;
 mod stage;
 mod types;
 mod values;
 pub mod to_scene;
+pub mod export;
 mod xform;
 
-pub use camera::view_from_usd;
+pub use camera::{apply_render_settings, filter_token, sampler_token, view_from_usd, RRAY_SETTINGS};
 pub use stage::load;
 pub use to_scene::{translate as translate_to_scene, SceneOptions, Translated};
 pub use types::*;
@@ -162,6 +167,8 @@ struct Ctx<'s> {
     base_dir: PathBuf,
     /// material key -> (display name, material)
     materials: HashMap<String, (String, Material)>,
+    /// Material key → its USD source (for override-layer export)
+    material_sources: HashMap<String, MaterialSource>,
     /// (prototype path, include root xform) -> local-space batches
     proto_cache: HashMap<(String, bool), Arc<ProtoData>>,
     /// Prototype geometry: per prototype, per part (local space)

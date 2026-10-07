@@ -1,6 +1,7 @@
-//! Cameras and RenderSettings, and USD camera → renderer view.
+//! Cameras and RenderSettings from the scene layer, and USD camera → renderer view.
 
 use crate::*;
+use rray_scene as rs;
 
 use rray_render::camera::View;
 
@@ -27,3 +28,133 @@ pub fn view_from_usd(cam: &UsdCamera, width: usize, height: usize) -> View {
         offset: [cam.h_offset / f, cam.v_offset / f],
     }
 }
+
+impl<'s> Ctx<'s> {
+    /// `camera`, from a scene-layer camera.
+    pub(crate) fn camera_scene(&mut self, name: &str, c: &rs::Camera, world: &M4, t: f64) {
+        let focal = c.focal_length.at(t).unwrap_or(50.0) as f64;
+        let (hap, vap) = (c.horizontal_aperture, c.vertical_aperture);
+        let (hoff, voff) = (c.horizontal_aperture_offset, c.vertical_aperture_offset);
+        let vfov = (2.0 * (vap / (2.0 * focal.max(1e-6))).atan()).to_degrees() as f32;
+        let eye = xf_point(world, [0.0, 0.0, 0.0]);
+        let m3 = world.fixed_view::<3, 3>(0, 0).into_owned();
+        let axis = |x: f64, y: f64, z: f64| {
+            let v = m3 * Vector3::new(x, y, z);
+            V3::new(v.x as f32, v.y as f32, v.z as f32).normalize()
+        };
+        let focus = c.focus_distance.at(t).unwrap_or(0.0);
+        self.cameras.push(UsdCamera {
+            name: name.to_string(),
+            eye,
+            forward: axis(0.0, 0.0, -1.0),
+            right: axis(1.0, 0.0, 0.0),
+            up: axis(0.0, 1.0, 0.0),
+            vfov_deg: vfov,
+            focus_distance: (focus > 0.0).then_some(focus),
+            focal_length: focal as f32,
+            h_aperture: hap as f32,
+            v_aperture: vap as f32,
+            h_offset: hoff as f32,
+            v_offset: voff as f32,
+            clipping: c.clipping_range,
+        });
+    }
+
+    /// `render_settings`, from a scene-layer RenderSettings prim.
+    pub(crate) fn render_settings_scene(&mut self, path: &str, r: &rs::RenderSettings) {
+        let preferred = self.render_settings_path.as_deref() == Some(path);
+        if self.render_settings.is_some() && !preferred {
+            return;
+        }
+        self.render_settings = Some(UsdRenderSettings {
+            path: path.to_string(),
+            resolution: r.resolution.filter(|r| r[0] > 0 && r[1] > 0),
+            camera: r.camera.as_ref().map(|p| p.as_str().to_string()),
+            rray: r.attributes.iter().filter(|(n, _)| n.starts_with("rray:")).cloned().collect(),
+        });
+    }
+}
+
+/// rray settings a RenderSettings prim can carry: (attribute, matching `rray` flag).
+/// The export writes them; [`apply_render_settings`] reads them back.
+pub const RRAY_SETTINGS: &[(&str, &str)] = &[
+    ("rray:samplesPerPixel", "-spp"),
+    ("rray:maxBounces", "-max-depth"),
+    ("rray:pathRegularization", "-path-regularisation"),
+    ("rray:transmissiveShadows", "-transmit-shadow"),
+    ("rray:indirectClamp", "-clamp"),
+    ("rray:sampler", "-sampler"),
+    ("rray:pixelFilter", "-filter"),
+    ("rray:filterWidth", "-filter-width"),
+    ("rray:lightSamples", "-light-samples"),
+    ("rray:envLightSamples", "-env-samples"),
+];
+
+/// Sampler token as written in RenderSettings.
+pub fn sampler_token(s: rray_render::sampling::SamplerKind) -> &'static str {
+    use rray_render::sampling::SamplerKind as K;
+    match s {
+        K::Random => "random",
+        K::ZSobol => "zsobol",
+        K::ZSobol4D => "zsobol4d",
+    }
+}
+
+/// Pixel filter token as written in RenderSettings.
+pub fn filter_token(f: rray_render::film::PixelFilter) -> &'static str {
+    match f {
+        rray_render::film::PixelFilter::Box => "box",
+        rray_render::film::PixelFilter::Mitchell => "mitchell",
+    }
+}
+
+/// Apply a stage's RenderSettings (`rray:*` attributes) to render settings. `keep(attr)`
+/// returning true leaves that setting alone (e.g. `rray` flags given explicitly win).
+/// Resolution and camera are separate (`UsdRenderSettings::resolution` / `camera`).
+/// Returns the attributes applied.
+pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render::RenderSettings, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
+    use rray_scene::ShaderValue as V;
+    let num = |v: &V| match v {
+        V::Float(f) => Some(*f as f64),
+        V::Int(i) => Some(*i as f64),
+        V::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        _ => None,
+    };
+    let text = |v: &V| match v {
+        V::String(t) => Some(t.to_ascii_lowercase()),
+        _ => None,
+    };
+    let mut applied = Vec::new();
+    for (name, v) in &rs.rray {
+        if keep(name) {
+            continue;
+        }
+        let ok = match name.as_str() {
+            "rray:samplesPerPixel" => num(v).map(|x| s.spp = (x as u32).max(1)).is_some(),
+            "rray:maxBounces" => num(v).map(|x| s.max_bounces = x.max(0.0) as u32).is_some(),
+            "rray:pathRegularization" => num(v).map(|x| s.regularize = x != 0.0).is_some(),
+            "rray:transmissiveShadows" => num(v).map(|x| s.transmissive_shadows = x != 0.0).is_some(),
+            "rray:indirectClamp" => num(v).map(|x| s.clamp = x.max(0.0) as f32).is_some(),
+            "rray:filterWidth" => num(v).map(|x| s.filter_width = x.max(0.0) as f32).is_some(),
+            "rray:lightSamples" => num(v).map(|x| s.light_samples = (x as u32).max(1)).is_some(),
+            "rray:envLightSamples" => num(v).map(|x| s.ibl_samples = (x as u32).max(1)).is_some(),
+            "rray:sampler" => match text(v).as_deref() {
+                Some("random") => (s.sampler = rray_render::sampling::SamplerKind::Random, true).1,
+                Some("zsobol") => (s.sampler = rray_render::sampling::SamplerKind::ZSobol, true).1,
+                Some("zsobol4d") => (s.sampler = rray_render::sampling::SamplerKind::ZSobol4D, true).1,
+                _ => false,
+            },
+            "rray:pixelFilter" => match text(v).as_deref() {
+                Some("box") => (s.filter = rray_render::film::PixelFilter::Box, true).1,
+                Some("mitchell") => (s.filter = rray_render::film::PixelFilter::Mitchell, true).1,
+                _ => false,
+            },
+            _ => false,
+        };
+        if ok {
+            applied.push(name.clone());
+        }
+    }
+    applied
+}
+

@@ -120,6 +120,10 @@ struct UsdState {
     subtree_prims: Vec<usize>,
     chunks: Vec<ChunkRef>,
     materials: Vec<(String, Material)>,
+    /// The materials as imported (edits are diffed against these when exporting)
+    materials_imported: Vec<Material>,
+    /// Per material: its USD material / surface shader (for exporting edits)
+    material_sources: Vec<Option<usd::MaterialSource>>,
     networks: Vec<Option<Arc<ShadingNetwork>>>,
     selected: Option<usize>,
 

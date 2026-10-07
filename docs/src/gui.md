@@ -179,3 +179,58 @@ Showing it again is instant too, unless it was already hidden when the scene was
 (for example hidden before reloading the stage): then the top-level BVH is rebuilt in the
 background to include it. Builds only include visible geometry, so hidden things cost no memory
 there.
+
+## Exporting a USD layer
+
+**Export layer…** (next to *Remove* in the USD stage panel) saves your changes as a `.usda`
+**override layer**: it sublayers the loaded stage and holds only what changed, so the original
+files are never modified. Open the layer in rray, usdview or Solaris to get the scene with your
+edits on top. It contains:
+
+- **Hidden prims**: `visibility = "invisible"` on the topmost prims you hid. Prims *inside* an
+  instance can't be edited in USD; they're reported, not written (hide the instance itself).
+- **Edited materials**: only the parameters you changed, written on the material's surface
+  shader with the right names and types for `open_pbr_surface`, `standard_surface` and
+  `UsdPreviewSurface`. Parameters driven by a texture connection, and closure-graph materials,
+  are reported instead (a value wouldn't override a connection).
+- **Camera and render settings**: the current view as `/rray/camera` (in the stage's own axes,
+  Z-up stages included) and `/rray/settings`, made the stage's render settings: resolution,
+  camera, and rray's settings as `rray:*` attributes (`samplesPerPixel`, `maxBounces`,
+  `pathRegularization`, `transmissiveShadows`, `indirectClamp`, `sampler`, `pixelFilter`,
+  `filterWidth`, `lightSamples`, `envLightSamples`).
+
+Edits that couldn't be written (for example a material defined in a referenced MaterialX
+document, or a texture-driven parameter) are listed in the status message and as comments at
+the top of the layer.
+
+## Render settings from the stage
+
+When a stage has RenderSettings (its `renderSettingsPrimPath`, or the first RenderSettings
+prim), loading it sets the GUI to them: the resolution (in Resolution mode), rray's `rray:*`
+settings, and the view through its camera. A reload of the same stage keeps your current
+settings instead. The import notes list what was applied.
+
+The layer also repeats the stage's `upAxis`, `metersPerUnit` and time range: USD reads those only
+from the root layer. An example:
+
+```
+#usda 1.0
+(
+    doc = "rray overrides of lion.usda"
+    subLayers = [
+        @./lion.usda@
+    ]
+    upAxis = "Z"
+    metersPerUnit = 1
+    renderSettingsPrimPath = "/rray/settings"
+)
+
+over "Statue"
+{
+    over "base"
+    {
+        token visibility = "invisible"
+    }
+}
+```
+

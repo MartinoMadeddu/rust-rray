@@ -284,6 +284,7 @@ impl App {
         let selected = selected_path.and_then(|p| imp.nodes.iter().position(|n| n.path == p));
 
         self.usd_lights = LightSet::new(&imp.lights);
+        let mut settings_note: Option<String> = None;
         if !reloading {
             if !self.usd_lights.is_empty() || imp.dome.is_some() {
                 self.settings.sun_enabled = false; // the stage brings its own lighting
@@ -295,6 +296,23 @@ impl App {
                 self.settings.env_rotation = 0.0;
             }
             self.frame_on_build = true;
+            // The stage's RenderSettings: resolution, rray settings and the camera
+            if let Some(rs) = &imp.render_settings {
+                let mut applied = usd::apply_render_settings(rs, &mut self.settings, &|_| false);
+                if let Some(r) = rs.resolution {
+                    self.res_mode = ResMode::Fixed;
+                    self.fixed_res = [r[0] as usize, r[1] as usize];
+                    applied.insert(0, format!("resolution {}×{}", r[0], r[1]));
+                }
+                if let Some(cam) = rs.camera.as_ref().and_then(|c| imp.cameras.iter().find(|k| &k.name == c)).cloned() {
+                    self.frame_on_build = false;
+                    self.view_usd_camera(&cam);
+                    applied.push(format!("camera {}", cam.name));
+                }
+                if !applied.is_empty() {
+                    settings_note = Some(format!("Render settings from {}: {}", rs.path, applied.join(", ")));
+                }
+            }
         }
         if let Some(t) = imp.time {
             self.usd_frame = t;
@@ -326,13 +344,18 @@ impl App {
             subtree_tris,
             subtree_prims,
             chunks,
+            materials_imported: imp.materials.iter().map(|(_, m)| *m).collect(),
             materials: imp.materials,
+            material_sources: imp.material_sources,
             networks: imp.networks,
             blas: imp.prototypes,
             instances: Arc::new(imp.instances),
             bindings: imp.bindings,
             selected,
         });
+        if let (Some(note), Some(u)) = (settings_note, &mut self.usd) {
+            u.warnings.insert(0, note);
+        }
         self.apply_usd_visibility();
         self.request_rebuild(ctx);
         if self.view_mode == ViewMode::Render || self.settings.textures {
@@ -827,6 +850,108 @@ impl App {
             (Some(p), true) => p.dirty.store(true, Ordering::Release),
             _ => self.upload_shown(ctx),
         }
+    }
+
+    /// Export the session's edits as a USD override layer (`.usda`) over the loaded
+    /// stage: prims hidden in the hierarchy, edited materials (changed parameters on
+    /// their surface shaders) and the current camera and render settings.
+    pub(crate) fn export_usd_layer(&mut self) {
+        let Some(u) = &self.usd else { return };
+        let stem = u.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "stage".into());
+        let Some(out) = rfd::FileDialog::new()
+            .add_filter("USD layer", &["usda"])
+            .set_file_name(format!("{stem}_rray.usda"))
+            .save_file()
+        else {
+            return;
+        };
+        let mut layer = usd::export::OverrideLayer::new(&u.path, &u.up_axis, u.meters_per_unit, u.time_range);
+        let mut notes: Vec<String> = Vec::new();
+
+        // Visibility: the topmost hidden prims (USD ignores opinions inside instances)
+        let (mut hidden, mut in_instances) = (0usize, 0usize);
+        for (i, n) in u.nodes.iter().enumerate() {
+            if u.vis[i] || i == 0 {
+                continue;
+            }
+            let parent_hidden = n.parent.is_some_and(|p| p != 0 && !u.vis[p]);
+            if parent_hidden {
+                continue;
+            }
+            if n.flags.instance_proxy {
+                in_instances += 1;
+                continue;
+            }
+            layer.hide(&n.path);
+            hidden += 1;
+        }
+        if in_instances > 0 {
+            notes.push(format!("{in_instances} hidden prim(s) inside instances not written (USD doesn't allow edits inside instances; hide the instance itself)"));
+        }
+
+        // Materials: changed parameters only
+        let mut edited = 0usize;
+        for (mi, (_, m)) in u.materials.iter().enumerate() {
+            let Some(before) = u.materials_imported.get(mi) else { continue };
+            if m == before {
+                continue;
+            }
+            match u.material_sources.get(mi).and_then(|s| s.as_ref()) {
+                Some(src) => {
+                    let (inputs, n) = usd::export::material_overrides(src, before, m);
+                    if !inputs.is_empty() {
+                        edited += 1;
+                    }
+                    for (input, value) in &inputs {
+                        layer.shader_input(&src.shader, input, value);
+                    }
+                    notes.extend(n);
+                }
+                None => notes.push(format!("{}: no USD shader to write to (default or display-color material)", u.materials[mi].0)),
+            }
+        }
+
+        // Camera and render settings, in the stage's own axes
+        let to_stage = |v: scene::V3| -> [f64; 3] {
+            let v = [v.x as f64, v.y as f64, v.z as f64];
+            if u.up_axis.eq_ignore_ascii_case("Z") { [v[0], -v[2], v[1]] } else { v }
+        };
+        let (fwd, _right, up) = self.camera.basis();
+        let eye = self.camera.eye();
+        let [w, h] = match self.res_mode {
+            ResMode::Fixed => [self.fixed_res[0], self.fixed_res[1]],
+            ResMode::Free => [
+                ((self.viewport_px[0] as f32 * self.res_scale).round() as usize).max(1),
+                ((self.viewport_px[1] as f32 * self.res_scale).round() as usize).max(1),
+            ],
+        };
+        layer.define("/rray", "Scope");
+        layer.camera(
+            "/rray/camera",
+            to_stage(scene::V3::new(eye.x, eye.y, eye.z)),
+            to_stage(fwd),
+            to_stage(up),
+            self.camera.fov_deg as f64,
+            w as f64 / h.max(1) as f64,
+        );
+        layer.render_settings("/rray/settings", "/rray/camera", [w as u32, h as u32], &self.settings);
+        for n in &notes {
+            layer.note(n);
+        }
+
+        self.status = match layer.write(&out) {
+            Ok(()) => {
+                let mut msg = format!(
+                    "Exported {} · {hidden} hidden prim(s), {edited} edited material(s), camera and render settings",
+                    out.display()
+                );
+                if !notes.is_empty() {
+                    msg.push_str(&format!(" · {} note(s): {}", notes.len(), notes.join("; ")));
+                }
+                msg
+            }
+            Err(e) => format!("Export failed: {e}"),
+        };
     }
 
     /// Save the last final render: .exr keeps linear radiance, .png/.tif/.jpg the display view.

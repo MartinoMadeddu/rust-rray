@@ -74,6 +74,8 @@ Options:
 ";
 
 struct Args {
+    /// Flags given on the command line (aliases normalized): they win over the stage's RenderSettings
+    given: std::collections::HashSet<String>,
     diff_image: Option<PathBuf>,
     dump_scene: bool,
     input: Option<PathBuf>,
@@ -109,6 +111,7 @@ struct Args {
 
 fn parse_args() -> Result<Option<Args>, String> {
     let mut a = Args {
+        given: std::collections::HashSet::new(),
         diff_image: None,
         dump_scene: false,
         input: None,
@@ -147,6 +150,15 @@ fn parse_args() -> Result<Option<Args>, String> {
         s.parse().map_err(|_| format!("{flag}: invalid value `{s}`"))
     }
     while let Some(arg) = it.next() {
+        a.given.insert(
+            match arg.as_str() {
+                "-pixel-samples" => "-spp",
+                "-path-regularization" => "-path-regularisation",
+                "-transmit-shadows" => "-transmit-shadow",
+                other => other,
+            }
+            .to_string(),
+        );
         // Accept MoonRay-style -flag and GNU-style --flag; '_' and '-' are interchangeable
         let flag = if arg.starts_with("--") { arg[1..].to_string() } else { arg.clone() };
         let flag = flag.replace('_', "-");
@@ -380,6 +392,15 @@ fn main() -> ExitCode {
     settings.transmissive_shadows = args.transmit_shadows;
     if let Some(c) = args.clamp {
         settings.clamp = c.max(0.0);
+    }
+    // The stage's RenderSettings (rray:* attributes), unless the flag was given
+    if let Some(rs) = &session.render_settings {
+        let given = &args.given;
+        let keep = |attr: &str| rray_usd::RRAY_SETTINGS.iter().any(|(a, flag)| *a == attr && given.contains(*flag));
+        let applied = rray_usd::apply_render_settings(rs, &mut settings, &keep);
+        if !applied.is_empty() {
+            log(&format!("Render settings from {}: {}", rs.path, applied.join(", ")));
+        }
     }
     log(&format!(
         "Rendering {w}×{h}, {} spp, depth {}, {} sampler, {} filter",

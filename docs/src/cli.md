@@ -141,3 +141,14 @@ Rays: 33177600 camera · 71842113 bounce · 98511204 shadow · per ray 38.2 node
 ```
 
 See [Rendering and output](rendering.md#ray-counters) for what the counters mean.
+
+## Render settings from the stage
+
+A stage's RenderSettings apply to `rray` renders: its resolution and camera, and rray's own
+`rray:*` attributes (as written by the GUI's *Export layer…*): `samplesPerPixel` (`-spp`),
+`maxBounces` (`-max-depth`), `pathRegularization` (`-path-regularisation`),
+`transmissiveShadows` (`-transmit-shadow`), `indirectClamp` (`-clamp`), `sampler`
+(`-sampler`), `pixelFilter` (`-filter`), `filterWidth` (`-filter-width`), `lightSamples`,
+`envLightSamples`. A flag given on the command line wins over the stage's value; with `-info`,
+`rray` logs which settings came from the stage.
+

@@ -14,6 +14,10 @@ impl<'s> Ctx<'s> {
                 Some(sc) => self.resolve_material_scene(sc, mat_path),
                 None => (Material::default(), None),
             };
+            // Remember where it came from (override-layer export edits its surface shader)
+            if let Some(src) = self.scene.and_then(|sc| material_source(sc, mat_path)) {
+                self.material_sources.insert(key.clone(), src);
+            }
             let name = mat_path.rsplit('/').next().unwrap_or(mat_path).to_string();
             self.materials.insert(key.clone(), (name, mat));
             if let Some(net) = net {
@@ -101,3 +105,22 @@ pub(crate) const PREVIEW_SURFACE_INPUTS: &[(&str, Param)] = &[
     ("clearcoatRoughness", Param::coat_roughness),
     ("opacity", Param::geometry_opacity),
 ];
+
+/// A material's USD source from the scene layer: its surface shader and connected inputs.
+fn material_source(sc: &rray_scene::Scene, mat_path: &str) -> Option<MaterialSource> {
+    let p = rray_scene::Path::new(mat_path).ok()?;
+    let rray_scene::PrimKind::Material(m) = &sc.get(&p)?.kind else { return None };
+    let (shader_path, _) = m.surface.as_ref()?;
+    let node = m.nodes.iter().find(|n| n.path == *shader_path)?;
+    Some(MaterialSource {
+        material: mat_path.to_string(),
+        shader: shader_path.as_str().to_string(),
+        shader_id: node.id.clone(),
+        connected: node
+            .inputs
+            .iter()
+            .filter(|i| matches!(i.value, rray_scene::ShaderValue::Connection { .. }))
+            .map(|i| i.name.clone())
+            .collect(),
+    })
+}

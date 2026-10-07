@@ -138,15 +138,26 @@ impl App {
     pub(crate) fn usd_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.separator();
         let mut remove = false;
+        let mut export = false;
         ui.horizontal(|ui| {
             ui.heading("USD stage");
             if ui.small_button("Remove").clicked() {
                 remove = true;
             }
+            if ui
+                .small_button("Export layer…")
+                .on_hover_text("Save your changes (hidden prims, edited materials, camera and render settings) as a .usda layer over this stage")
+                .clicked()
+            {
+                export = true;
+            }
         });
         if remove {
             self.remove_usd(ctx);
             return;
+        }
+        if export {
+            self.export_usd_layer();
         }
 
         let mut view: Option<usd::UsdCamera> = None;

@@ -1,5 +1,6 @@
-//! Materials, lights, the dome, cameras and RenderSettings, built from the scene
-//! layer (`rray-scene`). (Written as value-for-value mirrors of the former stage
+//! Materials built from the scene layer (`rray-scene`): captured UsdShade / MaterialX
+//! networks resolved onto OpenPBR parameters, plus node networks for connected inputs
+//! and closure graphs. (Written as value-for-value mirrors of the former stage
 //! readers, verified bit-identical before those were removed in phase 2c.)
 
 use crate::*;
@@ -49,7 +50,6 @@ fn sv_graph_value(v: &rs::ShaderValue) -> Option<mtlx::Value> {
 }
 
 impl<'s> Ctx<'s> {
-    // ----- materials -----------------------------------------------------------
 
     /// `resolve_material` from the scene layer's captured network.
     pub(crate) fn resolve_material_scene(&mut self, sc: &rs::Scene, mat_path: &str) -> (Material, Option<ShadingNetwork>) {
@@ -266,179 +266,5 @@ impl<'s> Ctx<'s> {
             node.colorspace.insert("file".to_string(), cs);
         }
         g.graph.nodes.insert(path, node);
-    }
-
-    // ----- lights, dome, cameras, settings ----------------------------------------
-
-    /// `light_radiance`: intensity · 2^exposure · color (· color temperature), and the scalar part.
-    fn light_radiance_scene(l: &rs::Light, t: f64) -> (V3, f32) {
-        let intensity = l.intensity.at(t).unwrap_or(1.0) as f64;
-        let exposure = l.exposure.at(t).unwrap_or(0.0) as f64;
-        let color = l.color.at(t).unwrap_or([1.0; 3]);
-        let scale = (intensity * 2f64.powf(exposure)) as f32;
-        let mut c = V3::new(color[0], color[1], color[2]);
-        if l.enable_color_temperature {
-            c = c.component_mul(&lights::color_temperature(l.color_temperature));
-        }
-        (c * scale, scale)
-    }
-
-    /// `light`, from a scene-layer light.
-    pub(crate) fn light_scene(&mut self, name: &str, l: &rs::Light, world: &M4, t: f64) {
-        let (mut radiance, _) = Self::light_radiance_scene(l, t);
-        let normalize = l.normalize;
-        let m3: Matrix3<f64> = world.fixed_view::<3, 3>(0, 0).into_owned();
-        let vec = |x: f64, y: f64, z: f64| {
-            let v = m3 * Vector3::new(x, y, z);
-            V3::new(v.x as f32, v.y as f32, v.z as f32)
-        };
-        let center = xf_point(world, [0.0, 0.0, 0.0]);
-        let axis = vec(0.0, 0.0, -1.0).normalize();
-        let unit_scale = m3.determinant().abs().cbrt() as f32;
-        let cone_deg = l.cone_angle.unwrap_or(90.0);
-        let softness = l.cone_softness.unwrap_or(0.0);
-        let focus = l.focus.unwrap_or(0.0);
-        let shaping = (cone_deg < 89.9 || focus > 0.0).then(|| {
-            let outer = cone_deg.clamp(0.0, 180.0).to_radians();
-            let inner = outer * (1.0 - softness.clamp(0.0, 1.0));
-            Shaping { cos_outer: if cone_deg < 89.9 { outer.cos() } else { -1.0 }, cos_inner: inner.cos(), focus }
-        });
-        let kind = match &l.kind {
-            rs::LightKind::Distant { angle } => LightKind::Distant { dir: -axis, angle: angle.to_radians() },
-            rs::LightKind::Sphere { radius, treat_as_point } => {
-                let r = *radius * unit_scale;
-                if *treat_as_point || r <= 0.0 {
-                    radiance = if r <= 0.0 {
-                        radiance
-                    } else if normalize {
-                        radiance / 4.0
-                    } else {
-                        radiance * (std::f32::consts::PI * r * r)
-                    };
-                    LightKind::Local(Shape::Point { pos: center })
-                } else {
-                    if normalize {
-                        radiance /= 4.0 * std::f32::consts::PI * r * r;
-                    }
-                    LightKind::Local(Shape::Sphere { center, radius: r })
-                }
-            }
-            rs::LightKind::Rect { width, height, texture } => {
-                let (ex, ey) = (vec(*width as f64, 0.0, 0.0), vec(0.0, *height as f64, 0.0));
-                let area = ex.cross(&ey).norm();
-                if normalize && area > 0.0 {
-                    radiance /= area;
-                }
-                if texture.is_some() {
-                    self.warnings.push(format!("{name}: RectLight textures aren't supported yet (constant color used)"));
-                }
-                let n = -(ex.cross(&ey)).normalize();
-                LightKind::Local(Shape::Rect { s: center - ex * 0.5 - ey * 0.5, ex, ey, n, area })
-            }
-            rs::LightKind::Disk { radius } => {
-                let r = *radius as f64;
-                let (ex, ey) = (vec(r, 0.0, 0.0), vec(0.0, r, 0.0));
-                let area = std::f32::consts::PI * ex.cross(&ey).norm();
-                if normalize && area > 0.0 {
-                    radiance /= area;
-                }
-                let n = -(ex.cross(&ey)).normalize();
-                LightKind::Local(Shape::Disk { center, ex, ey, n, area })
-            }
-            rs::LightKind::Cylinder { radius, length, .. } => {
-                let (r, len) = (*radius as f64, *length as f64);
-                let (axis_v, ry, rz) = (vec(len * 0.5, 0.0, 0.0), vec(0.0, r, 0.0), vec(0.0, 0.0, r));
-                let area = 2.0 * std::f32::consts::PI * 0.5 * (ry.norm() + rz.norm()) * 2.0 * axis_v.norm();
-                if normalize && area > 0.0 {
-                    radiance /= area;
-                }
-                LightKind::Local(Shape::Cylinder { center, axis: axis_v, ry, rz, area })
-            }
-            rs::LightKind::Dome { .. } => return,
-        };
-        self.lights.push(LightDesc { name: name.to_string(), kind, radiance, axis, shaping, camera_visible: l.camera_visible });
-    }
-
-    /// `dome`, from a scene-layer dome light (`type_name`: `DomeLight` or `DomeLight_1`).
-    pub(crate) fn dome_scene(&mut self, type_name: &str, l: &rs::Light, world: &M4, t: f64) {
-        let rs::LightKind::Dome { texture: authored, pole_axis, .. } = &l.kind else { return };
-        let (_, scale) = Self::light_radiance_scene(l, t);
-        let color = l.color.at(t).unwrap_or([1.0; 3]);
-        let authored = authored.clone().filter(|a| !a.is_empty());
-        let texture = authored.as_ref().and_then(|a| {
-            let p = PathBuf::from(a);
-            let p = if p.is_absolute() { p } else { self.base_dir.join(p) };
-            p.exists().then_some(p)
-        });
-        if authored.is_some() && texture.is_none() {
-            self.warnings.push(format!(
-                "DomeLight texture {:?} couldn't be found on disk (textures packed inside .usdz aren't extracted)",
-                authored.as_deref().unwrap_or("")
-            ));
-        }
-        let m3: Matrix3<f64> = world.fixed_view::<3, 3>(0, 0).into_owned();
-        let x = m3.column(0).normalize();
-        let y = (m3.column(1) - x * x.dot(&m3.column(1))).normalize();
-        let z = x.cross(&y);
-        let mut rot = Matrix3::from_columns(&[x, y, z]);
-        let z_pole = match self.dome_pole {
-            DomePole::Y => false,
-            DomePole::Z => true,
-            DomePole::Auto => {
-                type_name == "DomeLight_1" && {
-                    let pole = pole_axis.clone().unwrap_or_else(|| "scene".into());
-                    let z_up = self.root != M4::identity();
-                    pole == "Z" || (pole == "scene" && z_up)
-                }
-            }
-        };
-        if z_pole {
-            rot *= Matrix3::new(1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0);
-        }
-        let orientation: [f32; 9] = std::array::from_fn(|i| rot[(i / 3, i % 3)] as f32);
-        self.dome = Some(DomeInfo { texture, texture_authored: authored, color, intensity: scale, orientation });
-    }
-
-    /// `camera`, from a scene-layer camera.
-    pub(crate) fn camera_scene(&mut self, name: &str, c: &rs::Camera, world: &M4, t: f64) {
-        let focal = c.focal_length.at(t).unwrap_or(50.0) as f64;
-        let (hap, vap) = (c.horizontal_aperture, c.vertical_aperture);
-        let (hoff, voff) = (c.horizontal_aperture_offset, c.vertical_aperture_offset);
-        let vfov = (2.0 * (vap / (2.0 * focal.max(1e-6))).atan()).to_degrees() as f32;
-        let eye = xf_point(world, [0.0, 0.0, 0.0]);
-        let m3 = world.fixed_view::<3, 3>(0, 0).into_owned();
-        let axis = |x: f64, y: f64, z: f64| {
-            let v = m3 * Vector3::new(x, y, z);
-            V3::new(v.x as f32, v.y as f32, v.z as f32).normalize()
-        };
-        let focus = c.focus_distance.at(t).unwrap_or(0.0);
-        self.cameras.push(UsdCamera {
-            name: name.to_string(),
-            eye,
-            forward: axis(0.0, 0.0, -1.0),
-            right: axis(1.0, 0.0, 0.0),
-            up: axis(0.0, 1.0, 0.0),
-            vfov_deg: vfov,
-            focus_distance: (focus > 0.0).then_some(focus),
-            focal_length: focal as f32,
-            h_aperture: hap as f32,
-            v_aperture: vap as f32,
-            h_offset: hoff as f32,
-            v_offset: voff as f32,
-            clipping: c.clipping_range,
-        });
-    }
-
-    /// `render_settings`, from a scene-layer RenderSettings prim.
-    pub(crate) fn render_settings_scene(&mut self, path: &str, r: &rs::RenderSettings) {
-        let preferred = self.render_settings_path.as_deref() == Some(path);
-        if self.render_settings.is_some() && !preferred {
-            return;
-        }
-        self.render_settings = Some(UsdRenderSettings {
-            path: path.to_string(),
-            resolution: r.resolution.filter(|r| r[0] > 0 && r[1] > 0),
-            camera: r.camera.as_ref().map(|p| p.as_str().to_string()),
-        });
     }
 }

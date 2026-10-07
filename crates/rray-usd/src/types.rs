@@ -40,6 +40,9 @@ pub struct UsdRenderSettings {
     pub resolution: Option<[u32; 2]>,
     /// Camera prim path from the `camera` relationship
     pub camera: Option<String>,
+    /// rray's own settings authored on the prim (`rray:samplesPerPixel`, …): see
+    /// [`crate::apply_render_settings`]
+    pub rray: Vec<(String, rray_scene::ShaderValue)>,
 }
 
 #[derive(Clone, Debug)]
@@ -129,6 +132,19 @@ pub struct UsdStats {
     pub load_ms: f64,
 }
 
+/// Where a material came from in USD: what an override layer edits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialSource {
+    /// The USD `Material` prim
+    pub material: String,
+    /// Its surface shader prim
+    pub shader: String,
+    /// The shader's `info:id` (`ND_open_pbr_surface_surfaceshader`, `UsdPreviewSurface`, …)
+    pub shader_id: String,
+    /// Inputs driven by a connection (texture or other node), by name without `inputs:`
+    pub connected: Vec<String>,
+}
+
 pub struct UsdImport {
     pub name: String,
     pub path: PathBuf,
@@ -137,6 +153,8 @@ pub struct UsdImport {
     pub chunks: Vec<UsdChunk>,
     /// (display name, material); indexed by `UsdChunk::material`
     pub materials: Vec<(String, Material)>,
+    /// Per material (aligned with `materials`): its USD source, when it has one
+    pub material_sources: Vec<Option<MaterialSource>>,
     /// Texture/node network per material (same indexing as `materials`)
     pub networks: Vec<Option<Arc<ShadingNetwork>>>,
     /// Unique prototypes, each built once as a BLAS in its local space

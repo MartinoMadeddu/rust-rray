@@ -62,6 +62,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         root,
         base_dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
         materials: HashMap::default(),
+        material_sources: HashMap::default(),
         proto_cache: HashMap::default(),
         proto_geoms: Vec::new(),
         mesh_queue: Vec::new(),
@@ -172,15 +173,18 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let mut networks: Vec<Option<Arc<ShadingNetwork>>> = Vec::new();
     let mut mat_index: HashMap<String, usize> = HashMap::default();
     let mut materials: Vec<(String, Material)> = Vec::new();
+    let mut material_sources: Vec<Option<MaterialSource>> = Vec::new();
     let mut chunk_index: HashMap<(usize, usize), usize> = HashMap::default();
     let Emit { batches: _, instances: inst_refs } = emit;
     // Material key → index in the output table (registers new materials on first use)
     let ctx_materials = &ctx.materials;
     let ctx_networks = &ctx.networks;
+    let ctx_sources = &ctx.material_sources;
     let mut material_of = |key: &str| -> usize {
         if let Some(&i) = mat_index.get(key) {
             return i;
         }
+        material_sources.push(ctx_sources.get(key).cloned());
         networks.push(ctx_networks.get(key).filter(|n| !n.is_empty()).cloned().map(Arc::new));
         materials.push(
             ctx_materials.get(key).cloned().unwrap_or_else(|| ("Unbound (default)".to_string(), Material::default())),
@@ -373,6 +377,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         nodes: std::mem::take(&mut ctx.tree),
         chunks,
         materials,
+        material_sources,
         networks,
         prototypes,
         prototype_names,

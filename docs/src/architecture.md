@@ -267,7 +267,7 @@ USD maps instance proxies: the nearest instance ancestor's prefix is replaced by
 path, repeatedly.
 
 **Phase 2b-2: everything else from the scene layer.** Materials, lights, the dome, cameras and
-RenderSettings are built from scene-layer prims (`scene_shading.rs`), mirroring the stage readers
+RenderSettings are built from scene-layer prims (`scene_materials.rs`, `scene_lights.rs`, `camera.rs`), mirroring the stage readers
 value for value, so the stage is only used for translation. Materials compile from the captured
 UsdShade / MaterialX networks (one material per USD `Material` prim, as before): connections were
 already resolved through NodeGraph outputs and interface inputs at translation, and each shader
@@ -280,7 +280,7 @@ and the Moana island (and checked in the GUI), the scene layer became the defaul
 then the direct path was removed (2c-2): the stage walk and its readers for meshes, curves,
 gprims, PointInstancers, materials (UsdShade → MaterialX graphs), lights, the dome, cameras and
 RenderSettings. The USD stage is now read only by the translator (`to_scene.rs`); everything the
-renderer gets is built from the scene layer (`from_scene.rs`, `scene_shading.rs` and the shared
+renderer gets is built from the scene layer (`from_scene.rs`, `scene_materials.rs`, `scene_lights.rs`, `camera.rs` and the shared
 `emit_*` builders). The functions removed were found by a call-graph reachability check: those
 reachable only from the stage walk.
 
@@ -308,6 +308,21 @@ Visibility in the GUI is a hybrid of masking and rebuilding:
 Why not keep hidden things in the top-level BVH so that every toggle is instant: an instance
 costs about 200 bytes there (record, transforms, box, BVH nodes), so hiding most of the Moana
 island's 40M instances would keep ~4 GB around for nothing.
+
+## Override-layer export (phase 3d)
+
+`rray_usd::export` writes a `.usda` layer that sublayers the source stage (relative path when
+possible) and holds `over` opinions only, plus `def` prims for rray's camera and render settings.
+The import records each material's source (`MaterialSource`: USD material, surface shader,
+`info:id`, connected inputs), and the GUI keeps the materials as imported, so an export writes
+just the changed parameters, mapped back by the inverse of the import's mapping per shader type.
+Camera vectors are converted back to the stage's axes (Z-up: `(x, y, z)` → `(x, −z, y)`).
+Visibility opinions inside instances are reported, not written (USD ignores them); edits that
+can't be written are kept in the layer as comments. RenderSettings carry rray's settings as
+`rray:*` attributes (`RRAY_SETTINGS`); `apply_render_settings` reads them back, in the GUI on a
+fresh load and in `rray` unless the matching flag was given.
+
+(Phase 3b, transform edits, was dropped; 3c, material edits recompiling one network, is parked.)
 
 ## Instancing at scale
 
