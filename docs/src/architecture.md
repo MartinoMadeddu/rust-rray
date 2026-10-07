@@ -347,7 +347,16 @@ fresh load and in `rray` unless the matching flag was given.
   and traversal uses `Scene::instance_xf(inst, time)`. Static instances keep using their stored
   transforms by reference, and static transforms are computed exactly as before, so static
   scenes are bit-identical.
-- Next: deformation (4b): animated points, animated PointInstancer arrays, `velocities`.
+- **Deformation (4b-1):** a mesh whose points change during the shutter gets keys: its points
+  at shutter open (its base points then), at every sample inside, and at close. The mesh job is
+  built once per key with only the points swapped (subdivision is linear in the points;
+  normals, triangulation and vertex splitting depend only on topology, so every key gives the
+  same vertices, checked), and each part gets `PartMotion` (positions and normals per key).
+  `Part::append` and `Blas::build` merge keys on one time list (static parts repeat theirs);
+  the BLAS keeps them as `BlasMotion`, triangle boxes cover every key, and `intersect` /
+  `surface` interpolate vertices and normals at the ray's time (`pos_t` / `nrm_t`; static BLASes
+  read their arrays as before). Spheres and curves don't deform.
+- Next (4b-2): `velocities`, animated PointInstancer arrays, deforming curves.
 
 ## Instancing at scale
 

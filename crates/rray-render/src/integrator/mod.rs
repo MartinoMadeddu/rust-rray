@@ -278,7 +278,7 @@ impl<'a> Tracer<'a> {
                             if !Self::part_visible(map, blas.part_of(j)) {
                                 continue;
                             }
-                            if let Some((tt, u, v)) = blas.intersect(j, &lr.o, &lr.d, *tm, self.pixel_spread) {
+                            if let Some((tt, u, v)) = blas.intersect(j, &lr.o, &lr.d, *tm, self.pixel_spread, time) {
                                 *tm = tt;
                                 local = Some((j, u, v));
                             }
@@ -308,14 +308,14 @@ impl<'a> Tracer<'a> {
             // Shading data only for the final hit; instanced hits go back to world
             // space (normals through the inverse-transpose, directions through the transform)
             let (po, sf, n, ng, tangent, bitangent, dpdu, dpdv, uv_density, dpdb, dndb) = if inst.identity {
-                let sf = blas.surface(j, &p, u, v, &ray.direction);
+                let sf = blas.surface(j, &p, u, v, &ray.direction, time);
                 (p, sf, sf.n, sf.ng, sf.tangent, sf.bitangent, sf.dpdu, sf.dpdv, sf.uv_density, sf.dpdb, sf.dndb)
             } else {
                 let (ixf, iinv) = self.scene.instance_xf(inst, time);
                 let pl = iinv.point(&p);
                 let dl = iinv.vector(&ray.direction).normalize();
                 let nm = iinv.m.transpose();
-                let sf = blas.surface(j, &pl, u, v, &dl);
+                let sf = blas.surface(j, &pl, u, v, &dl, time);
                 (
                     pl,
                     sf,
@@ -470,7 +470,7 @@ impl<'a> Tracer<'a> {
                 let blocked = bbvh.any(&lr, lt, c, |f, n, c2| {
                     (f..f + n).any(|j| {
                         c2.tri_tests += 1;
-                        Self::part_visible(map, blas.part_of(j)) && blas.intersect(j, &lr.o, &lr.d, lt, self.pixel_spread).is_some()
+                        Self::part_visible(map, blas.part_of(j)) && blas.intersect(j, &lr.o, &lr.d, lt, self.pixel_spread, time).is_some()
                     })
                 });
                 if blocked {

@@ -368,8 +368,10 @@ Supported: **camera motion** (the camera's transform between shutter open and cl
 (every point moves with it), including motion inherited from animated parents. Transforms are
 interpolated linearly between the samples inside the shutter (component-wise, as USD
 interpolates resolved matrices), so large rotations between two samples shear slightly; more
-samples give smoother arcs. Not yet: deforming meshes (animated points), PointInstancers whose
-positions / orientations are themselves animated, and `velocities`. A static scene, or
+samples give smoother arcs. **Deforming meshes** (animated `points`, subdivision surfaces
+included) blur too: their vertices and normals are interpolated at each ray's time. Not yet:
+PointInstancers whose positions / orientations are themselves animated, `velocities`, and
+deforming curves or points. A static scene, or
 any render without a shutter, is bit-identical to before: the time dimension is only drawn when
 motion blur is on.
 
@@ -382,5 +384,6 @@ the frame.
 constant speed (samples at frames 0–3), rendered at frame 1 with a 0–0.5 shutter; try
 `-shutter -0.5 0.5` for a centred blur twice as long. `tests/scenes/motion_objects.usda` has a
 static camera and moving things: a sliding sphere, a spinning cube, a rising native instance and
-a PointInstancer moving towards the camera.
+a PointInstancer moving towards the camera. `tests/scenes/motion_deform.usda` has a rippling
+subdivision surface (animated points) next to a static sphere.
 

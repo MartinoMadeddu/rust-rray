@@ -273,3 +273,4 @@ pub(crate) fn proxy_to_prototype(sc: &rray_scene::Scene, path: rray_scene::Path)
 fn compose_keys(k: &MotionKeys, local: &M4) -> MotionKeys {
     MotionKeys { times: k.times.clone(), xforms: k.xforms.iter().map(|x| to_rows(&(from_rows(x) * local))).collect() }
 }
+

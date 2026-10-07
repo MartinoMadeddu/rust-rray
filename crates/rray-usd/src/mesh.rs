@@ -17,7 +17,7 @@ impl<'s> Ctx<'s> {
     /// subdivision choice, placement, triangle budget, and queueing for the
     /// parallel build.
     pub(crate) fn emit_mesh(&mut self, m: MeshInput, world: &M4, inh: &Inherit, out: &mut Emit) {
-        let MeshInput { points, counts, indices, holes, left_handed, authored, uvs, primvars, scheme, authored_level, boundary, tags, base_key, subsets } = m;
+        let MeshInput { points, counts, indices, holes, left_handed, authored, uvs, primvars, scheme, authored_level, boundary, tags, base_key, subsets, motion } = m;
         // Only an *authored* catmullClark / loop scheme makes a subdivision surface. USD's
         // schema fallback is catmullClark, but exporters commonly leave it unauthored on
         // plain polygon meshes, and production renderers only subdivide what is tagged.
@@ -73,6 +73,7 @@ impl<'s> Ctx<'s> {
             subdiv,
             subsets: subsets.into_iter().map(|(faces, _)| faces).collect(),
             bake,
+            motion,
             opaque: inh.opaque,
         };
         self.queue_mesh(job, job_data);
@@ -291,6 +292,9 @@ pub(crate) struct MeshInput {
     pub tags: Tags,
     pub base_key: Option<String>,
     pub subsets: Vec<(Vec<usize>, String)>,
+    /// Deforming during the shutter (motion blur): (normalized key times starting
+    /// with 0 = `points`, the points at each later key)
+    pub motion: Option<(Vec<f32>, Vec<Vec<[f32; 3]>>)>,
 }
 
 /// Normals interpolation: the authored one when the counts agree, else inferred
@@ -353,6 +357,7 @@ pub(crate) const PRIMVAR_SKIP: [&str; 8] = ["normals", "st", "st0", "st_0", "uv"
 pub(crate) const TEXCOORD_NAMES: [&str; 6] = ["st", "st0", "UVMap", "uv", "map1", "st_0"];
 
 /// Raw data of one mesh, read during the walk and built later in parallel.
+#[derive(Clone)]
 pub(crate) struct MeshJob {
     points: Vec<[f32; 3]>,
     counts: Vec<i64>,
@@ -371,6 +376,8 @@ pub(crate) struct MeshJob {
     bake: M4,
     /// Shadow opacity override for the mesh's parts
     opaque: Option<bool>,
+    /// Deformation keys (see `MeshInput::motion`)
+    motion: Option<(Vec<f32>, Vec<Vec<[f32; 3]>>)>,
 }
 
 impl MeshJob {
@@ -380,6 +387,7 @@ impl MeshJob {
             + self.authored.as_ref().map_or(0, |a| a.0.len() * 12)
             + self.uvs.as_ref().map_or(0, |u| u.0.len() * 8)
             + self.primvars.iter().map(|p| p.values.len() * 16).sum::<usize>()
+            + self.motion.as_ref().map_or(0, |(_, k)| k.iter().map(|p| p.len() * 12).sum::<usize>())
     }
 }
 
@@ -393,9 +401,37 @@ pub(crate) struct BuiltMesh {
 /// Queued meshes are built once this much raw data waits (bounds memory).
 const MESH_QUEUE_BYTES: usize = 256 << 20;
 
+/// Build a mesh job; a deforming mesh is built once more per motion key with only
+/// its points swapped (subdivision is linear in the points, and normals,
+/// triangulation and vertex splitting depend only on the topology, so every key
+/// gives the same vertices in the same order), and each part gets its keys.
+fn build_mesh(mut job: MeshJob) -> BuiltMesh {
+    let Some((times, keys)) = job.motion.take() else { return build_static_mesh(job) };
+    let per_key: Vec<Vec<Part>> = keys
+        .into_iter()
+        .map(|pts| {
+            let mut j = job.clone();
+            j.points = pts;
+            build_static_mesh(j).parts
+        })
+        .collect();
+    let mut built = build_static_mesh(job);
+    for (pi, part) in built.parts.iter_mut().enumerate() {
+        let n = part.positions.len();
+        let matches = per_key.iter().all(|k| k.get(pi).is_some_and(|q| q.positions.len() == n));
+        if !matches || n == 0 {
+            continue; // shouldn't happen (same topology); stay static rather than misapply
+        }
+        let positions = per_key.iter().map(|k| k[pi].positions.clone()).collect();
+        let normals = if part.normals.is_empty() { Vec::new() } else { per_key.iter().map(|k| k[pi].normals.clone()).collect() };
+        part.motion = Some(rray_render::geom::PartMotion { times: times.clone(), positions, normals });
+    }
+    built
+}
+
 /// Subdivide, compute normals, triangulate and split into parts: everything
 /// heavy about a mesh, on its own data only, so meshes build in parallel.
-fn build_mesh(job: MeshJob) -> BuiltMesh {
+fn build_static_mesh(job: MeshJob) -> BuiltMesh {
     let MeshJob {
         points,
         counts,
@@ -410,6 +446,7 @@ fn build_mesh(job: MeshJob) -> BuiltMesh {
         subsets,
         bake,
         opaque,
+        motion: _,
     } = job;
     let mut base_face: Option<Vec<u32>> = None;
     let mut subdivided = None;
@@ -593,6 +630,7 @@ fn build_mesh(job: MeshJob) -> BuiltMesh {
 }
 
 /// One named primvar of a mesh, as authored (values padded to [f32; 4]).
+#[derive(Clone)]
 pub(crate) struct MeshPrimvar {
     pub name: String,
     pub dims: u8,

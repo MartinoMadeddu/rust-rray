@@ -97,6 +97,68 @@ pub struct Part {
     /// blocks shadow rays, `Some(false)` = transmissive shadows even when the global
     /// setting is off, `None` = the global setting decides
     pub shadow_opaque: Option<bool>,
+    /// Deforming geometry (motion blur): vertex positions / normals at later times
+    /// across the shutter; `positions` / `normals` are the first key (time 0)
+    pub motion: Option<PartMotion>,
+}
+
+/// Vertex positions (and normals) of a deforming part at shutter times after the
+/// first: `times` (normalized, ascending) start with 0, which is the part's own
+/// `positions` / `normals`; `positions[k]` / `normals[k]` belong to `times[k + 1]`.
+/// `normals` is empty when the part has none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartMotion {
+    pub times: Vec<f32>,
+    pub positions: Vec<Vec<[f32; 3]>>,
+    pub normals: Vec<Vec<[f32; 3]>>,
+}
+
+/// A part's vertex data at every key of `times` after the first (a static part
+/// repeats its own; keys at other times are interpolated): (positions, normals).
+pub fn keys_on(positions: &[[f32; 3]], normals: &[[f32; 3]], motion: Option<&PartMotion>, times: &[f32]) -> (Vec<Vec<[f32; 3]>>, Vec<Vec<[f32; 3]>>) {
+    let at = |t: f32| -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+        let Some(m) = motion else { return (positions.to_vec(), normals.to_vec()) };
+        // Key arrays including the first
+        let key = |k: usize| -> (&[[f32; 3]], &[[f32; 3]]) {
+            if k == 0 {
+                (positions, normals)
+            } else {
+                (&m.positions[k - 1], m.normals.get(k - 1).map_or(normals, |n| n.as_slice()))
+            }
+        };
+        let n = m.times.len();
+        let mut i = 0;
+        while i + 2 < n && t > m.times[i + 1] {
+            i += 1;
+        }
+        if n < 2 {
+            return (positions.to_vec(), normals.to_vec());
+        }
+        let (t0, t1) = (m.times[i], m.times[i + 1]);
+        let w = if t1 > t0 { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 };
+        let (pa, na) = key(i);
+        let (pb, nb) = key(i + 1);
+        let lerp = |a: &[[f32; 3]], b: &[[f32; 3]]| -> Vec<[f32; 3]> {
+            a.iter().zip(b).map(|(x, y)| [x[0] + (y[0] - x[0]) * w, x[1] + (y[1] - x[1]) * w, x[2] + (y[2] - x[2]) * w]).collect()
+        };
+        (lerp(pa, pb), if na.len() == nb.len() && !na.is_empty() { lerp(na, nb) } else { na.to_vec() })
+    };
+    let mut ps = Vec::with_capacity(times.len().saturating_sub(1));
+    let mut ns = Vec::with_capacity(times.len().saturating_sub(1));
+    for &t in times.iter().skip(1) {
+        // Same times as the part's own keys: take them as they are
+        if let Some(m) = motion {
+            if let Some(k) = m.times.iter().position(|&x| x == t).filter(|&k| k > 0) {
+                ps.push(m.positions[k - 1].clone());
+                ns.push(m.normals.get(k - 1).cloned().unwrap_or_else(|| normals.to_vec()));
+                continue;
+            }
+        }
+        let (p, n) = at(t);
+        ps.push(p);
+        ns.push(n);
+    }
+    (ps, ns)
 }
 
 /// A named primvar of a part's triangles. Face-varying and uniform primvars are
@@ -165,6 +227,21 @@ impl Part {
         }
         if !self.uvs.is_empty() && o.uvs.is_empty() {
             o.uvs.resize(n_other, [0.0; 2]);
+        }
+        // Deformation keys: merged on one time list (a static side repeats its data)
+        if self.motion.is_some() || o.motion.is_some() {
+            let times = self.motion.as_ref().or(o.motion.as_ref()).map(|m| m.times.clone()).unwrap_or_default();
+            let (mut sp, mut sn) = keys_on(&self.positions, &self.normals, self.motion.as_ref(), &times);
+            let (op, on) = keys_on(&o.positions, &o.normals, o.motion.as_ref(), &times);
+            for (a, b) in sp.iter_mut().zip(op) {
+                a.extend(b);
+            }
+            let with_n = !self.normals.is_empty();
+            for (a, b) in sn.iter_mut().zip(on) {
+                a.extend(b);
+            }
+            self.motion = Some(PartMotion { times, positions: sp, normals: if with_n { sn } else { Vec::new() } });
+            o.motion = None;
         }
         // Primvars by name: identical constants stay constant; otherwise both sides
         // become per-vertex (a side lacking the primvar contributes zeros)

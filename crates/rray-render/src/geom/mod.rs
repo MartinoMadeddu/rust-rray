@@ -13,11 +13,11 @@ mod mesh;
 mod scene;
 pub mod subdiv;
 
-pub use blas::{Blas, BlasPrimvar, Prim, Surface};
+pub use blas::{Blas, BlasMotion, BlasPrimvar, Prim, Surface};
 pub use demo::demo_objects;
 pub use instance::{transform_bounds, Affine, Instance, InstanceDesc, InstanceMotion, InstancingInput, MotionKeys, HIDDEN, INSTANCED, NO_MOTION};
 pub use loaders::{load_mesh, LoadedMesh};
-pub use mesh::{Geom, Part, PartBuilder, PartPrimvar, PrimvarValues};
+pub use mesh::{Geom, Part, PartBuilder, PartMotion, PartPrimvar, PrimvarValues};
 pub use scene::{fmt_count, Scene, SceneMotion, SceneObject};
 
 pub type P3 = Point3<f32>;

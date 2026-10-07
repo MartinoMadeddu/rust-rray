@@ -74,8 +74,19 @@ pub struct Surface {
 /// Bottom-level acceleration structure: indexed geometry stored once in local
 /// space plus its BVH. Used both for prototypes and (as identity instances) for
 /// ordinary objects.
+/// A deforming BLAS's vertex data at shutter times after the first (motion blur):
+/// `times` start with 0 (the BLAS's own `positions` / `normals`); `positions[k]` /
+/// `normals[k]` belong to `times[k + 1]`. Triangles only (spheres and curves stay put).
+pub struct BlasMotion {
+    pub times: Vec<f32>,
+    pub positions: Vec<Vec<[f32; 3]>>,
+    pub normals: Vec<Vec<[f32; 3]>>,
+}
+
 pub struct Blas {
     pub positions: Vec<[f32; 3]>,
+    /// Deformation keys (motion blur); `None` for static geometry
+    pub motion: Option<BlasMotion>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub sphere_data: Vec<[f32; 4]>,
@@ -206,6 +217,10 @@ impl Blas {
         let with_st_c = parts.iter().any(|p| matches!(p.curve_st, CurveSt::PerCurve(_)));
         let (mut curve_st_vertex, mut curve_st_curve, mut part_st) = (Vec::new(), Vec::new(), Vec::with_capacity(parts.len()));
         let part_counts: Vec<usize> = parts.iter().map(Part::primitive_count).collect();
+        // Deformation: every part's keys on the first moving part's times
+        let motion_times: Option<Vec<f32>> = parts.iter().find_map(|p| p.motion.as_ref().map(|m| m.times.clone()));
+        let n_keys = motion_times.as_ref().map_or(0, |t| t.len().saturating_sub(1));
+        let (mut key_pos, mut key_nrm): (Vec<Vec<[f32; 3]>>, Vec<Vec<[f32; 3]>>) = (vec![Vec::new(); n_keys], vec![Vec::new(); n_keys]);
         let (mut positions, mut normals, mut uvs, mut sphere_data) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut curve_verts, mut curve_normals, mut curve_table) = (Vec::new(), Vec::new(), Vec::new());
         let (mut part_basis, mut part_oriented) = (Vec::with_capacity(parts.len()), Vec::with_capacity(parts.len()));
@@ -217,6 +232,26 @@ impl Blas {
             let base = positions.len() as u32;
             let nv = part.positions.len();
             positions.extend_from_slice(&part.positions);
+            // This part's vertices at the later keys (static parts repeat theirs)
+            let part_keys: Vec<Vec<[f32; 3]>> = if let Some(times) = &motion_times {
+                let (kp, kn) = super::mesh::keys_on(&part.positions, &part.normals, part.motion.as_ref(), times);
+                for (k, n) in kn.into_iter().enumerate() {
+                    if with_n {
+                        if n.len() == nv {
+                            key_nrm[k].extend(n);
+                        } else {
+                            let len = key_nrm[k].len();
+                            key_nrm[k].resize(len + nv, [0.0; 3]);
+                        }
+                    }
+                }
+                for (k, p) in kp.iter().enumerate() {
+                    key_pos[k].extend_from_slice(p);
+                }
+                kp
+            } else {
+                Vec::new()
+            };
             if with_n {
                 if part.normals.len() == nv {
                     normals.extend_from_slice(&part.normals);
@@ -258,7 +293,17 @@ impl Blas {
                     let v = t.map(|i| i + base);
                     let p = |i: u32| P3::from(positions[i as usize]);
                     let (a, b, c) = (p(v[0]), p(v[1]), p(v[2]));
-                    (Prim { v, part: pi32 }, pad3(a.inf(&b).inf(&c), a.sup(&b).sup(&c)))
+                    let (mut lo, mut hi) = (a.inf(&b).inf(&c), a.sup(&b).sup(&c));
+                    // Deforming: the box covers the triangle at every key (and so, by
+                    // linearity, at every time between them)
+                    for kp in &part_keys {
+                        for &i in t {
+                            let q = P3::from(kp[i as usize]);
+                            lo = lo.inf(&q);
+                            hi = hi.sup(&q);
+                        }
+                    }
+                    (Prim { v, part: pi32 }, pad3(lo, hi))
                 })
                 .unzip();
             append(&mut prims, &mut boxes, tp, tb);
@@ -350,8 +395,10 @@ impl Blas {
         let triangles = prims.iter().filter(|p| p.v[0] < CURVE_BASE).count();
         positions.shrink_to_fit();
         curve_verts.shrink_to_fit();
+        let motion = motion_times.map(|times| BlasMotion { times, positions: key_pos, normals: if with_n { key_nrm } else { Vec::new() } });
         Blas {
             positions,
+            motion,
             normals,
             uvs,
             primvars,
@@ -407,10 +454,43 @@ impl Blas {
         V3::new(p[0], p[1], p[2])
     }
 
+    /// The key segment and weight for shutter time `t` (deforming BLASes).
+    #[inline]
+    fn key_segment(m: &BlasMotion, t: f32) -> (usize, f32) {
+        let n = m.times.len();
+        let mut i = 0;
+        while i + 2 < n && t > m.times[i + 1] {
+            i += 1;
+        }
+        let (t0, t1) = (m.times[i], m.times[i + 1]);
+        (i, if t1 > t0 { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 })
+    }
+
+    /// Vertex `i` at shutter time `t` (as stored when the BLAS doesn't deform).
+    #[inline(always)]
+    fn pos_t(&self, i: u32, t: f32) -> V3 {
+        let Some(m) = &self.motion else { return self.pos(i) };
+        let (k, w) = Self::key_segment(m, t);
+        let key = |k: usize| if k == 0 { self.positions[i as usize] } else { m.positions[k - 1][i as usize] };
+        let (a, b) = (key(k), key(k + 1));
+        V3::new(a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w, a[2] + (b[2] - a[2]) * w)
+    }
+
+    /// Shading normal of vertex `i` at shutter time `t`.
+    #[inline]
+    fn nrm_t(&self, i: u32, t: f32) -> V3 {
+        let n0 = V3::from(self.normals[i as usize]);
+        let Some(m) = self.motion.as_ref().filter(|m| !m.normals.is_empty()) else { return n0 };
+        let (k, w) = Self::key_segment(m, t);
+        let key = |k: usize| if k == 0 { n0 } else { V3::from(m.normals[k - 1][i as usize]) };
+        key(k) + (key(k + 1) - key(k)) * w
+    }
+
     /// Ray/primitive test on primitive `i` (leaf order). Returns (t, u, v). `d` normalized.
     #[inline]
     /// `spread` = ray footprint growth per unit distance (used to bound curve refinement).
-    pub fn intersect(&self, i: u32, o: &P3, d: &V3, t_max: f32, spread: f32) -> Option<(f32, f32, f32)> {
+    /// `time`: the ray's shutter time (deforming BLASes; ignored otherwise).
+    pub fn intersect(&self, i: u32, o: &P3, d: &V3, t_max: f32, spread: f32, time: f32) -> Option<(f32, f32, f32)> {
         let pr = &self.prims[i as usize];
         if pr.v[0] >= CURVE_BASE && pr.v[0] != SPHERE {
             let (seg, piece, k) = self.curve_segment(pr);
@@ -440,9 +520,9 @@ impl Blas {
         // Two-sided Möller–Trumbore on indexed vertices. The barycentric and distance
         // tests compare against det-scaled bounds, so the division happens only for
         // an accepted hit (most candidates are rejected)
-        let a = self.pos(pr.v[0]);
-        let e1 = self.pos(pr.v[1]) - a;
-        let e2 = self.pos(pr.v[2]) - a;
+        let a = self.pos_t(pr.v[0], time);
+        let e1 = self.pos_t(pr.v[1], time) - a;
+        let e2 = self.pos_t(pr.v[2], time) - a;
         let p = d.cross(&e2);
         let det = e1.dot(&p);
         if det.abs() < 1e-20 {
@@ -476,7 +556,8 @@ impl Blas {
 
     /// Shading data at a hit on primitive `i` (only called for the final hit).
     /// `d` is the ray direction in this BLAS's space (curves face the ray).
-    pub fn surface(&self, i: u32, p: &P3, u: f32, v: f32, d: &V3) -> Surface {
+    /// `time`: the ray's shutter time (deforming BLASes; ignored otherwise).
+    pub fn surface(&self, i: u32, p: &P3, u: f32, v: f32, d: &V3, time: f32) -> Surface {
         let pr = &self.prims[i as usize];
         if pr.v[0] >= CURVE_BASE && pr.v[0] != SPHERE {
             let (seg, _, _) = self.curve_segment(pr);
@@ -531,8 +612,8 @@ impl Blas {
             };
         }
         let [i0, i1, i2] = pr.v;
-        let a = self.pos(i0);
-        let cross = (self.pos(i1) - a).cross(&(self.pos(i2) - a));
+        let a = self.pos_t(i0, time);
+        let cross = (self.pos_t(i1, time) - a).cross(&(self.pos_t(i2, time) - a));
         let world_area = cross.norm();
         let ng = if world_area > 0.0 { cross / world_area } else { V3::y() };
         let w = 1.0 - u - v;
@@ -541,7 +622,7 @@ impl Blas {
         let (n, dndb) = if self.normals.is_empty() {
             (ng, [V3::zeros(); 2])
         } else {
-            let f = |k: u32| V3::from(self.normals[k as usize]);
+            let f = |k: u32| self.nrm_t(k, time);
             let (n0, n1, n2) = (f(i0), f(i1), f(i2));
             let s = n0 * w + n1 * u + n2 * v;
             let len = s.norm();
@@ -553,7 +634,7 @@ impl Blas {
                 (ng, [V3::zeros(); 2])
             }
         };
-        let (e1, e2) = (self.pos(i1) - a, self.pos(i2) - a);
+        let (e1, e2) = (self.pos_t(i1, time) - a, self.pos_t(i2, time) - a);
         // Fallback frame: along the first edge
         let edge_t = if e1.norm_squared() > 0.0 { e1.normalize() } else { V3::x() };
         let (mut tangent, mut bitangent) = (edge_t, n.cross(&edge_t));

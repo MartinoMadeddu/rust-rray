@@ -63,6 +63,31 @@ fn find<'a>(pvs: &'a [rs::Primvar], name: &str) -> Option<&'a rs::Primvar> {
 
 impl<'s> Ctx<'s> {
     /// The scene-layer counterpart of [`Ctx::walk`].
+    /// Points that change during the shutter (deformation blur): (the points at shutter
+    /// open, normalized key times starting with 0, the points at each later key: every
+    /// sample inside the shutter, and close). `None` when the shutter is closed, the
+    /// points are static or don't change in it, or their count changes (topology
+    /// changes can't be interpolated).
+    pub(crate) fn point_keys(&self, pts: &rs::Sampled<Vec<rs::Vec3f>>, t: f64) -> Option<(Vec<[f32; 3]>, Vec<f32>, Vec<Vec<[f32; 3]>>)> {
+        let (open, close) = (t + self.shutter.0, t + self.shutter.1);
+        if close <= open || !pts.is_animated() {
+            return None;
+        }
+        let mut times = vec![open];
+        times.extend(pts.times().filter(|&s| s > open && s < close));
+        times.push(close);
+        let vals: Vec<Vec<[f32; 3]>> = times.iter().map(|&s| pts.at(s)).collect::<Option<_>>()?;
+        let n = vals[0].len();
+        if n == 0 || vals.iter().any(|v| v.len() != n) || vals.iter().all(|v| *v == vals[0]) {
+            return None;
+        }
+        let span = close - open;
+        let norm: Vec<f32> = times.iter().map(|&s| ((s - open) / span) as f32).collect();
+        let mut it = vals.into_iter();
+        let first = it.next()?;
+        Some((first, norm, it.collect()))
+    }
+
     /// A prim's world transforms across the shutter (the import's root rotation
     /// included), at the scene layer's sample times inside it plus its ends, with
     /// times normalized to [0, 1]; `None` when the shutter is closed or it doesn't move.
@@ -213,7 +238,15 @@ impl<'s> Ctx<'s> {
     fn mesh_scene(&mut self, m: &rs::Mesh, t: f64, world: &M4, inh: &Inherit, out: &mut Emit) {
         let t0 = Instant::now();
         self.stats.meshes += 1;
-        let Some(points) = m.points.at(t) else { return };
+        // Deforming during the shutter (motion blur): the points at shutter open, plus
+        // the later keys; otherwise the points at the frame, as always
+        let (points, motion) = match self.point_keys(&m.points, t) {
+            Some((open_points, times, keys)) => (open_points, Some((times, keys))),
+            None => match m.points.at(t) {
+                Some(p) => (p, None),
+                None => return,
+            },
+        };
         let counts: Vec<i64> = m.face_vertex_counts.iter().map(|&c| c as i64).collect();
         let indices: Vec<i64> = m.face_vertex_indices.iter().map(|&i| i as i64).collect();
         if points.is_empty() || indices.is_empty() || counts.is_empty() {
@@ -284,6 +317,7 @@ impl<'s> Ctx<'s> {
             tags,
             base_key,
             subsets,
+            motion,
         };
         self.emit_mesh(input, world, inh, out);
         self.t_mesh += t0.elapsed();
