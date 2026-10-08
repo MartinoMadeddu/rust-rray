@@ -54,6 +54,14 @@ cargo install --path apps/rray
 | `-bucket n` | Bucket size in pixels. Buckets render in a spiral from the centre. | `32` |
 | `-threads n` | Number of render threads. | all cores |
 
+### Display
+
+| Option | Meaning | Default |
+|---|---|---|
+| `-working-space S` | Rendering colour space: `acescg` or `lin_rec709`. Colour inputs are converted into it; EXRs are written in it, tagged with its chromaticities | `acescg` |
+| `-view NAME` | Display view for 8-bit outputs (`.png` / `.jpg` / `.tif`): `sRGB`, `Raw`, or a baked ACES view (any unique part of its name) | `sRGB` |
+| `-list-views` | List the available views and exit | |
+
 ### Motion blur
 
 | Option | Meaning | Default |
@@ -107,7 +115,7 @@ See [Rendering › Noise reduction](rendering.md#noise-reduction).
 
 Missing output folders are created. EXRs are never tone mapped (see
 [Color and output](rendering.md#linear-output-and-the-viewer-transform)). The GUI's viewer settings
-(exposure, ACES look) only affect what it displays and its own 8-bit saves.
+(view, exposure) only affect what it displays and its own 8-bit saves; `rray` uses `-view`.
 
 ## Frame numbers
 

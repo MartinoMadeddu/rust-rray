@@ -200,6 +200,10 @@ struct Ctx<'s> {
     proto_depth: usize,
     /// Shutter offsets from the frame time (motion blur)
     shutter: (f64, f64),
+    /// Working colour space (colour inputs are converted into it)
+    working: rray_color::ColorSpace,
+    /// linear Rec.709 → working space (identity for linear Rec.709)
+    to_working: [[f32; 3]; 3],
     /// Scene-layer import: prototypes asked for that the scene layer doesn't hold
     missing_protos: usize,
     lights: Vec<LightDesc>,

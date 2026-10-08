@@ -24,6 +24,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use rray_shade::{Address, Binary, Closure, Cmp, Geom, Op, Out, Program, Reg, Scatter, Surface, TextureSlot, Unary, V4};
 
+use rray_color::{conversion, space::to_f32, ColorSpace};
+
 use crate::graph::{Graph, Input, Node, Value};
 use crate::library::Library;
 
@@ -62,9 +64,25 @@ struct Compiler<'a> {
     unsupported: BTreeMap<String, usize>,
     next_scope: usize,
     depth: usize,
+    /// The renderer's working colour space: colour values (constants and colour
+    /// texture reads) are converted into it; data (vectors, floats, raw textures) never
+    working: ColorSpace,
 }
 
 const MAX_DEPTH: usize = 128;
+
+/// The linear colour space a MaterialX / USD colour-space name refers to (its
+/// primaries; the transfer function is the texture system's business).
+fn primaries_of(cs: &str) -> ColorSpace {
+    let cs = cs.to_ascii_lowercase();
+    if cs.contains("acescg") || cs.contains("ap1") {
+        ColorSpace::AcesCg
+    } else if cs.contains("aces2065") || cs.contains("ap0") {
+        ColorSpace::Aces2065
+    } else {
+        ColorSpace::LinRec709
+    }
+}
 
 /// Compile `bindings` (output name → source in `graph`) into a program.
 /// `resolve_file` turns file names found in the graph into absolute paths.
@@ -73,6 +91,18 @@ pub fn compile(
     bindings: &[(String, Input)],
     lib: Option<&Library>,
     resolve_file: &dyn Fn(&str) -> String,
+) -> Compiled {
+    compile_in(graph, bindings, lib, resolve_file, ColorSpace::LinRec709)
+}
+
+/// [`compile`] for a renderer working in `working`: colour constants and colour
+/// texture reads are converted into it (linear Rec.709 = no conversion).
+pub fn compile_in(
+    graph: &Graph,
+    bindings: &[(String, Input)],
+    lib: Option<&Library>,
+    resolve_file: &dyn Fn(&str) -> String,
+    working: ColorSpace,
 ) -> Compiled {
     let mut c = Compiler {
         lib,
@@ -84,6 +114,7 @@ pub fn compile(
         unsupported: BTreeMap::new(),
         next_scope: 1,
         depth: 0,
+        working,
     };
     let root = Scope { id: 0, graph, iface: HashMap::new(), iface_str: HashMap::new() };
     let mut dropped = Vec::new();
@@ -103,6 +134,17 @@ pub fn compile(
 /// `graph` and the BSDF closures feeding it (MaterialX pbrlib). Every closure
 /// parameter becomes a program output; the tree is stored in `program.surface`.
 pub fn compile_surface(graph: &Graph, shader: &str, lib: Option<&Library>, resolve_file: &dyn Fn(&str) -> String) -> Compiled {
+    compile_surface_in(graph, shader, lib, resolve_file, ColorSpace::LinRec709)
+}
+
+/// [`compile_surface`] for a renderer working in `working` (see [`compile_in`]).
+pub fn compile_surface_in(
+    graph: &Graph,
+    shader: &str,
+    lib: Option<&Library>,
+    resolve_file: &dyn Fn(&str) -> String,
+    working: ColorSpace,
+) -> Compiled {
     let mut c = Compiler {
         lib,
         resolve_file,
@@ -113,6 +155,7 @@ pub fn compile_surface(graph: &Graph, shader: &str, lib: Option<&Library>, resol
         unsupported: BTreeMap::new(),
         next_scope: 1,
         depth: 0,
+        working,
     };
     let root = Scope { id: 0, graph, iface: HashMap::new(), iface_str: HashMap::new() };
     let surface = match graph.nodes.get(shader) {
@@ -280,13 +323,68 @@ impl<'a> Compiler<'a> {
     fn get(&mut self, scope: &Scope, node: &Node, name: &str, default: V4) -> Option<Val> {
         match node.inputs.get(name) {
             Some(i) => match self.input(scope, i) {
+                // Literal values are converted here; connections were converted at their
+                // source, interface values where the outer graph supplied them
+                Some(v) if matches!(i, Input::Value(_)) => Some(self.color_value(node, name, v)),
                 Some(v) => Some(v),
                 // A value that isn't numeric, or an unbound interface input: use defaults
+                None if !matches!(i, Input::Node { .. }) => {
+                    let d = self.default_of(node, name, default);
+                    Some(self.color_value(node, name, d))
+                }
+                None => None,
+            },
+            None => {
+                let d = self.default_of(node, name, default);
+                Some(self.color_value(node, name, d))
+            }
+        }
+    }
+
+    /// [`Compiler::get`] without colour conversion (for values converted later as a whole).
+    fn get_raw(&mut self, scope: &Scope, node: &Node, name: &str, default: V4) -> Option<Val> {
+        match node.inputs.get(name) {
+            Some(i) => match self.input(scope, i) {
+                Some(v) => Some(v),
                 None if !matches!(i, Input::Node { .. }) => Some(self.default_of(node, name, default)),
                 None => None,
             },
             None => Some(self.default_of(node, name, default)),
         }
+    }
+
+    /// Convert a colour value to the working space: `v` (in the colour space authored
+    /// on the input, else linear Rec.709) when the input is colour-typed.
+    fn color_value(&mut self, node: &Node, name: &str, v: Val) -> Val {
+        if self.working == ColorSpace::LinRec709 && node.colorspace.get(name).is_none() {
+            return v; // the common case: nothing to convert
+        }
+        let ty = self
+            .lib
+            .and_then(|l| l.nodedef_for(node))
+            .and_then(|d| d.inputs.get(name).map(|(t, _)| t.clone()))
+            .or_else(|| (node.category == "constant" && name == "value").then(|| node.ty.clone()))
+            .unwrap_or_default();
+        if !ty.starts_with("color") {
+            return v;
+        }
+        let from = node.colorspace.get(name).map_or(ColorSpace::LinRec709, |cs| primaries_of(cs));
+        self.to_working(v, from)
+    }
+
+    /// `v` (an RGB[A] colour in `from`) in the working space: constants fold at
+    /// compile time, registers get three dot products.
+    fn to_working(&mut self, v: Val, from: ColorSpace) -> Val {
+        if from == self.working {
+            return v;
+        }
+        let m = to_f32(&conversion(from, self.working));
+        let row = |r: [f32; 3]| Val::Const([r[0], r[1], r[2], 0.0]);
+        let x = self.dot(v, row(m[0]), 3);
+        let y = self.dot(v, row(m[1]), 3);
+        let z = self.dot(v, row(m[2]), 3);
+        let w = self.extract(v, 3);
+        self.combine([x, y, z, w])
     }
 
     fn default_of(&self, node: &Node, name: &str, default: V4) -> Val {
@@ -558,8 +656,16 @@ impl<'a> Compiler<'a> {
                     Some(self.texcoord(scope))
                 } else {
                     let input = if node.category == "UsdPrimvarReader" { "fallback" } else { "default" };
-                    let default = self.get(scope, node, input, z).unwrap_or(Val::Const(z));
-                    Some(self.primvar(name, default))
+                    if node.ty.starts_with("color") {
+                        // Colour primvars (displayColor, …) are Rec.709: read with the raw
+                        // default, then convert the whole read once
+                        let default = self.get_raw(scope, node, input, z).unwrap_or(Val::Const(z));
+                        let read = self.primvar(name, default);
+                        Some(self.to_working(read, ColorSpace::LinRec709))
+                    } else {
+                        let default = self.get(scope, node, input, z).unwrap_or(Val::Const(z));
+                        Some(self.primvar(name, default))
+                    }
                 }
             }
             "image" | "tiledimage" | "UsdUVTexture" => self.image(scope, node),
@@ -1019,6 +1125,10 @@ impl<'a> Compiler<'a> {
             .unwrap_or_default()
             .to_ascii_lowercase();
         let color_output = usd || node.ty.starts_with("color");
+        // Colour reads are converted from the texture's primaries to the working space
+        // (data textures, and raw / utility colour spaces, never)
+        let data = !color_output || ["raw", "data", "utility"].iter().any(|t| cs.contains(t));
+        let tex_space = primaries_of(&cs);
         let srgb = if ["raw", "lin", "acescg", "scene", "data", "utility"].iter().any(|t| cs.contains(t)) && !cs.contains("srgb") {
             false
         } else if cs.contains("srgb") {
@@ -1072,13 +1182,15 @@ impl<'a> Compiler<'a> {
         let (uv_r, def_r) = (self.reg(uv), self.reg(default));
         let dst = self.alloc();
         self.prog.ops.push(Op::Image { dst, slot, uv: uv_r, footprint_scale, default: def_r });
-        if identity {
-            return Some(Val::Reg(dst));
-        }
-        let (a, b) = (self.reg(scale), self.reg(bias));
-        let out = self.alloc();
-        self.prog.ops.push(Op::MulAdd { dst: out, a: dst, b: a, c: b });
-        Some(Val::Reg(out))
+        let read = if identity {
+            Val::Reg(dst)
+        } else {
+            let (a, b) = (self.reg(scale), self.reg(bias));
+            let out = self.alloc();
+            self.prog.ops.push(Op::MulAdd { dst: out, a: dst, b: a, c: b });
+            Val::Reg(out)
+        };
+        Some(if data { read } else { self.to_working(read, tex_space) })
     }
 
     /// Inline a compound node from its library implementation graph.

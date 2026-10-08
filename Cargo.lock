@@ -3011,36 +3011,43 @@ checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "rray"
-version = "0.1.5"
+version = "0.1.0"
 dependencies = [
+ "rray-color",
  "rray-render",
  "rray-usd",
 ]
 
 [[package]]
+name = "rray-color"
+version = "0.1.0"
+
+[[package]]
 name = "rray-gui"
-version = "0.1.5"
+version = "0.1.0"
 dependencies = [
  "eframe",
  "memory-stats",
  "nalgebra",
  "rayon",
  "rfd",
+ "rray-color",
  "rray-render",
  "rray-usd",
 ]
 
 [[package]]
 name = "rray-mtlx"
-version = "0.1.5"
+version = "0.1.0"
 dependencies = [
  "roxmltree",
+ "rray-color",
  "rray-shade",
 ]
 
 [[package]]
 name = "rray-render"
-version = "0.1.5"
+version = "0.1.0"
 dependencies = [
  "bvh",
  "exr",
@@ -3048,6 +3055,7 @@ dependencies = [
  "image",
  "nalgebra",
  "rayon",
+ "rray-color",
  "rray-shade",
  "stl_io",
  "tobj",
@@ -3056,19 +3064,20 @@ dependencies = [
 
 [[package]]
 name = "rray-scene"
-version = "0.1.5"
+version = "0.1.0"
 
 [[package]]
 name = "rray-shade"
-version = "0.1.5"
+version = "0.1.0"
 
 [[package]]
 name = "rray-usd"
-version = "0.1.5"
+version = "0.1.0"
 dependencies = [
  "nalgebra",
  "openusd",
  "rayon",
+ "rray-color",
  "rray-mtlx",
  "rray-render",
  "rray-scene",

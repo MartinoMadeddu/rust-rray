@@ -1,12 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crates/rray-scene", "crates/rray-shade", "crates/rray-mtlx", "crates/rray-render", "crates/rray-usd", "apps/rray", "apps/rray-gui"]
+members = ["crates/rray-color", "crates/rray-scene", "crates/rray-shade", "crates/rray-mtlx", "crates/rray-render", "crates/rray-usd", "apps/rray", "apps/rray-gui"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.0"
 edition = "2021"
 
 [workspace.dependencies]
+rray-color = { path = "crates/rray-color" }
 rray-scene = { path = "crates/rray-scene" }
 rray-shade = { path = "crates/rray-shade" }
 rray-mtlx = { path = "crates/rray-mtlx" }

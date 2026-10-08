@@ -118,6 +118,21 @@ impl Default for Material {
 
 impl Material {
     /// Dielectric with a diffuse base (paint, plastic, wood…).
+    /// Convert every colour parameter with `m` (linear RGB → linear RGB, e.g. linear
+    /// Rec.709 → ACEScg for an ACEScg working space). Scalars are unchanged.
+    pub fn convert_colors(&mut self, m: &[[f32; 3]; 3]) {
+        let c = |v: [f32; 3]| -> [f32; 3] { std::array::from_fn(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2]) };
+        self.base_color = c(self.base_color);
+        self.specular_color = c(self.specular_color);
+        self.transmission_color = c(self.transmission_color);
+        self.transmission_scatter = c(self.transmission_scatter);
+        self.subsurface_color = c(self.subsurface_color);
+        self.subsurface_radius_scale = c(self.subsurface_radius_scale);
+        self.coat_color = c(self.coat_color);
+        self.fuzz_color = c(self.fuzz_color);
+        self.emission_color = c(self.emission_color);
+    }
+
     pub fn dielectric(color: [f32; 3], roughness: f32) -> Self {
         Self { base_color: color, specular_roughness: roughness, ..Self::default() }
     }

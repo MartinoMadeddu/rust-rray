@@ -7,6 +7,7 @@ impl App {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let max_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let (tx, rx) = channel();
+        let views = rray_render::film::display::Views::load();
         let mut app = Self {
             objects: Vec::new(),
             next_id: 0,
@@ -58,7 +59,10 @@ impl App {
             last_counters: None,
             partial: None,
             shown: None,
-            view: ViewTransform { aces: true, ..ViewTransform::default() },
+            view: ViewTransform { view: views.preferred(), working: rray_color::ColorSpace::AcesCg, ..ViewTransform::default() },
+            views,
+            working_space: rray_color::ColorSpace::AcesCg,
+            env_path: None,
             image_bytes: 0,
             texture_cache: HashMap::new(),
             texture_failed: HashSet::new(),
@@ -74,7 +78,13 @@ impl App {
         app
     }
 
+    /// Add a non-USD object (demo scene, OBJ / STL): its material colours are linear
+    /// Rec.709 and are converted into the working space.
     pub(crate) fn push_object(&mut self, name: String, blas: Arc<scene::Blas>, material: Material) {
+        let mut material = material;
+        if self.working_space != rray_color::ColorSpace::LinRec709 {
+            material.convert_colors(&rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, self.working_space)));
+        }
         self.push_object_with(name, blas, material, None);
     }
 
@@ -202,6 +212,8 @@ impl App {
         let subdiv_max_level = self.usd_subd_max;
         let dome_pole = self.usd_dome_pole;
         let import_curves = self.usd_import_curves;
+        let working_space = self.working_space;
+        let to_working = rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, working_space));
         // A short-lived thread per load: the openusd Stage is !Send, so it's opened,
         // traversed and finally freed on this thread. The import parks the stage and it's
         // freed when the thread ends, after the result has been handed to the UI (freeing
@@ -209,7 +221,7 @@ impl App {
         std::thread::spawn(move || {
             // The openusd Stage is !Send: open, traverse and drop it all on this thread
             // Textures are deferred: the viewport doesn't need them, Render loads them on demand
-            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles, subdiv_max_level, dome_pole, import_curves, release: usd::StageRelease::Background, shutter: Some((0.0, 0.0)), camera: None });
+            let result = usd::load(&path, usd::UsdOptions { time, load_textures: false, max_triangles, subdiv_max_level, dome_pole, import_curves, release: usd::StageRelease::Background, shutter: Some((0.0, 0.0)), camera: None, working_space });
             let dome = result.as_ref().ok().and_then(|r| r.dome.clone());
             let _ = tx.send(WorkerMsg::UsdLoaded { path, result });
             ctx.request_repaint();
@@ -217,7 +229,7 @@ impl App {
             // DomeLight -> environment map (texture if present, else its constant color)
             if let (true, Some(d)) = (apply_dome, dome) {
                 let result = match &d.texture {
-                    Some(tex) => envmap::load_tinted(tex, d.color),
+                    Some(tex) => envmap::load_in(tex, d.color, to_working),
                     None => Environment::from_pixels("USD DomeLight (constant)".into(), 16, 8, vec![d.color; 16 * 8]),
                 };
                 let path = d.texture.clone().unwrap_or_else(|| PathBuf::from("DomeLight"));
@@ -553,10 +565,12 @@ impl App {
         self.env_loading = true;
         // A manually loaded map uses the standard latlong orientation (no dome transform)
         self.settings.env_orient = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        self.env_path = Some(path.clone());
         let tx = self.tx.clone();
         let ctx = ctx.clone();
+        let to_working = rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, self.working_space));
         self.pool.spawn(move || {
-            let result = envmap::load(&path);
+            let result = envmap::load_in(&path, [1.0; 3], to_working);
             let _ = tx.send(WorkerMsg::EnvLoaded { path, result });
             ctx.request_repaint();
         });
@@ -899,6 +913,12 @@ impl App {
             }
             match u.material_sources.get(mi).and_then(|s| s.as_ref()) {
                 Some(src) => {
+                    // Materials are held in the working space; the USD shader is linear Rec.709
+                    let back = rray_color::space::to_f32(&rray_color::conversion(self.working_space, rray_color::ColorSpace::LinRec709));
+                    let (mut before, mut m) = (*before, *m);
+                    before.convert_colors(&back);
+                    m.convert_colors(&back);
+                    let (before, m) = (&before, &m);
                     let (inputs, n) = usd::export::material_overrides(src, before, m);
                     if !inputs.is_empty() {
                         edited += 1;
@@ -969,7 +989,7 @@ impl App {
         };
         // EXR stays linear; 8-bit formats get what the viewer currently shows
         let display = self.view.image(&out.linear, out.raw);
-        let result = output::write_image(&path, out.width, out.height, &out.linear, &display);
+        let result = output::write_image_in(&path, out.width, out.height, &out.linear, &display, self.working_space);
         self.status = match result {
             Ok(()) => format!("Saved {}", path.display()),
             Err(e) => format!("Save failed: {e}"),

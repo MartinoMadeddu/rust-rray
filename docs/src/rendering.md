@@ -190,12 +190,12 @@ rray -diff a.exr ref.exr                               # compare two existing im
 ```
 
 **Use EXRs for noise.** EXR values are linear light, which is what noise measurements need.
-PNG / JPEG files hold *display* values: tone-mapped (the ACES look, exposure) and sRGB-encoded.
+PNG / JPEG files hold *display* values: through a display view (sRGB or ACES) and exposure.
 Comparisons handle both, but never mix them:
 
 - `-compare ref.png` compares in display space: the render is encoded exactly as `rray` writes PNGs
-  (plain sRGB, no ACES), then compared with the PNG's stored values. A reference saved from the
-  GUI with the ACES look on can't match exactly.
+  (plain sRGB), then compared with the PNG's stored values. A reference saved through an ACES
+  view can't match exactly.
 - `-diff a.png b.png` compares the two PNGs' displayed values.
 - `-diff a.exr b.png` is refused: light and displayed brightness aren't comparable, and tone
   mapping isn't reliably invertible.
@@ -292,12 +292,26 @@ Display is a separate step:
 | Output | What you get |
 |---|---|
 | EXR (`rray` or **Save image…**) | The linear render, half-float RGBA, never tone mapped. |
-| PNG / TIFF / JPEG from `rray` | The linear render through the standard sRGB transfer function. |
-| PNG / JPEG from the GUI | What the viewer shows: the current viewer exposure, optional ACES look, sRGB curve. |
+| PNG / TIFF / JPEG from `rray` | The linear render through the display view (`-view`; plain sRGB by default). |
+| PNG / JPEG from the GUI | What the viewer shows: the current view and exposure. |
 | The GUI view | The viewer transform applied to the linear image. Changing it never re-renders. |
 
-With the viewer's **sRGB curve** off, the raw linear values look dark and contrasty. That's
-expected, and a quick check that nothing is baking a curve into the render.
+With the **Raw** view, linear values look dark and contrasty. That's expected, and a quick check
+that nothing is baking a curve into the render.
+
+**Working space.** Rendering happens in **ACEScg** (default) or linear Rec.709
+(`-working-space lin_rec709`, or *Working space* in the GUI). Colour inputs are converted into it at
+load: textures by their colour space (colour textures only, data never), material and
+MaterialX colour constants, colour primvars (`displayColor`), light colours and colour
+temperature, and the HDRI (assumed linear Rec.709). Greys and white lights are unchanged; saturated
+colours bounce more richly in ACEScg's wider gamut. EXRs are written in the working space and
+tagged with its chromaticities, and the views convert from it. Demo-scene and OBJ / STL materials
+are converted too; the built-in procedural sky (used without an HDRI) isn't yet.
+
+**Display views.** Besides sRGB and Raw, rray offers ACES views (ACES 2.0 and 1.0 SDR, sRGB and
+Rec.709 displays) baked from OpenColorIO into `.cube` LUTs (an ACEScct shaper and a 3D table,
+applied with tetrahedral interpolation), so they match OCIO-based tools to LUT precision without
+linking OCIO. Bake them once with `tools/bake_aces_luts.py` (see `color/README.md`).
 
 Diagnostic modes (normals, heatmaps) are data, not radiance, and are shown without the curve.
 

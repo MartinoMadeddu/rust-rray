@@ -5,6 +5,7 @@ edition.workspace = true
 description = "rray renderer library"
 
 [dependencies]
+rray-color.workspace = true
 rray-shade.workspace = true
 bvh.workspace = true
 nalgebra.workspace = true

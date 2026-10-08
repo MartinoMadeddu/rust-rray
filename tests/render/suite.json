@@ -10,7 +10,7 @@
       "size": [1920, 1080],
       "spp": 64,
       "reference_spp": 2048,
-      "args": ["-path-regularisation", "-dome-pole y"]
+      "args": ["-path-regularisation", "-dome-pole y", "-working-space lin_rec709"]
     },
     {
       "name": "teapot",
@@ -18,7 +18,7 @@
       "size": [1920, 1080],
       "spp": 64,
       "reference_spp": 2048,
-      "args": ["-path-regularisation"]
+      "args": ["-path-regularisation", "-working-space lin_rec709"]
     },
     {
       "name": "island",
@@ -27,7 +27,7 @@
       "size": [1280, 720],
       "spp": 24,
       "reference_spp": 128,
-      "args": ["-subd-max 1"]
+      "args": ["-subd-max 1", "-working-space lin_rec709"]
     }
   ]
 }

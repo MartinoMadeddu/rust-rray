@@ -5,5 +5,6 @@ edition.workspace = true
 description = "MaterialX documents, libraries and graph compiler for the rray renderer"
 
 [dependencies]
+rray-color.workspace = true
 rray-shade.workspace = true
 roxmltree.workspace = true

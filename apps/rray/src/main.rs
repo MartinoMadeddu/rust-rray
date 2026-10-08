@@ -60,6 +60,13 @@ Options:
                             reflections aren't followed after a diffuse bounce (no reflective
                             caustic fireflies). Also -path-regularization.
     -clamp v                Firefly clamp on indirect light (default 20, 0 = off).
+    -working-space S        Working colour space: acescg (default) or lin_rec709. Colour inputs
+                            (textures, materials, lights, the HDRI) are converted into it; EXRs
+                            are written in it (tagged with its chromaticities).
+    -view NAME              Display view for 8-bit outputs (.png / .jpg / .tif): 'sRGB' (default),
+                            'Raw', or a baked ACES view such as 'ACES 2.0 - SDR 100 nits (sRGB)'
+                            (any unique part of the name works). EXRs are always linear.
+    -list-views             List the available display views and exit.
     -dump-scene             Translate the stage into rray's scene layer (rray-scene) and print
                             a summary (prims by type, geometry sizes, animated values), then
                             exit without rendering. Honours -frame, -no-curves.
@@ -77,6 +84,9 @@ Options:
 ";
 
 struct Args {
+    working_space: rray_color::ColorSpace,
+    view: Option<String>,
+    list_views: bool,
     shutter: Option<(f64, f64)>,
     no_motion_blur: bool,
     /// Flags given on the command line (aliases normalized): they win over the stage's RenderSettings
@@ -116,6 +126,9 @@ struct Args {
 
 fn parse_args() -> Result<Option<Args>, String> {
     let mut a = Args {
+        working_space: rray_color::ColorSpace::AcesCg,
+        view: None,
+        list_views: false,
         shutter: None,
         no_motion_blur: false,
         given: std::collections::HashSet::new(),
@@ -224,6 +237,12 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-no-curves" => a.import_curves = false,
             "-path-regularisation" | "-path-regularization" => a.regularize = true,
             "-dump-scene" => a.dump_scene = true,
+            "-view" => a.view = Some(value(&mut it, "-view")?),
+            "-working-space" => {
+                let v = value(&mut it, "-working-space")?;
+                a.working_space = rray_color::ColorSpace::parse(&v).ok_or_else(|| format!("-working-space: unknown `{v}` (lin_rec709 or acescg)"))?;
+            }
+            "-list-views" => a.list_views = true,
             // The scene layer is the only import path; the old flag is still accepted
             "-scene-layer" => {}
             "-legacy-rr" => a.legacy_rr = true,
@@ -287,6 +306,20 @@ fn main() -> ExitCode {
             }
         };
     }
+    if args.list_views {
+        let views = rray_render::film::display::Views::load();
+        match &views.dir {
+            Some(d) => println!("Display views (colour folder {}):", d.display()),
+            None => println!("Display views (no colour folder found: set RRAY_COLOR_DIR, or bake with tools/bake_aces_luts.py):"),
+        }
+        for v in &views.views {
+            println!("  {}", v.name);
+        }
+        for w in &views.warnings {
+            println!("  note: {w}");
+        }
+        return ExitCode::SUCCESS;
+    }
     let Some(input) = args.input.clone() else {
         eprint!("rray: no input scene\n\n{USAGE}");
         return ExitCode::from(2);
@@ -343,6 +376,7 @@ fn main() -> ExitCode {
         shutter: if args.no_motion_blur { Some((0.0, 0.0)) } else { args.shutter },
         // The shutter is read from this camera when it's given as a prim path
         camera: args.camera.clone().filter(|c| c.starts_with('/')),
+        working_space: args.working_space,
     };
     let session = match Session::load_usd(&input, &opts, &mut log) {
         Ok(s) => s,
@@ -433,6 +467,9 @@ fn main() -> ExitCode {
             if view_close.is_some() { " · camera moves" } else { "" }
         ));
     }
+    if session.working_space != rray_color::ColorSpace::LinRec709 {
+        log(&format!("Working space: {}", session.working_space.label()));
+    }
     log(&format!(
         "Rendering {w}×{h}, {} spp, depth {}, {} sampler, {} filter",
         settings.spp,
@@ -460,9 +497,29 @@ fn main() -> ExitCode {
     };
     let render_s = t_render.elapsed().as_secs_f64();
 
-    // EXR: linear as rendered. 8-bit formats: standard sRGB display encoding.
-    let display = ViewTransform::default().image(&out.linear, out.raw);
-    if let Err(e) = output::write_image(&output_path, out.width, out.height, &out.linear, &display) {
+    // EXR: linear as rendered. 8-bit formats: through the display view (-view; plain
+    // sRGB by default)
+    let view = match &args.view {
+        Some(name) => {
+            let views = rray_render::film::display::Views::load();
+            match ViewTransform::named(&views, name) {
+                Some(v) => {
+                    if let Some(Err(e)) = v.view.lut() {
+                        eprintln!("rray: view \"{}\": {e}; using sRGB", v.view.name);
+                    }
+                    v
+                }
+                None => {
+                    eprintln!("rray: no display view matching \"{name}\" (see -list-views); using sRGB");
+                    ViewTransform::default()
+                }
+            }
+        }
+        None => ViewTransform::default(),
+    };
+    let view = ViewTransform { working: session.working_space, ..view };
+    let display = view.image(&out.linear, out.raw);
+    if let Err(e) = output::write_image_in(&output_path, out.width, out.height, &out.linear, &display, session.working_space) {
         eprintln!("rray: {e}");
         return ExitCode::FAILURE;
     }

@@ -11,6 +11,36 @@ use exr::prelude::f16;
 /// Write an image, choosing the format from the extension.
 /// `linear` is RGBA f32 (scene-referred), `display` is RGBA8 (display-transformed).
 pub fn write_image(path: &Path, width: usize, height: usize, linear: &[f32], display: &[u8]) -> Result<(), String> {
+    write_image_in(path, width, height, linear, display, rray_color::ColorSpace::LinRec709)
+}
+
+/// [`write_image`] for a render in `space`: EXRs in a space other than linear Rec.709
+/// are tagged with its chromaticities (the standard `chromaticities` attribute).
+pub fn write_image_in(path: &Path, width: usize, height: usize, linear: &[f32], display: &[u8], space: rray_color::ColorSpace) -> Result<(), String> {
+    let is_exr = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("exr"));
+    if is_exr && space != rray_color::ColorSpace::LinRec709 {
+        if linear.len() != width * height * 4 {
+            return Err("no linear image data to write".into());
+        }
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
+        }
+        use exr::prelude::*;
+        let channels = SpecificChannels::rgba(|Vec2(x, y): Vec2<usize>| {
+            let i = (y * width + x) * 4;
+            (f16::from_f32(linear[i]), f16::from_f32(linear[i + 1]), f16::from_f32(linear[i + 2]), f16::from_f32(linear[i + 3]))
+        });
+        let layer = Layer::new((width, height), LayerAttributes::default(), Encoding::FAST_LOSSLESS, channels);
+        let mut image = Image::from_layer(layer);
+        let (p, w) = space.chromaticities();
+        let v = |c: [f64; 2]| Vec2(c[0] as f32, c[1] as f32);
+        image.attributes.chromaticities = Some(exr::meta::attribute::Chromaticities { red: v(p[0]), green: v(p[1]), blue: v(p[2]), white: v(w) });
+        return image.write().to_file(path).map_err(|e| format!("{}: {e}", path.display()));
+    }
+    write_untagged(path, width, height, linear, display)
+}
+
+fn write_untagged(path: &Path, width: usize, height: usize, linear: &[f32], display: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
     }

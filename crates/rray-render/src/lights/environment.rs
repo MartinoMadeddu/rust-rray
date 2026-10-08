@@ -295,6 +295,13 @@ pub fn load(path: &Path) -> Result<Environment, String> {
 
 /// Load an HDR latlong map multiplied by `tint` (a DomeLight's `inputs:color`).
 pub fn load_tinted(path: &Path, tint: [f32; 3]) -> Result<Environment, String> {
+    load_in(path, tint, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+}
+
+/// [`load_tinted`] for a working colour space: texels (linear Rec.709, as HDRIs
+/// are) are converted with `to_working`, then multiplied by `tint` (already in the
+/// working space).
+pub fn load_in(path: &Path, tint: [f32; 3], to_working: [[f32; 3]; 3]) -> Result<Environment, String> {
     let name = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -321,7 +328,12 @@ pub fn load_tinted(path: &Path, tint: [f32; 3]) -> Result<Environment, String> {
     let pixels: Vec<[f32; 3]> = img
         .into_raw()
         .par_chunks_exact(3)
-        .map(|c| [clean(c[0]) * tint[0], clean(c[1]) * tint[1], clean(c[2]) * tint[2]])
+        .map(|c| {
+            let (r, g, b) = (clean(c[0]), clean(c[1]), clean(c[2]));
+            let m = &to_working;
+            let w: [f32; 3] = std::array::from_fn(|i| (m[i][0] * r + m[i][1] * g + m[i][2] * b).max(0.0));
+            [w[0] * tint[0], w[1] * tint[1], w[2] * tint[2]]
+        })
         .collect();
 
     Environment::from_pixels(name, w, h, pixels)

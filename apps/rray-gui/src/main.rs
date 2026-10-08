@@ -19,7 +19,7 @@ use rray_render::geom as scene;
 use rray_render::lights::environment::{self as envmap, Environment};
 use rray_render::lights::LightSet;
 use rray_render::render::{self, RayCounters, RenderJob, RenderMode, RenderOutput, RenderSettings};
-use rray_render::sampling::{self, SamplerKind};
+use rray_render::sampling::SamplerKind;
 use rray_render::shading::network::{Param, ShadingNetwork};
 use rray_render::shading::{self, Material};
 use rray_render::texturing::{self, TextureKey};
@@ -216,6 +216,13 @@ struct App {
     shown: Option<(usize, usize, Arc<Vec<f32>>, bool)>,
     /// Viewer transform (display only; never affects the render)
     view: ViewTransform,
+    /// Display views available (built-ins plus the baked ACES LUTs in `color/`)
+    views: rray_render::film::display::Views,
+    /// Working colour space: colour inputs are converted into it at load (changing
+    /// it re-imports the stage and reloads the environment)
+    working_space: rray_color::ColorSpace,
+    /// The manually loaded HDRI (re-loaded, converted, when the working space changes)
+    env_path: Option<PathBuf>,
     /// Bytes of the displayed image + the last final render kept for saving
     image_bytes: usize,
     /// Every texture loaded so far (reused across stage reloads and mode switches)

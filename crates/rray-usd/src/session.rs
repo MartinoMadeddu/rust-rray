@@ -37,6 +37,8 @@ pub struct SessionOptions {
     pub shutter: Option<(f64, f64)>,
     /// The camera that will render (prim path), for reading its shutter
     pub camera: Option<String>,
+    /// Working colour space (colour inputs, the HDRI and the output are in it)
+    pub working_space: rray_color::ColorSpace,
 }
 
 impl Default for SessionOptions {
@@ -51,6 +53,7 @@ impl Default for SessionOptions {
             release: crate::StageRelease::Background,
             shutter: None,
             camera: None,
+            working_space: rray_color::ColorSpace::AcesCg,
         }
     }
 }
@@ -67,6 +70,8 @@ pub struct Session {
     pub render_settings: Option<UsdRenderSettings>,
     /// The shutter the scene was translated with (offsets from the frame)
     pub shutter: (f64, f64),
+    /// The working colour space the scene was loaded in
+    pub working_space: rray_color::ColorSpace,
     pub dome: Option<DomeInfo>,
     pub stats: UsdStats,
     pub warnings: Vec<String>,
@@ -78,7 +83,7 @@ impl Session {
     pub fn load_usd(path: &Path, opts: &SessionOptions, log: &mut dyn FnMut(&str)) -> Result<Session, String> {
         let t0 = Instant::now();
         render::warm_up();
-        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release, shutter: opts.shutter, camera: opts.camera.clone() })?;
+        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release, shutter: opts.shutter, camera: opts.camera.clone(), working_space: opts.working_space })?;
         log(&format!(
             "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
             imp.nodes.len().saturating_sub(1),
@@ -152,7 +157,7 @@ impl Session {
         let t_env0 = Instant::now();
         let env = match (&imp.dome, opts.use_dome) {
             (Some(d), true) => match &d.texture {
-                Some(tex) => match envmap::load_tinted(tex, d.color) {
+                Some(tex) => match envmap::load_in(tex, d.color, rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, opts.working_space))) {
                     Ok(e) => Some(Arc::new(e)),
                     Err(e) => {
                         warnings.push(format!("DomeLight texture: {e}"));
@@ -204,6 +209,7 @@ impl Session {
             cameras: imp.cameras,
             render_settings: imp.render_settings,
             shutter: imp.shutter,
+            working_space: opts.working_space,
             dome: imp.dome,
             stats: imp.stats,
             warnings,

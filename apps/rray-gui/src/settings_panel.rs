@@ -155,6 +155,35 @@ impl App {
              Off (default): caustics off, smooth reflections aren't followed after a diffuse\n\
              bounce, which removes reflective caustic fireflies.",
         );
+        // Working colour space: applies to colour inputs at load, so changing it
+        // re-imports the stage and reloads the environment
+        let ws_before = self.working_space;
+        ui.horizontal(|ui| {
+            ui.label("Working space");
+            for cs in [rray_color::ColorSpace::LinRec709, rray_color::ColorSpace::AcesCg] {
+                ui.selectable_value(&mut self.working_space, cs, cs.label());
+            }
+        })
+        .response
+        .on_hover_text("The colour space rendering happens in. Textures, material colours, lights and the HDRI are converted into it; EXRs are written in it. Changing it reloads the stage.");
+        if self.working_space != ws_before {
+            self.view.working = self.working_space;
+            // Non-USD objects (demo scene, OBJ / STL) are converted in place; the stage
+            // is re-imported below
+            let m = rray_color::space::to_f32(&rray_color::conversion(ws_before, self.working_space));
+            for o in self.objects.iter_mut().filter(|o| !self.usd_object_ids.contains(&o.id)) {
+                o.material.convert_colors(&m);
+            }
+            self.request_rebuild(ctx);
+            if let Some(u) = &self.usd {
+                let (path, frame) = (u.path.clone(), self.usd_frame);
+                self.load_usd(ctx, path, Some(frame));
+            }
+            if let Some(p) = self.env_path.clone() {
+                self.load_env(ctx, p);
+            }
+            self.redisplay(ctx);
+        }
         ui.horizontal(|ui| {
             ui.label("Sampler");
             for kind in [SamplerKind::ZSobol, SamplerKind::ZSobol4D, SamplerKind::Random] {
@@ -291,12 +320,26 @@ impl App {
         // Viewer: display transform only, applied to the linear image (no re-render)
         ui.separator();
         ui.heading("Viewer");
-        let view_before = self.view;
-        ui.checkbox(&mut self.view.srgb, "sRGB curve")
-            .on_hover_text("Encode linear pixels with the sRGB transfer function. Off shows raw linear values.");
+        let (name_before, exposure_before) = (self.view.view.name.clone(), self.view.exposure);
+        egui::ComboBox::from_label("View")
+            .selected_text(self.view.view.name.clone())
+            .show_ui(ui, |ui| {
+                for v in &self.views.views {
+                    if ui.selectable_label(v.name == self.view.view.name, v.name.as_str()).clicked() {
+                        self.view.view = v.clone();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Display view: sRGB (no tone mapping), Raw, or an ACES view baked from OCIO (tools/bake_aces_luts.py)");
         ui.add(egui::Slider::new(&mut self.view.exposure, -6.0..=6.0).text("Exposure (EV)"));
-        ui.checkbox(&mut self.view.aces, "ACES look").on_hover_text("Optional filmic tone curve before encoding (viewer only)");
-        if self.view != view_before {
+        if self.views.views.len() <= 2 {
+            ui.small("No ACES views found: bake them with tools/bake_aces_luts.py");
+        }
+        if self.view.view.name != name_before || self.view.exposure != exposure_before {
+            if let Some(Err(e)) = self.view.view.lut() {
+                self.status = format!("View \"{}\": {e} (showing sRGB)", self.view.view.name);
+            }
             self.redisplay(ctx);
         }
     }

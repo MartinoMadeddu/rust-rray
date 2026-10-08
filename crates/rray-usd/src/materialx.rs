@@ -36,7 +36,7 @@ impl<'s> Ctx<'s> {
             let p = PathBuf::from(f);
             if p.is_absolute() { f.to_string() } else { base.join(p).to_string_lossy().into_owned() }
         };
-        let compiled = mtlx::compile(&g.graph, bindings, mtlx_library(), &resolve);
+        let compiled = mtlx::compile_in(&g.graph, bindings, mtlx_library(), &resolve, self.working);
         for (k, n) in compiled.unsupported {
             *self.unsupported_nodes.entry(k).or_default() += n;
         }
@@ -48,7 +48,7 @@ impl<'s> Ctx<'s> {
     /// Compile a closure surface (`surface` / `surface_unlit` node `shader` in
     /// `graph`) into a network carrying the closure tree.
     pub(crate) fn compile_closures(&mut self, graph: &mtlx::Graph, shader: &str, resolve: &dyn Fn(&str) -> String) -> Option<ShadingNetwork> {
-        let compiled = mtlx::compile_surface(graph, shader, mtlx_library(), resolve);
+        let compiled = mtlx::compile_surface_in(graph, shader, mtlx_library(), resolve, self.working);
         for (k, n) in compiled.unsupported {
             *self.unsupported_nodes.entry(k).or_default() += n;
         }
@@ -121,7 +121,7 @@ impl<'s> Ctx<'s> {
         let network = if bindings.is_empty() {
             None
         } else {
-            let compiled = mtlx::compile(&doc.root, &bindings, mtlx_library(), &resolve);
+            let compiled = mtlx::compile_in(&doc.root, &bindings, mtlx_library(), &resolve, self.working);
             for (k, n) in compiled.unsupported {
                 *self.unsupported_nodes.entry(k).or_default() += n;
             }

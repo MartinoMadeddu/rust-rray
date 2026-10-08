@@ -1,0 +1,4 @@
+# rray display views: name | file | the LUT's input colour space
+# baked by tools/bake_aces_luts.py from studio-config-v5.0.0_aces-v2.1_ocio-v2.6 (OCIO 2.6.0), 33^3 with a 4096-entry ACEScct shaper
+ACES 2.0 - SDR 100 nits (sRGB) | aces/aces20_sdr100_srgb.cube | acescg
+ACES 2.0 - SDR 100 nits (Rec.709) | aces/aces20_sdr100_rec709.cube | acescg

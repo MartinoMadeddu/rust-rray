@@ -18,8 +18,9 @@ pub mod document;
 pub mod graph;
 pub mod library;
 
-pub use compile::{compile, compile_surface, Compiled};
+pub use compile::{compile, compile_in, compile_surface, compile_surface_in, Compiled};
 pub use document::{Document, NodeDef, SurfaceShader};
 pub use graph::{split_nodedef, Graph, Input, Node, Value};
 pub use library::Library;
+pub use rray_color;
 pub use rray_shade;

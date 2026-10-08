@@ -236,6 +236,9 @@ pub struct UsdOptions {
     pub shutter: Option<(f64, f64)>,
     /// The camera that will render (a prim path), for reading its shutter
     pub camera: Option<String>,
+    /// The renderer's working colour space: colour inputs (materials, textures,
+    /// primvars, lights) are converted into it at import
+    pub working_space: rray_color::ColorSpace,
 }
 
 impl Default for UsdOptions {
@@ -250,6 +253,7 @@ impl Default for UsdOptions {
             release: StageRelease::Background,
             shutter: None,
             camera: None,
+            working_space: rray_color::ColorSpace::AcesCg,
         }
     }
 }

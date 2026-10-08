@@ -5,6 +5,7 @@ edition.workspace = true
 description = "rray interactive GUI"
 
 [dependencies]
+rray-color.workspace = true
 rray-render.workspace = true
 rray-usd.workspace = true
 eframe.workspace = true

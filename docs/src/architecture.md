@@ -361,6 +361,23 @@ fresh load and in `rray` unless the matching flag was given.
   read their arrays as before). Spheres and curves don't deform.
 - Next (4b-2): `velocities`, animated PointInstancer arrays, deforming curves.
 
+## Colour (`rray-color`)
+
+A dependency-free crate: colour spaces (linear Rec.709, ACEScg, ACES2065-1) with conversion
+matrices computed from primaries and white points (Bradford adaptation, matching the ACES / OCIO
+matrices to 1e-5 in tests), transfer functions, `.cube` LUTs (Resolve and Adobe formats, 1D
+shaper + 3D table, tetrahedral interpolation), and display views. ACES views are LUTs baked with
+OCIO (`tools/bake_aces_luts.py`) and listed in `color/views.txt`; `ViewTransform` prepares a view
+once per image (matrix from the working space, LUT loaded on first use).
+
+**Working space.** Colour inputs are converted where they enter: the MaterialX compiler
+(`compile_in`) converts colour-typed constants (by their nodedef type) at compile time and colour
+texture / primvar reads with three dot products (data is never converted); the importer converts
+material constants (`Material::convert_colors`), light radiance and the dome colour; the HDRI
+loader (`load_in`) converts texels. ACEScg is the default; with linear Rec.709 every conversion is
+skipped (renders identical to before colour management). EXRs carry the working space's `chromaticities`; the GUI's layer export converts edited
+colours back to the shader's linear Rec.709.
+
 ## Instancing at scale
 
 Scenes with millions of instances (the Moana island) stress the importer's bookkeeping more than

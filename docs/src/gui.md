@@ -111,9 +111,9 @@ they never affect EXR output (see
 
 | Setting | Meaning |
 |---|---|
-| **sRGB curve** | Encode with the sRGB transfer function. Off shows raw linear values (dark and contrasty, as expected). |
-| **Exposure (EV)** | Viewer exposure. |
-| **ACES look** | Filmic tone curve before encoding (on by default). |
+| **Working space** (Render settings) | ACEScg (default) or linear Rec.709. Changing it re-imports the stage and reloads the environment. |
+| **View** | Display view: **sRGB** (no tone mapping), **Raw** (linear values as-is), or an ACES view baked from OCIO (baked with `tools/bake_aces_luts.py` into the repository's `color/` folder). Defaults to ACES 2.0 SDR 100 nits (Rec.709) when baked. |
+| **Exposure (EV)** | Viewer exposure, before the view. |
 
 ## Camera & output
 

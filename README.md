@@ -1,5 +1,4 @@
 # Rray Render
-(just pronounced Ray)
 
 A production-oriented CPU path tracer for OpenUSD, written in Rust. It comes as a renderer
 library, a command-line renderer (`rray`) and a GUI (`rray-gui`). Pure Rust end to end: USD,
@@ -63,6 +62,8 @@ Options use single-dash style (`--long` also works; `_` and `-` are interchangea
 | `-no-curves` | skip BasisCurves (hair, fur, grass) at import |
 | `-no-dome` / `-dome-rotate deg` / `-dome-pole auto\|y\|z` | ignore the DomeLight / extra rotation / pole axis |
 | `-compare ref.exr` / `-diff a.exr ref.exr` | print RMSE / relMSE / relMSE × time against a reference (`-diff` also reports where pixels differ; `-diff-image d.exr` writes the difference) |
+| `-working-space acescg\|lin_rec709` | rendering colour space (default `acescg`); inputs are converted into it, EXRs written in it |
+| `-view NAME` / `-list-views` | display view for 8-bit outputs: `sRGB` (default), `Raw`, or a baked ACES view / list them |
 | `-dump-scene` | translate the stage into the scene layer, print a summary, don't render |
 | `-info` | verbose progress and statistics: load-time breakdown, ray counts, texture cache |
 
@@ -73,10 +74,9 @@ bounces, sampler, filter, …), unless the matching flag is given.
   and aperture offsets. When the image aspect differs from the film back, the aperture is
   expanded to fit, which is USD's default conform policy.
 - **Linear output:** renders are linear and scene-referred, and alpha is camera-ray coverage.
-  Nothing display-related is part of a render. The GUI's **Viewer** section (sRGB curve,
-  exposure, optional ACES look) is a display transform applied to the linear image. EXRs are always
-  written linear. 8-bit files get the viewer transform: plain sRGB from `rray`, and whatever the
-  viewer shows from the GUI.
+  Nothing display-related is part of a render. Display views (sRGB, Raw, and ACES views baked
+  from OCIO into LUTs, see [`color/`](color/README.md)) apply to the GUI viewer and to 8-bit
+  files; EXRs are always written linear.
 
 ## Documentation
 
@@ -92,6 +92,7 @@ API docs: `cargo doc --no-deps --open`.
 
 ```
 crates/
+  rray-color/     colour spaces, matrices, LUTs, display views (no dependencies)
   rray-shade/     shading programs (no dependencies)
   rray-mtlx/      MaterialX reader and compiler
   rray-scene/     scene layer: USD-shaped prims, time samples, change tracking
@@ -101,6 +102,7 @@ apps/
   rray/           command-line renderer
   rray-gui/       GUI
 docs/             mdBook guide
+color/            baked ACES display views (tools/bake_aces_luts.py)
 tests/render/     render regression suite (run_suite.py)
 tests/scenes/     small test scenes
 ```

@@ -24,6 +24,13 @@ impl<'s> Ctx<'s> {
     /// `light`, from a scene-layer light.
     pub(crate) fn light_scene(&mut self, name: &str, l: &rs::Light, world: &M4, t: f64) {
         let (mut radiance, _) = Self::light_radiance_scene(l, t);
+        // Colour (and colour temperature) are linear Rec.709: into the working space
+        let m = self.to_working;
+        radiance = V3::new(
+            m[0][0] * radiance.x + m[0][1] * radiance.y + m[0][2] * radiance.z,
+            m[1][0] * radiance.x + m[1][1] * radiance.y + m[1][2] * radiance.z,
+            m[2][0] * radiance.x + m[2][1] * radiance.y + m[2][2] * radiance.z,
+        );
         let normalize = l.normalize;
         let m3: Matrix3<f64> = world.fixed_view::<3, 3>(0, 0).into_owned();
         let vec = |x: f64, y: f64, z: f64| {
@@ -101,7 +108,10 @@ impl<'s> Ctx<'s> {
     pub(crate) fn dome_scene(&mut self, type_name: &str, l: &rs::Light, world: &M4, t: f64) {
         let rs::LightKind::Dome { texture: authored, pole_axis, .. } = &l.kind else { return };
         let (_, scale) = Self::light_radiance_scene(l, t);
-        let color = l.color.at(t).unwrap_or([1.0; 3]);
+        let c = l.color.at(t).unwrap_or([1.0; 3]);
+        // Dome colour into the working space (the texture is converted when loaded)
+        let m = self.to_working;
+        let color: [f32; 3] = std::array::from_fn(|i| m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2]);
         let authored = authored.clone().filter(|a| !a.is_empty());
         let texture = authored.as_ref().and_then(|a| {
             let p = PathBuf::from(a);

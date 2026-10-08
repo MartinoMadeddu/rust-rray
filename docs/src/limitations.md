@@ -13,6 +13,7 @@
 | Camera | No depth of field; clipping range isn't applied. |
 | Motion blur | Camera, transforms and deforming meshes only: not yet `velocities`, animated PointInstancer arrays or deforming curves. Transforms interpolate linearly (large rotations between samples shear slightly). Motion blur is in `rray`; the GUI renders instants. |
 | Scene layer | Prims under `over` (undefined) prims are traversed, unlike USD's default. Ptex textures aren't supported. |
+| Colour | The built-in procedural sky (used without an HDRI) isn't converted to the working space. HDRIs are assumed linear Rec.709. |
 | GUI export | Material edits are written for `open_pbr_surface`, `standard_surface` and `UsdPreviewSurface` shaders only (not `.mtlx`-defined or other renderers' shaders). |
 | Output | Beauty only: no AOVs, no denoising. |
 | Rendering | Single-pass: no progressive or adaptive sampling yet. |
