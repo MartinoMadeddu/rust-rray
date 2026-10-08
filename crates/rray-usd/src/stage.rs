@@ -261,56 +261,54 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     drop(inst_refs);
 
     // Every non-instanced prim/material chunk becomes its own BLAS (placed as an
-    // identity instance), and every prototype gets one BLAS. All are built in one
-    // parallel job list, largest first, so the biggest (a groom) starts at once and
-    // picks up threads as the others finish, rather than starting late and running
-    // alone at the end
+    // identity instance); then every prototype's BLAS is built once. Two phases, as
+    // before (so build-time memory peaks stay separate, which matters on scenes like
+    // the Moana island), each built largest first so a huge BLAS (a groom) starts at
+    // once and picks up threads as the smaller ones finish
     let t_blas0 = Instant::now();
-    let prototype_names = std::mem::take(&mut ctx.proto_names);
-    enum Job {
-        Chunk(usize, usize, Part, Option<[f32; 12]>, Option<Arc<MotionKeys>>),
-        Proto(Vec<Part>),
-    }
-    let n_chunks = chunk_parts.len();
-    let mut jobs: Vec<(usize, usize, Job)> = chunk_parts
-        .into_iter()
-        .enumerate()
-        .map(|(i, (node, material, part, xform, motion))| (i, part.primitive_count(), Job::Chunk(node, material, part, xform, motion)))
-        .chain(proto_geoms.into_iter().enumerate().map(|(i, parts)| (n_chunks + i, parts.iter().map(Part::primitive_count).sum(), Job::Proto(parts))))
-        .collect();
-    jobs.sort_by(|a, b| b.1.cmp(&a.1));
-    // (original index, BLAS, chunk fields, start and end since t_blas0)
-    let built: Vec<(usize, Arc<Blas>, Option<(usize, usize, Option<[f32; 12]>, Option<Arc<MotionKeys>>)>, f64, f64)> = jobs
+    // (original index, BLAS, start and end since t_blas0)
+    let mut spans: Vec<(usize, f64, f64)> = Vec::new();
+    let mut order: Vec<usize> = (0..chunk_parts.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(chunk_parts[i].2.primitive_count()));
+    let mut slots: Vec<Option<(usize, usize, Part, Option<[f32; 12]>, Option<Arc<MotionKeys>>)>> = chunk_parts.into_iter().map(Some).collect();
+    let jobs: Vec<(usize, (usize, usize, Part, Option<[f32; 12]>, Option<Arc<MotionKeys>>))> =
+        order.into_iter().map(|i| (i, slots[i].take().expect("each chunk once"))).collect();
+    let mut built: Vec<(usize, UsdChunk, f64, f64)> = jobs
         .into_par_iter()
         .with_max_len(1)
-        .map(|(i, _, job)| {
+        .map(|(i, (node, material, part, xform, motion))| {
             let start = t_blas0.elapsed().as_secs_f64();
-            let (blas, chunk) = match job {
-                Job::Chunk(node, material, part, xform, motion) => (Blas::build(vec![part]), Some((node, material, xform, motion))),
-                Job::Proto(parts) => (Blas::build(parts), None),
-            };
-            (i, Arc::new(blas), chunk, start, t_blas0.elapsed().as_secs_f64())
+            let chunk = UsdChunk { node, material, blas: Arc::new(Blas::build(vec![part])), xform, motion };
+            (i, chunk, start, t_blas0.elapsed().as_secs_f64())
         })
         .collect();
-    // Timeline of the largest BLAS against the rest
-    let timeline = {
-        let largest = built.iter().max_by_key(|b| b.1.prims.len());
-        let others_done = built.iter().filter(|b| !matches!(largest, Some(l) if std::ptr::eq(*b, l))).map(|b| b.4).fold(0.0f64, f64::max);
-        largest.map(|l| (l.3, l.4, others_done))
-    };
-    let mut built = built;
     built.sort_by_key(|b| b.0);
-    let mut chunks: Vec<UsdChunk> = Vec::with_capacity(n_chunks);
-    let mut prototypes: Vec<Arc<Blas>> = Vec::new();
-    for (_, blas, chunk, _, _) in built {
-        match chunk {
-            Some((node, material, xform, motion)) => chunks.push(UsdChunk { node, material, blas, xform, motion }),
-            None => prototypes.push(blas),
-        }
-    }
-    if let Some((s, e, others)) = timeline {
+    spans.extend(built.iter().map(|b| (b.1.blas.prims.len(), b.2, b.3)));
+    let chunks: Vec<UsdChunk> = built.into_iter().map(|b| b.1).collect();
+
+    // Build every prototype's BLAS once, in parallel, largest first
+    let prototype_names = std::mem::take(&mut ctx.proto_names);
+    let mut porder: Vec<(usize, Vec<Part>)> = proto_geoms.into_iter().enumerate().collect();
+    porder.sort_by_key(|(_, parts)| std::cmp::Reverse(parts.iter().map(Part::primitive_count).sum::<usize>()));
+    let mut pbuilt: Vec<(usize, Arc<Blas>, f64, f64)> = porder
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|(i, parts)| {
+            let start = t_blas0.elapsed().as_secs_f64();
+            let blas = Arc::new(Blas::build(parts));
+            (i, blas, start, t_blas0.elapsed().as_secs_f64())
+        })
+        .collect();
+    pbuilt.sort_by_key(|b| b.0);
+    spans.extend(pbuilt.iter().map(|b| (b.1.prims.len(), b.2, b.3)));
+    let prototypes: Vec<Arc<Blas>> = pbuilt.into_iter().map(|b| b.1).collect();
+
+    // Timeline of the largest BLAS against the rest
+    if let Some(li) = (0..spans.len()).max_by_key(|&i| spans[i].0) {
+        let (_, s, e) = spans[li];
+        let others = spans.iter().enumerate().filter(|(i, _)| *i != li).map(|(_, x)| x.2).fold(0.0f64, f64::max);
         ctx.warnings.push(format!(
-            "BLAS schedule (largest first): largest started at {s:.2} s, finished at {e:.2} s; all others finished at {others:.2} s"
+            "BLAS schedule (largest first, chunks then prototypes): largest started at {s:.2} s, finished at {e:.2} s; all others finished at {others:.2} s"
         ));
     }
 

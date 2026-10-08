@@ -200,10 +200,12 @@ is moved out of the scene layer (`take_curve_payloads`), and the walk hands it t
 builder without copying (`Sampled::into_at` moves values at a sample). The import notes split
 attribute time into openusd decoding and rray's conversion.
 
-**BLAS scheduling.** All BLASes (non-instanced chunks and prototypes) are built in one parallel
-job list, largest first, so the biggest (typically a groom) starts immediately and gains threads
-as the smaller ones finish. The import notes report when the largest started and finished, and when
-all the others were done.
+**BLAS scheduling.** BLASes are built in two parallel phases, non-instanced chunks then
+prototypes (keeping their build-time memory peaks apart), each largest first, so a huge BLAS
+(typically a groom) starts immediately and gains threads as the smaller ones finish. The import
+notes report when the largest started and finished, and when all the others were done. On a 70 M-
+segment groom the largest BLAS starts at once and finishes ~2.6 s after the rest: the remaining cost
+is build work itself, not scheduling.
 
 ## BVH construction
 
