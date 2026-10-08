@@ -50,9 +50,15 @@ pub(crate) fn vec3_f64(v: Value) -> Option<[f64; 3]> {
     }
 }
 
+/// Arrays at least this long convert in parallel (groom-sized attributes).
+pub(crate) const PAR_CONVERT: usize = 1 << 18;
+
 pub(crate) fn vec3_array(v: Value) -> Option<Vec<[f32; 3]>> {
+    use rayon::prelude::*;
     match v {
+        Value::Vec3fVec(a) if a.len() >= PAR_CONVERT => Some(a.par_iter().map(|p| [p.x, p.y, p.z]).collect()),
         Value::Vec3fVec(a) => Some(a.iter().map(|p| [p.x, p.y, p.z]).collect()),
+        Value::Vec3dVec(a) if a.len() >= PAR_CONVERT => Some(a.par_iter().map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect()),
         Value::Vec3dVec(a) => Some(a.iter().map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect()),
         other => match other.coerce_to_kind(ValueKind::Vec3fVec) {
             Ok(Value::Vec3fVec(a)) => Some(a.iter().map(|p| [p.x, p.y, p.z]).collect()),

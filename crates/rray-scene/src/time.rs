@@ -138,6 +138,13 @@ impl<T: Clone + Lerp> Sampled<T> {
         let (a, b, w) = self.bracket(t)?;
         Some(if a == b || w <= 0.0 { self.samples[a].1.clone() } else { self.samples[a].1.lerp(&self.samples[b].1, w) })
     }
+
+    /// [`Sampled::at`], consuming the samples: a value at a sample (always, for static
+    /// attributes) is moved rather than cloned; between samples it's interpolated.
+    pub fn into_at(mut self, t: f64) -> Option<T> {
+        let (a, b, w) = self.bracket(t)?;
+        Some(if a == b || w <= 0.0 { self.samples.swap_remove(a).1 } else { self.samples[a].1.lerp(&self.samples[b].1, w) })
+    }
 }
 
 /// Scene time: the current time code, and the shutter interval for motion blur

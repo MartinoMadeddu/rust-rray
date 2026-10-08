@@ -47,10 +47,15 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     // Motion blur: the shutter, given or read from the render camera
     let shutter = opts.shutter.unwrap_or_else(|| shutter_from_stage(&stage, opts.camera.as_deref()));
     // Scene layer: translate the open stage first; everything is then built from it
-    let scene_layer = {
+    let mut scene_layer = {
         let so = crate::to_scene::SceneOptions { time, shutter, import_curves: opts.import_curves, curve_primvars: opts.curve_primvars.clone() };
         Some(crate::to_scene::translate_stage(&stage, path, so)?)
     };
+    // Curve data drawn once is moved out of the scene layer, so the walk hands it to the
+    // curve builder without copying
+    let t_drain = Instant::now();
+    let curve_payloads = scene_layer.as_mut().map(|t| crate::from_scene::take_curve_payloads(&mut t.scene)).unwrap_or_default();
+    let (moved_curves, drain_s) = (curve_payloads.len(), t_drain.elapsed().as_secs_f64());
     let mut ctx = Ctx {
         stage: &stage,
         scene: scene_layer.as_ref().map(|t| &t.scene),
@@ -88,6 +93,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         proto_depth: 0,
         shutter,
         working: opts.working_space,
+        curve_payloads,
         to_working: rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, opts.working_space)),
         missing_protos: 0,
         lights: Vec::new(),
@@ -117,7 +123,11 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     if let Some(sc) = ctx.scene {
         // Through the scene layer
         if let Some(t) = &scene_layer {
-            ctx.warnings.push(format!("Scene layer: translated in {:.2} s ({} prims)", t.seconds, sc.len()));
+            ctx.warnings.push(format!(
+                "Scene layer: translated in {:.2} s ({} prims) · {moved_curves} curve prims' data moved to the builders ({drain_s:.2} s)",
+                t.seconds,
+                sc.len()
+            ));
             ctx.warnings.extend(t.warnings.iter().cloned());
         }
         // Native-instance prototypes (`/__Prototype_N`) are root prims in the scene

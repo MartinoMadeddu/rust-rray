@@ -43,6 +43,9 @@ struct Profile {
     curve_primvars: std::time::Duration,
     curve_primvars_read: usize,
     meshes: std::time::Duration,
+    /// Sampled attributes: openusd decoding vs. rray's conversion
+    decode: std::time::Duration,
+    convert: std::time::Duration,
     /// Curve / points primvars not captured: name → prims
     skipped: std::collections::BTreeMap<String, usize>,
 }
@@ -135,13 +138,15 @@ pub fn translate_stage(stage: &Stage, path: &FsPath, opts: SceneOptions) -> Resu
         let total = t0.elapsed();
         let known = p.curve_points + p.curve_widths_normals + p.curve_primvars + p.meshes;
         let mut note = format!(
-            "Scene-layer translation: curve points {:.2} s · curve widths / normals {:.2} s · other curve primvars {:.2} s ({} read) · meshes {:.2} s · everything else {:.2} s",
+            "Scene-layer translation: curve points {:.2} s · curve widths / normals {:.2} s · other curve primvars {:.2} s ({} read) · meshes {:.2} s · everything else {:.2} s · (all sampled attributes: decoding {:.2} s, converting {:.2} s)",
             p.curve_points.as_secs_f64(),
             p.curve_widths_normals.as_secs_f64(),
             p.curve_primvars.as_secs_f64(),
             p.curve_primvars_read,
             p.meshes.as_secs_f64(),
-            total.saturating_sub(known).as_secs_f64()
+            total.saturating_sub(known).as_secs_f64(),
+            p.decode.as_secs_f64(),
+            p.convert.as_secs_f64()
         );
         if !p.skipped.is_empty() {
             let names: Vec<&str> = p.skipped.keys().map(String::as_str).take(12).collect();
@@ -226,6 +231,29 @@ fn interpolation(t: Option<String>) -> Option<rs::Interpolation> {
 }
 
 fn primvar_values(v: Value) -> Option<rs::PrimvarValues> {
+    // The common array types straight to their final form (no padded intermediate;
+    // a float array is moved as is), large ones in parallel
+    use rayon::prelude::*;
+    let big = |n: usize| n >= crate::values::PAR_CONVERT;
+    match v {
+        Value::FloatVec(a) => return Some(rs::PrimvarValues::Float(a)),
+        Value::DoubleVec(a) if big(a.len()) => return Some(rs::PrimvarValues::Float(a.par_iter().map(|&x| x as f32).collect())),
+        Value::DoubleVec(a) => return Some(rs::PrimvarValues::Float(a.iter().map(|&x| x as f32).collect())),
+        Value::Vec2fVec(a) if big(a.len()) => return Some(rs::PrimvarValues::Float2(a.par_iter().map(|p| [p.x, p.y]).collect())),
+        Value::Vec2fVec(a) => return Some(rs::PrimvarValues::Float2(a.iter().map(|p| [p.x, p.y]).collect())),
+        Value::Vec3fVec(a) if big(a.len()) => return Some(rs::PrimvarValues::Float3(a.par_iter().map(|p| [p.x, p.y, p.z]).collect())),
+        Value::Vec3fVec(a) => return Some(rs::PrimvarValues::Float3(a.iter().map(|p| [p.x, p.y, p.z]).collect())),
+        Value::Vec3dVec(a) if big(a.len()) => {
+            return Some(rs::PrimvarValues::Float3(a.par_iter().map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect()))
+        }
+        Value::Vec3dVec(a) => return Some(rs::PrimvarValues::Float3(a.iter().map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect())),
+        other => primvar_values_generic(other),
+    }
+}
+
+/// Other kinds (scalars, ints, halves, doubles of other widths, …) through the
+/// padded numeric reader.
+fn primvar_values_generic(v: Value) -> Option<rs::PrimvarValues> {
     let (dims, vals) = numeric_values(v)?;
     Some(match dims {
         1 => rs::PrimvarValues::Float(vals.iter().map(|x| x[0]).collect()),
@@ -315,11 +343,26 @@ impl<'s> Translator<'s> {
     fn sampled<T: Clone>(&self, prim: &Prim, name: &str, f: impl Fn(Value) -> Option<T>) -> Option<Sampled<T>> {
         let attr = prim.attribute(name);
         let times = self.sample_times(&attr);
-        let samples: Vec<(f64, T)> = if times.len() > 1 {
-            times.into_iter().filter_map(|t| not_block(attr.get_at::<Value>(TimeCode::new(t)).ok().flatten()).and_then(&f).map(|x| (t, x))).collect()
-        } else {
-            self.value(prim, name).and_then(&f).map(|x| vec![(self.time.unwrap_or(0.0), x)]).unwrap_or_default()
+        let (mut dec, mut conv) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut timed = |get: &dyn Fn() -> Option<Value>| -> Option<T> {
+            let t0 = std::time::Instant::now();
+            let v = get();
+            let t1 = std::time::Instant::now();
+            let out = v.and_then(&f);
+            dec += t1 - t0;
+            conv += t1.elapsed();
+            out
         };
+        let samples: Vec<(f64, T)> = if times.len() > 1 {
+            times.into_iter().filter_map(|t| timed(&|| not_block(attr.get_at::<Value>(TimeCode::new(t)).ok().flatten())).map(|x| (t, x))).collect()
+        } else {
+            timed(&|| self.value(prim, name)).map(|x| vec![(self.time.unwrap_or(0.0), x)]).unwrap_or_default()
+        };
+        {
+            let mut p = self.profile.borrow_mut();
+            p.decode += dec;
+            p.convert += conv;
+        }
         (!samples.is_empty()).then(|| Sampled::from_samples(samples))
     }
 

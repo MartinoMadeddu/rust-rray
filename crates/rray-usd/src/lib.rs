@@ -204,6 +204,8 @@ struct Ctx<'s> {
     working: rray_color::ColorSpace,
     /// linear Rec.709 → working space (identity for linear Rec.709)
     to_working: [[f32; 3]; 3],
+    /// Curve data moved out of the scene layer before the walk (prims drawn once)
+    curve_payloads: HashMap<rray_scene::Path, rray_scene::Curves>,
     /// Scene-layer import: prototypes asked for that the scene layer doesn't hold
     missing_protos: usize,
     lights: Vec<LightDesc>,

@@ -57,6 +57,78 @@ fn indexed(pv: &rs::Primvar, t: f64) -> Option<(u8, Vec<[f32; 4]>)> {
     })
 }
 
+/// A primvar's values at `t` as floats, without indices (as [`raw`]); float arrays
+/// are moved, not converted.
+fn take_floats(pv: rs::Primvar, t: f64) -> Option<Vec<f32>> {
+    Some(match pv.values.into_at(t)? {
+        rs::PrimvarValues::Float(v) => v,
+        other => nv(&other).1.into_iter().map(|x| x[0]).collect(),
+    })
+}
+
+/// A 3-component primvar's values at `t`, without indices (as [`raw`] with 3 dims).
+fn take_float3(pv: rs::Primvar, t: f64) -> Option<Vec<[f32; 3]>> {
+    match pv.values.into_at(t)? {
+        rs::PrimvarValues::Float3(v) => Some(v),
+        other => {
+            let (d, v) = nv(&other);
+            (d == 3).then(|| v.into_iter().map(|x| [x[0], x[1], x[2]]).collect())
+        }
+    }
+}
+
+/// A 2-component primvar's values at `t` with its indices applied (as [`indexed`]).
+fn take_float2_indexed(pv: rs::Primvar, t: f64) -> Option<Vec<[f32; 2]>> {
+    let indices = pv.indices;
+    let v = match pv.values.into_at(t)? {
+        rs::PrimvarValues::Float2(v) => v,
+        other => {
+            let (d, v) = nv(&other);
+            if d != 2 {
+                return None;
+            }
+            v.into_iter().map(|x| [x[0], x[1]]).collect()
+        }
+    };
+    Some(match indices {
+        Some(idx) => idx.iter().filter_map(|&i| v.get(i as usize).copied()).collect(),
+        None => v,
+    })
+}
+
+/// Move the data of curve prims drawn exactly once (outside PointInstancers and native
+/// prototypes, which can be walked more than once) out of the scene layer, so the walk
+/// hands it to the curve builder without copying. The scene layer keeps the prims
+/// (with empty data); it's freed after the walk anyway.
+pub(crate) fn take_curve_payloads(sc: &mut rs::Scene) -> crate::HashMap<rs::Path, rs::Curves> {
+    let mut out = crate::HashMap::default();
+    let paths: Vec<rs::Path> = sc
+        .traverse(&rs::Path::root())
+        .into_iter()
+        .filter(|p| matches!(sc.get(p).map(|q| &q.kind), Some(rs::PrimKind::Curves(_))))
+        .filter(|p| !p.as_str().starts_with("/__Prototype"))
+        .filter(|p| {
+            let mut cur = p.parent();
+            while let Some(a) = cur {
+                if matches!(sc.get(&a).map(|q| &q.kind), Some(rs::PrimKind::Instancer(_))) {
+                    return false;
+                }
+                cur = a.parent();
+            }
+            true
+        })
+        .collect();
+    for p in paths {
+        sc.edit(&p, rs::Dirty::NONE, |prim| {
+            if let rs::PrimKind::Curves(c) = &mut prim.kind {
+                out.insert(p.clone(), std::mem::take(&mut **c));
+            }
+        });
+    }
+    let _ = sc.take_changes();
+    out
+}
+
 fn find<'a>(pvs: &'a [rs::Primvar], name: &str) -> Option<&'a rs::Primvar> {
     pvs.iter().find(|p| p.name == name)
 }
@@ -165,7 +237,11 @@ impl<'s> Ctx<'s> {
                 self.instancer_scene(i, t, &world, &inh, node, out);
                 return; // prototypes live below; never draw them directly
             }
-            rs::PrimKind::Curves(c) => self.curves_scene(prim, c, t, &world, &inh, out),
+            rs::PrimKind::Curves(c) => {
+                // Moved out of the scene layer beforehand when drawn once; else a copy
+                let owned = self.curve_payloads.remove(path).unwrap_or_else(|| (**c).clone());
+                self.curves_scene(prim, owned, t, &world, &inh, out)
+            }
             // Lights, the dome, cameras and RenderSettings
             rs::PrimKind::Light(l) => {
                 if self.proto_depth == 0 {
@@ -323,46 +399,42 @@ impl<'s> Ctx<'s> {
         self.t_mesh += t0.elapsed();
     }
 
-    fn curves_scene(&mut self, prim: &rs::Prim, c: &rs::Curves, t: f64, world: &M4, inh: &Inherit, out: &mut Emit) {
+    /// `c` is owned: data moved out of the scene layer (see [`take_curve_payloads`]) is
+    /// handed on without copying.
+    fn curves_scene(&mut self, prim: &rs::Prim, c: rs::Curves, t: f64, world: &M4, inh: &Inherit, out: &mut Emit) {
         if !self.import_curves {
             *self.skipped.entry("BasisCurves (import disabled)".into()).or_default() += 1;
             return;
         }
         self.stats.gprims += 1;
         let t_read = Instant::now();
-        let Some(points) = c.points.at(t) else { return };
-        let counts: Vec<i64> = c.curve_vertex_counts.iter().map(|&n| n as i64).collect();
+        let key = self.surface_key_scene(&c.primvars, t, inh);
+        let rs::Curves { curve_type, basis, wrap, curve_vertex_counts, points, widths, normals, mut primvars } = c;
+        let Some(points) = points.into_at(t) else { return };
+        let counts: Vec<i64> = curve_vertex_counts.iter().map(|&n| n as i64).collect();
         if points.is_empty() || counts.is_empty() {
             return;
         }
         // Widths and normals as authored (their rate is inferred from the length)
-        let widths: Vec<f32> = c.widths.as_ref().and_then(|pv| raw(pv, t)).map(|(_, v)| v.iter().map(|x| x[0]).collect()).unwrap_or_default();
-        let normals: Vec<[f32; 3]> = c
-            .normals
-            .as_ref()
-            .and_then(|pv| raw(pv, t))
-            .filter(|(d, _)| *d == 3)
-            .map(|(_, v)| v.iter().map(|x| [x[0], x[1], x[2]]).collect())
-            .unwrap_or_default();
+        let widths: Vec<f32> = widths.and_then(|pv| take_floats(pv, t)).unwrap_or_default();
+        let normals: Vec<[f32; 3]> = normals.and_then(|pv| take_float3(pv, t)).unwrap_or_default();
         let st = CURVE_ST_NAMES.iter().find_map(|name| {
-            let pv = find(&c.primvars, name)?;
-            let (dims, v) = indexed(pv, t)?;
-            if dims != 2 {
-                return None;
-            }
-            Some((v.iter().map(|x| [x[0], x[1]]).collect(), interp_token(pv.interpolation).map(str::to_string)))
+            let i = primvars.iter().position(|p| p.name == *name)?;
+            let pv = primvars.swap_remove(i);
+            let interp = interp_token(pv.interpolation).map(str::to_string);
+            take_float2_indexed(pv, t).map(|v| (v, interp))
         });
         let input = CurveInput {
             points,
             counts,
-            curve_type: Some(c.curve_type.clone()),
-            basis: Some(c.basis.clone()),
-            wrap: Some(c.wrap.clone()),
+            curve_type: Some(curve_type),
+            basis: Some(basis),
+            wrap: Some(wrap),
             widths,
             normals,
             st,
             label: prim.path.as_str().to_string(),
-            key: self.surface_key_scene(&c.primvars, t, inh),
+            key,
         };
         self.emit_curves(input, world, inh, out, t_read);
     }

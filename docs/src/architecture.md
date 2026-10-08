@@ -193,6 +193,13 @@ as `user:mask`); `SceneOptions::curve_primvars` / `-curve-primvars` change the p
 `all` (`-dump-scene` captures all). Skipped names are listed in the import notes, with a timing
 breakdown of the translation. (Curve geometry passes only texture coordinates to shading so far.)
 
+**Curve data flow.** Primvars convert straight from USD's array types to their final form (float
+arrays are moved; large arrays convert in parallel), without a padded intermediate. Before the
+walk, the data of curve prims drawn exactly once (outside PointInstancers and native prototypes)
+is moved out of the scene layer (`take_curve_payloads`), and the walk hands it to the curve
+builder without copying (`Sampled::into_at` moves values at a sample). The import notes split
+attribute time into openusd decoding and rray's conversion.
+
 ## BVH construction
 
 All BVHs (mesh and curve BLASes, the top-level instance BVH, the light intersection BVH) are
