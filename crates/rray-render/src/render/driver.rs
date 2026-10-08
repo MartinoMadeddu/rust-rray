@@ -23,7 +23,10 @@ use super::{RayCounters, RenderJob, RenderMode, RenderOutput};
 /// the same `OnceLock`, deadlocking the whole pool.
 pub fn warm_up() {
     crate::shading::tables::tables();
-    crate::integrator::procedural_sky();
+    // Every working space's sky (each is a small 256×128 map)
+    for ws in rray_color::ColorSpace::ALL {
+        crate::integrator::procedural_sky(ws);
+    }
 }
 
 /// Renders on the *current* rayon pool. Returns None if cancelled

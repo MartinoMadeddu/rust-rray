@@ -63,9 +63,10 @@ Options:
     -working-space S        Working colour space: acescg (default) or lin_rec709. Colour inputs
                             (textures, materials, lights, the HDRI) are converted into it; EXRs
                             are written in it (tagged with its chromaticities).
-    -view NAME              Display view for 8-bit outputs (.png / .jpg / .tif): 'sRGB' (default),
-                            'Raw', or a baked ACES view such as 'ACES 2.0 - SDR 100 nits (sRGB)'
-                            (any unique part of the name works). EXRs are always linear.
+    -view NAME              Display view for 8-bit outputs (.png / .jpg / .tif): a baked ACES view
+                            such as 'ACES 2.0 - SDR 100 nits (sRGB)' (any unique part of the name
+                            works), 'sRGB' or 'Raw'. Default: ACES 2.0 SDR Rec.709 when baked,
+                            else sRGB. EXRs are always linear.
     -list-views             List the available display views and exit.
     -dump-scene             Translate the stage into rray's scene layer (rray-scene) and print
                             a summary (prims by type, geometry sizes, animated values), then
@@ -459,6 +460,7 @@ fn main() -> ExitCode {
         }
     }
     settings.motion_blur = motion_blur;
+    settings.working_space = session.working_space;
     if motion_blur {
         log(&format!(
             "Motion blur: shutter [{}, {}] frames{}",
@@ -499,9 +501,9 @@ fn main() -> ExitCode {
 
     // EXR: linear as rendered. 8-bit formats: through the display view (-view; plain
     // sRGB by default)
+    let views = rray_render::film::display::Views::load();
     let view = match &args.view {
         Some(name) => {
-            let views = rray_render::film::display::Views::load();
             match ViewTransform::named(&views, name) {
                 Some(v) => {
                     if let Some(Err(e)) = v.view.lut() {
@@ -515,9 +517,13 @@ fn main() -> ExitCode {
                 }
             }
         }
-        None => ViewTransform::default(),
+        // Default: ACES SDR Rec.709 when baked (as the GUI), else plain sRGB
+        None => ViewTransform { view: views.preferred(), ..ViewTransform::default() },
     };
     let view = ViewTransform { working: session.working_space, ..view };
+    if !output_path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exr")) {
+        log(&format!("Display view: {}", view.view.name));
+    }
     let display = view.image(&out.linear, out.raw);
     if let Err(e) = output::write_image_in(&output_path, out.width, out.height, &out.linear, &display, session.working_space) {
         eprintln!("rray: {e}");

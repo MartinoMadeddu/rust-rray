@@ -194,8 +194,8 @@ PNG / JPEG files hold *display* values: through a display view (sRGB or ACES) an
 Comparisons handle both, but never mix them:
 
 - `-compare ref.png` compares in display space: the render is encoded exactly as `rray` writes PNGs
-  (plain sRGB), then compared with the PNG's stored values. A reference saved through an ACES
-  view can't match exactly.
+  (through the same display view, `-view`), then compared with the PNG's stored values. Use the
+  view the reference was saved with.
 - `-diff a.png b.png` compares the two PNGs' displayed values.
 - `-diff a.exr b.png` is refused: light and displayed brightness aren't comparable, and tone
   mapping isn't reliably invertible.
@@ -292,7 +292,7 @@ Display is a separate step:
 | Output | What you get |
 |---|---|
 | EXR (`rray` or **Save image…**) | The linear render, half-float RGBA, never tone mapped. |
-| PNG / TIFF / JPEG from `rray` | The linear render through the display view (`-view`; plain sRGB by default). |
+| PNG / TIFF / JPEG from `rray` | The linear render through the display view (`-view`; ACES 2.0 SDR Rec.709 by default when baked, else plain sRGB). |
 | PNG / JPEG from the GUI | What the viewer shows: the current view and exposure. |
 | The GUI view | The viewer transform applied to the linear image. Changing it never re-renders. |
 
@@ -306,7 +306,7 @@ MaterialX colour constants, colour primvars (`displayColor`), light colours and 
 temperature, and the HDRI (assumed linear Rec.709). Greys and white lights are unchanged; saturated
 colours bounce more richly in ACEScg's wider gamut. EXRs are written in the working space and
 tagged with its chromaticities, and the views convert from it. Demo-scene and OBJ / STL materials
-are converted too; the built-in procedural sky (used without an HDRI) isn't yet.
+and the built-in procedural sky (used without an HDRI) are converted too.
 
 **Display views.** Besides sRGB and Raw, rray offers ACES views (ACES 2.0 and 1.0 SDR, sRGB and
 Rec.709 displays) baked from OpenColorIO into `.cube` LUTs (an ACEScct shaper and a 3D table,

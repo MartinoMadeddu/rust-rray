@@ -374,7 +374,8 @@ once per image (matrix from the working space, LUT loaded on first use).
 (`compile_in`) converts colour-typed constants (by their nodedef type) at compile time and colour
 texture / primvar reads with three dot products (data is never converted); the importer converts
 material constants (`Material::convert_colors`), light radiance and the dome colour; the HDRI
-loader (`load_in`) converts texels. ACEScg is the default; with linear Rec.709 every conversion is
+loader (`load_in`) converts texels; the procedural sky is built per working space
+(`RenderSettings::working_space`). ACEScg is the default; with linear Rec.709 every conversion is
 skipped (renders identical to before colour management). EXRs carry the working space's `chromaticities`; the GUI's layer export converts edited
 colours back to the shader's linear Rec.709.
 

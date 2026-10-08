@@ -32,6 +32,9 @@ pub struct RenderSettings {
     /// Motion blur: each camera path gets a time within the shutter (camera and,
     /// later, objects move during it). Off = an instant, bit-identical to before
     pub motion_blur: bool,
+    /// The working colour space the scene's colours are in (built-in colours such as
+    /// the procedural sky are converted into it)
+    pub working_space: rray_color::ColorSpace,
     pub shadows: bool,
     pub ground: bool,
 
@@ -120,6 +123,7 @@ impl Default for RenderSettings {
             spp: 16,
             max_bounces: 4,
             motion_blur: false,
+            working_space: rray_color::ColorSpace::AcesCg,
             shadows: true,
             ground: true,
             sun_enabled: true,

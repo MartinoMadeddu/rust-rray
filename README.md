@@ -63,7 +63,7 @@ Options use single-dash style (`--long` also works; `_` and `-` are interchangea
 | `-no-dome` / `-dome-rotate deg` / `-dome-pole auto\|y\|z` | ignore the DomeLight / extra rotation / pole axis |
 | `-compare ref.exr` / `-diff a.exr ref.exr` | print RMSE / relMSE / relMSE × time against a reference (`-diff` also reports where pixels differ; `-diff-image d.exr` writes the difference) |
 | `-working-space acescg\|lin_rec709` | rendering colour space (default `acescg`); inputs are converted into it, EXRs written in it |
-| `-view NAME` / `-list-views` | display view for 8-bit outputs: `sRGB` (default), `Raw`, or a baked ACES view / list them |
+| `-view NAME` / `-list-views` | display view for 8-bit outputs (default ACES 2.0 SDR Rec.709 when baked, else `sRGB`) / list them |
 | `-dump-scene` | translate the stage into the scene layer, print a summary, don't render |
 | `-info` | verbose progress and statistics: load-time breakdown, ray counts, texture cache |
 

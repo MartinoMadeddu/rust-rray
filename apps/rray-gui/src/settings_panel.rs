@@ -168,6 +168,7 @@ impl App {
         .on_hover_text("The colour space rendering happens in. Textures, material colours, lights and the HDRI are converted into it; EXRs are written in it. Changing it reloads the stage.");
         if self.working_space != ws_before {
             self.view.working = self.working_space;
+            self.settings.working_space = self.working_space; // built-in colours (procedural sky)
             // Non-USD objects (demo scene, OBJ / STL) are converted in place; the stage
             // is re-imported below
             let m = rray_color::space::to_f32(&rray_color::conversion(ws_before, self.working_space));

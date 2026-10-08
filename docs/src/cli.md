@@ -59,7 +59,7 @@ cargo install --path apps/rray
 | Option | Meaning | Default |
 |---|---|---|
 | `-working-space S` | Rendering colour space: `acescg` or `lin_rec709`. Colour inputs are converted into it; EXRs are written in it, tagged with its chromaticities | `acescg` |
-| `-view NAME` | Display view for 8-bit outputs (`.png` / `.jpg` / `.tif`): `sRGB`, `Raw`, or a baked ACES view (any unique part of its name) | `sRGB` |
+| `-view NAME` | Display view for 8-bit outputs (`.png` / `.jpg` / `.tif`): a baked ACES view (any unique part of its name), `sRGB` or `Raw` | ACES 2.0 SDR Rec.709 when baked, else `sRGB` |
 | `-list-views` | List the available views and exit | |
 
 ### Motion blur

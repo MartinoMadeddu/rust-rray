@@ -43,16 +43,42 @@ pub(crate) struct Stats {
 /// A hit, fully described (see [`ShadingPoint`]).
 type Hit = ShadingPoint;
 
+fn space_index(ws: rray_color::ColorSpace) -> usize {
+    match ws {
+        rray_color::ColorSpace::LinRec709 => 0,
+        rray_color::ColorSpace::AcesCg => 1,
+        rray_color::ColorSpace::Aces2065 => 2,
+    }
+}
+
+/// Linear Rec.709 → `ws` (cached; exactly the identity for linear Rec.709).
+fn rec709_to(ws: rray_color::ColorSpace) -> &'static [[f32; 3]; 3] {
+    static M: [OnceLock<[[f32; 3]; 3]>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    M[space_index(ws)].get_or_init(|| rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, ws)))
+}
+
+#[inline]
+fn mul3(m: &[[f32; 3]; 3], c: V3) -> V3 {
+    V3::new(
+        m[0][0] * c.x + m[0][1] * c.y + m[0][2] * c.z,
+        m[1][0] * c.x + m[1][1] * c.y + m[1][2] * c.z,
+        m[2][0] * c.x + m[2][1] * c.y + m[2][2] * c.z,
+    )
+}
+
 /// Procedural sky used as the environment light when no HDRI is loaded,
 /// so sky lighting goes through the same importance-sampled path as HDRIs.
-pub(crate) fn procedural_sky() -> &'static Environment {
-    static SKY: OnceLock<Environment> = OnceLock::new();
-    SKY.get_or_init(|| {
+/// Its colours are linear Rec.709, converted into the working space `ws` (one
+/// cached map per space).
+pub(crate) fn procedural_sky(ws: rray_color::ColorSpace) -> &'static Environment {
+    static SKY: [OnceLock<Environment>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    SKY[space_index(ws)].get_or_init(|| {
         let (w, h) = (256usize, 128usize);
+        let m = rec709_to(ws);
         let pixels = (0..w * h)
             .map(|k| {
                 let d = crate::lights::environment::uv_to_dir((k % w) as f32 / w as f32 + 0.5 / w as f32, (k / w) as f32 / h as f32 + 0.5 / h as f32);
-                let c = sky_color(&d);
+                let c = mul3(m, sky_color(&d));
                 [c.x, c.y, c.z]
             })
             .collect();
@@ -121,7 +147,7 @@ impl<'a> Tracer<'a> {
         };
         let (env, env_is_hdri, env_scale) = match env {
             Some(e) => (e, true, s.env_intensity),
-            None => (procedural_sky(), false, s.ambient),
+            None => (procedural_sky(s.working_space), false, s.ambient),
         };
         // Materials light can pass through: transmission, cutout opacity, or a network
         // driving either; closure materials with transmissive lobes
@@ -778,7 +804,7 @@ impl<'a> Tracer<'a> {
                 V3::repeat(0.05)
             }
         } else {
-            let mut c = sky_color(d);
+            let mut c = mul3(rec709_to(self.s.working_space), sky_color(d));
             if self.s.sun_enabled {
                 c += V3::repeat(d.dot(&self.light_dir).max(0.0).powf(800.0) * 6.0);
             }
