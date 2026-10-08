@@ -260,16 +260,59 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     }
     drop(inst_refs);
 
-    // Every non-instanced prim/material chunk becomes its own BLAS (placed as an identity instance)
+    // Every non-instanced prim/material chunk becomes its own BLAS (placed as an
+    // identity instance), and every prototype gets one BLAS. All are built in one
+    // parallel job list, largest first, so the biggest (a groom) starts at once and
+    // picks up threads as the others finish, rather than starting late and running
+    // alone at the end
     let t_blas0 = Instant::now();
-    let chunks: Vec<UsdChunk> = chunk_parts
-        .into_par_iter()
-        .map(|(node, material, part, xform, motion)| UsdChunk { node, material, blas: Arc::new(Blas::build(vec![part])), xform, motion })
-        .collect();
-
-    // Build every prototype's BLAS once, in parallel
     let prototype_names = std::mem::take(&mut ctx.proto_names);
-    let prototypes: Vec<Arc<Blas>> = proto_geoms.into_par_iter().map(|parts| Arc::new(Blas::build(parts))).collect();
+    enum Job {
+        Chunk(usize, usize, Part, Option<[f32; 12]>, Option<Arc<MotionKeys>>),
+        Proto(Vec<Part>),
+    }
+    let n_chunks = chunk_parts.len();
+    let mut jobs: Vec<(usize, usize, Job)> = chunk_parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, (node, material, part, xform, motion))| (i, part.primitive_count(), Job::Chunk(node, material, part, xform, motion)))
+        .chain(proto_geoms.into_iter().enumerate().map(|(i, parts)| (n_chunks + i, parts.iter().map(Part::primitive_count).sum(), Job::Proto(parts))))
+        .collect();
+    jobs.sort_by(|a, b| b.1.cmp(&a.1));
+    // (original index, BLAS, chunk fields, start and end since t_blas0)
+    let built: Vec<(usize, Arc<Blas>, Option<(usize, usize, Option<[f32; 12]>, Option<Arc<MotionKeys>>)>, f64, f64)> = jobs
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|(i, _, job)| {
+            let start = t_blas0.elapsed().as_secs_f64();
+            let (blas, chunk) = match job {
+                Job::Chunk(node, material, part, xform, motion) => (Blas::build(vec![part]), Some((node, material, xform, motion))),
+                Job::Proto(parts) => (Blas::build(parts), None),
+            };
+            (i, Arc::new(blas), chunk, start, t_blas0.elapsed().as_secs_f64())
+        })
+        .collect();
+    // Timeline of the largest BLAS against the rest
+    let timeline = {
+        let largest = built.iter().max_by_key(|b| b.1.prims.len());
+        let others_done = built.iter().filter(|b| !matches!(largest, Some(l) if std::ptr::eq(*b, l))).map(|b| b.4).fold(0.0f64, f64::max);
+        largest.map(|l| (l.3, l.4, others_done))
+    };
+    let mut built = built;
+    built.sort_by_key(|b| b.0);
+    let mut chunks: Vec<UsdChunk> = Vec::with_capacity(n_chunks);
+    let mut prototypes: Vec<Arc<Blas>> = Vec::new();
+    for (_, blas, chunk, _, _) in built {
+        match chunk {
+            Some((node, material, xform, motion)) => chunks.push(UsdChunk { node, material, blas, xform, motion }),
+            None => prototypes.push(blas),
+        }
+    }
+    if let Some((s, e, others)) = timeline {
+        ctx.warnings.push(format!(
+            "BLAS schedule (largest first): largest started at {s:.2} s, finished at {e:.2} s; all others finished at {others:.2} s"
+        ));
+    }
 
     let t_blas = t_blas0.elapsed();
     // Load profile: where the time went (also printed to the terminal)
@@ -556,4 +599,3 @@ fn shutter_from_stage(stage: &Stage, hint: Option<&str>) -> (f64, f64) {
     let (open, close) = (read("shutter:open"), read("shutter:close"));
     if close > open { (open, close) } else { (0.0, 0.0) }
 }
-

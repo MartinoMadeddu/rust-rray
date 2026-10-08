@@ -200,6 +200,11 @@ is moved out of the scene layer (`take_curve_payloads`), and the walk hands it t
 builder without copying (`Sampled::into_at` moves values at a sample). The import notes split
 attribute time into openusd decoding and rray's conversion.
 
+**BLAS scheduling.** All BLASes (non-instanced chunks and prototypes) are built in one parallel
+job list, largest first, so the biggest (typically a groom) starts immediately and gains threads
+as the smaller ones finish. The import notes report when the largest started and finished, and when
+all the others were done.
+
 ## BVH construction
 
 All BVHs (mesh and curve BLASes, the top-level instance BVH, the light intersection BVH) are
