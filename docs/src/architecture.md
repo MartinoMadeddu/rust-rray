@@ -186,6 +186,13 @@ Measured on a 70 M-segment groom (1280×720, 64 spp):
 Oriented boxes on subtrees of up to 16 or 64 primitives rendered no faster than on leaves alone, and
 cost more boxes and fitting time.
 
+**Curve primvars.** Grooms often carry many per-point attributes nothing renders. Curves and
+points capture the standard primvars (`widths`, `normals`, texture coordinates, `displayColor` /
+`displayOpacity`) plus those named with a prefix, `user:` by default (`primvars:user:mask`, kept
+as `user:mask`); `SceneOptions::curve_primvars` / `-curve-primvars` change the prefix or capture
+`all` (`-dump-scene` captures all). Skipped names are listed in the import notes, with a timing
+breakdown of the translation. (Curve geometry passes only texture coordinates to shading so far.)
+
 ## BVH construction
 
 All BVHs (mesh and curve BLASes, the top-level instance BVH, the light intersection BVH) are

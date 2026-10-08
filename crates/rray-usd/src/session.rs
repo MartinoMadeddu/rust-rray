@@ -39,6 +39,8 @@ pub struct SessionOptions {
     pub camera: Option<String>,
     /// Working colour space (colour inputs, the HDRI and the output are in it)
     pub working_space: rray_color::ColorSpace,
+    /// Curve / points primvars to capture (see `UsdOptions::curve_primvars`)
+    pub curve_primvars: Option<String>,
 }
 
 impl Default for SessionOptions {
@@ -54,6 +56,7 @@ impl Default for SessionOptions {
             shutter: None,
             camera: None,
             working_space: rray_color::ColorSpace::AcesCg,
+            curve_primvars: Some(crate::to_scene::CURVE_PRIMVAR_PREFIX.to_string()),
         }
     }
 }
@@ -83,7 +86,7 @@ impl Session {
     pub fn load_usd(path: &Path, opts: &SessionOptions, log: &mut dyn FnMut(&str)) -> Result<Session, String> {
         let t0 = Instant::now();
         render::warm_up();
-        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release, shutter: opts.shutter, camera: opts.camera.clone(), working_space: opts.working_space })?;
+        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release, shutter: opts.shutter, camera: opts.camera.clone(), working_space: opts.working_space, curve_primvars: opts.curve_primvars.clone() })?;
         log(&format!(
             "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
             imp.nodes.len().saturating_sub(1),

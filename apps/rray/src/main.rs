@@ -51,6 +51,9 @@ Options:
     -subd-max n             Cap on per-mesh subdivision levels (default 3, 0 = never subdivide).
                             Only meshes that author subdivisionScheme catmullClark/loop are
                             subdivided; each gets its authored or adaptive level.
+    -curve-primvars P       Curve / points primvars to read besides the standard ones (widths,
+                            normals, st / uv, displayColor / displayOpacity): those named P…
+                            (default 'user:', e.g. primvars:user:mask), or 'all'.
     -no-curves              Skip BasisCurves (hair, fur, grass) at import.
     -no-dome                Don't use the stage's DomeLight as environment.
     -dome-rotate deg        Extra rotation of the DomeLight around the up axis (degrees).
@@ -85,6 +88,7 @@ Options:
 ";
 
 struct Args {
+    curve_primvars: Option<String>,
     working_space: rray_color::ColorSpace,
     view: Option<String>,
     list_views: bool,
@@ -127,6 +131,7 @@ struct Args {
 
 fn parse_args() -> Result<Option<Args>, String> {
     let mut a = Args {
+        curve_primvars: Some(rray_usd::CURVE_PRIMVAR_PREFIX.to_string()),
         working_space: rray_color::ColorSpace::AcesCg,
         view: None,
         list_views: false,
@@ -236,6 +241,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-subd-max" | "-subd-level" => a.subd_max = num(value(&mut it, "-subd-max")?, "-subd-max")?,
             "-no-dome" => a.use_dome = false,
             "-no-curves" => a.import_curves = false,
+            "-curve-primvars" => {
+                let v = value(&mut it, "-curve-primvars")?;
+                a.curve_primvars = if v == "all" { None } else { Some(v) };
+            }
             "-path-regularisation" | "-path-regularization" => a.regularize = true,
             "-dump-scene" => a.dump_scene = true,
             "-view" => a.view = Some(value(&mut it, "-view")?),
@@ -327,7 +336,7 @@ fn main() -> ExitCode {
     };
     if args.dump_scene {
         // Translate into the scene layer and report what it holds (no render)
-        let opts = rray_usd::SceneOptions { time: args.frame, shutter: (0.0, 0.0), import_curves: args.import_curves };
+        let opts = rray_usd::SceneOptions { time: args.frame, shutter: (0.0, 0.0), import_curves: args.import_curves, curve_primvars: None };
         return match rray_usd::translate_to_scene(&input, opts) {
             Ok(t) => {
                 let info = &t.scene.info;
@@ -378,6 +387,7 @@ fn main() -> ExitCode {
         // The shutter is read from this camera when it's given as a prim path
         camera: args.camera.clone().filter(|c| c.starts_with('/')),
         working_space: args.working_space,
+        curve_primvars: args.curve_primvars.clone(),
     };
     let session = match Session::load_usd(&input, &opts, &mut log) {
         Ok(s) => s,

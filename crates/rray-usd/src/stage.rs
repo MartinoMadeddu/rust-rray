@@ -48,7 +48,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let shutter = opts.shutter.unwrap_or_else(|| shutter_from_stage(&stage, opts.camera.as_deref()));
     // Scene layer: translate the open stage first; everything is then built from it
     let scene_layer = {
-        let so = crate::to_scene::SceneOptions { time, shutter, import_curves: opts.import_curves };
+        let so = crate::to_scene::SceneOptions { time, shutter, import_curves: opts.import_curves, curve_primvars: opts.curve_primvars.clone() };
         Some(crate::to_scene::translate_stage(&stage, path, so)?)
     };
     let mut ctx = Ctx {

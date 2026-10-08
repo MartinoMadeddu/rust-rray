@@ -239,6 +239,9 @@ pub struct UsdOptions {
     /// The renderer's working colour space: colour inputs (materials, textures,
     /// primvars, lights) are converted into it at import
     pub working_space: rray_color::ColorSpace,
+    /// Curve / points primvars to capture: `None` = all, `Some(prefix)` = the standard
+    /// ones plus those named `prefix…` (default `user:`)
+    pub curve_primvars: Option<String>,
 }
 
 impl Default for UsdOptions {
@@ -254,6 +257,7 @@ impl Default for UsdOptions {
             shutter: None,
             camera: None,
             working_space: rray_color::ColorSpace::AcesCg,
+            curve_primvars: Some(crate::to_scene::CURVE_PRIMVAR_PREFIX.to_string()),
         }
     }
 }

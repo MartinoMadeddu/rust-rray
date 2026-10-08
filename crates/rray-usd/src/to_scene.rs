@@ -16,7 +16,7 @@ use crate::xform::{op_matrix, quat_components};
 use crate::M4;
 
 /// What to translate.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SceneOptions {
     /// Time code (default: the stage's start time, else the default value)
     pub time: Option<f64>,
@@ -24,11 +24,32 @@ pub struct SceneOptions {
     pub shutter: (f64, f64),
     /// Import BasisCurves
     pub import_curves: bool,
+    /// Which primvars curves and points capture: `None` = all of them; `Some(prefix)`
+    /// = the standard ones (widths, normals, texture coordinates, displayColor /
+    /// displayOpacity) plus those named `prefix…` (e.g. `primvars:user:mask` with
+    /// `user:`, kept as `user:mask`). Grooms often carry many per-point attributes
+    /// nothing renders; a prefix keeps them from being decoded
+    pub curve_primvars: Option<String>,
+}
+
+/// The default curve-primvar prefix.
+pub const CURVE_PRIMVAR_PREFIX: &str = "user:";
+
+/// Where scene-layer translation spent its time (reported as an import note).
+#[derive(Default)]
+struct Profile {
+    curve_points: std::time::Duration,
+    curve_widths_normals: std::time::Duration,
+    curve_primvars: std::time::Duration,
+    curve_primvars_read: usize,
+    meshes: std::time::Duration,
+    /// Curve / points primvars not captured: name → prims
+    skipped: std::collections::BTreeMap<String, usize>,
 }
 
 impl Default for SceneOptions {
     fn default() -> Self {
-        SceneOptions { time: None, shutter: (0.0, 0.0), import_curves: true }
+        SceneOptions { time: None, shutter: (0.0, 0.0), import_curves: true, curve_primvars: Some(CURVE_PRIMVAR_PREFIX.to_string()) }
     }
 }
 
@@ -72,6 +93,8 @@ pub fn translate_stage(stage: &Stage, path: &FsPath, opts: SceneOptions) -> Resu
         proto_drops: (0, 0, 0),
         proto_stack: Vec::new(),
         proxy_active: 0,
+        curve_primvars: opts.curve_primvars.clone(),
+        profile: std::cell::RefCell::new(Profile::default()),
     };
     tr.scene.info = rs::StageInfo { z_up, meters_per_unit, time_range, source: Some(path_str.to_string()) };
     tr.scene.set_time(rs::SceneTime { time: t, shutter_open: opts.shutter.0, shutter_close: opts.shutter.1 });
@@ -105,7 +128,32 @@ pub fn translate_stage(stage: &Stage, path: &FsPath, opts: SceneOptions) -> Resu
     if tr.unresolved_materials > 0 {
         tr.warnings.push(format!("{} material(s) without a resolvable surface shader", tr.unresolved_materials));
     }
-    let Translator { mut scene, warnings, .. } = tr;
+    let Translator { mut scene, mut warnings, profile, .. } = tr;
+    // Where the time went
+    {
+        let p = profile.into_inner();
+        let total = t0.elapsed();
+        let known = p.curve_points + p.curve_widths_normals + p.curve_primvars + p.meshes;
+        let mut note = format!(
+            "Scene-layer translation: curve points {:.2} s · curve widths / normals {:.2} s · other curve primvars {:.2} s ({} read) · meshes {:.2} s · everything else {:.2} s",
+            p.curve_points.as_secs_f64(),
+            p.curve_widths_normals.as_secs_f64(),
+            p.curve_primvars.as_secs_f64(),
+            p.curve_primvars_read,
+            p.meshes.as_secs_f64(),
+            total.saturating_sub(known).as_secs_f64()
+        );
+        if !p.skipped.is_empty() {
+            let names: Vec<&str> = p.skipped.keys().map(String::as_str).take(12).collect();
+            let more = p.skipped.len().saturating_sub(names.len());
+            note.push_str(&format!(
+                " · curve primvars not captured (not standard, not prefixed): {}{}",
+                names.join(", "),
+                if more > 0 { format!(" (+{more} more)") } else { String::new() }
+            ));
+        }
+        warnings.push(note);
+    }
     // The translation itself isn't a change to sync incrementally
     let _ = scene.take_changes();
     Ok(Translated { scene, warnings, seconds: t0.elapsed().as_secs_f64() })
@@ -141,6 +189,8 @@ struct Translator<'s> {
     proto_stack: Vec<(String, String)>,
     /// Prototype prims kept because their instance proxy is active
     proxy_active: usize,
+    curve_primvars: Option<String>,
+    profile: std::cell::RefCell<Profile>,
 }
 
 fn not_block(v: Option<Value>) -> Option<Value> {
@@ -444,7 +494,12 @@ impl<'s> Translator<'s> {
             }
         } else {
             match ty.as_str() {
-                "Mesh" => self.mesh(prim).map_or(PrimKind::Group, |m| PrimKind::Mesh(Box::new(m))),
+                "Mesh" => {
+                    let t = std::time::Instant::now();
+                    let k = self.mesh(prim).map_or(PrimKind::Group, |m| PrimKind::Mesh(Box::new(m)));
+                    self.profile.borrow_mut().meshes += t.elapsed();
+                    k
+                }
                 "BasisCurves" if self.import_curves => self.curves(prim).map_or(PrimKind::Group, |c| PrimKind::Curves(Box::new(c))),
                 "Points" => self.points(prim).map_or(PrimKind::Group, |p| PrimKind::Points(Box::new(p))),
                 "Sphere" | "Cube" | "Cylinder" | "Cylinder_1" | "Cone" | "Capsule" | "Capsule_1" | "Plane" => {
@@ -627,16 +682,22 @@ impl<'s> Translator<'s> {
     }
 
     fn curves(&self, prim: &Prim) -> Option<rs::Curves> {
+        let t = std::time::Instant::now();
         let points = self.sampled(prim, "points", vec3_array)?;
+        self.profile.borrow_mut().curve_points += t.elapsed();
+        let t = std::time::Instant::now();
+        let (widths, normals) = (self.primvar(prim, "widths", "widths"), self.primvar(prim, "normals", "normals"));
+        self.profile.borrow_mut().curve_widths_normals += t.elapsed();
+        let primvars = self.curve_primvars(prim, &["normals", "widths"]);
         Some(rs::Curves {
             curve_type: self.token_of(prim, "type").unwrap_or_else(|| "cubic".into()),
             basis: self.token_of(prim, "basis").unwrap_or_else(|| "bezier".into()),
             wrap: self.token_of(prim, "wrap").unwrap_or_else(|| "nonperiodic".into()),
             curve_vertex_counts: self.value(prim, "curveVertexCounts").and_then(int_array).map(to_u32s).unwrap_or_default(),
             points,
-            widths: self.primvar(prim, "widths", "widths"),
-            normals: self.primvar(prim, "normals", "normals"),
-            primvars: self.primvars(prim, &["normals", "widths"]),
+            widths,
+            normals,
+            primvars,
         })
     }
 
@@ -645,8 +706,40 @@ impl<'s> Translator<'s> {
         Some(rs::Points {
             points,
             widths: self.primvar(prim, "widths", "widths"),
-            primvars: self.primvars(prim, &["widths"]),
+            primvars: self.curve_primvars(prim, &["widths"]),
         })
+    }
+
+    /// Primvars of curves / points (see `SceneOptions::curve_primvars`): all of them,
+    /// or the standard ones plus those with the prefix; the others are listed in the
+    /// profile, not decoded. Namespaced names (`user:mask`) are kept whole; `…:indices`
+    /// attributes belong to their primvar.
+    fn curve_primvars(&self, prim: &Prim, skip: &[&str]) -> Vec<rs::Primvar> {
+        let t = std::time::Instant::now();
+        let standard = |n: &str| crate::curves::CURVE_ST_NAMES.contains(&n) || n == "displayColor" || n == "displayOpacity";
+        let mut out = Vec::new();
+        for prop in prim.property_names().unwrap_or_default() {
+            let full = prop.as_str();
+            let Some(name) = full.strip_prefix("primvars:") else { continue };
+            if name.ends_with(":indices") || skip.contains(&name) {
+                continue;
+            }
+            let wanted = match &self.curve_primvars {
+                None => true,
+                Some(prefix) => standard(name) || (!prefix.is_empty() && name.starts_with(prefix.as_str())),
+            };
+            if wanted {
+                if let Some(pv) = self.primvar(prim, full, name) {
+                    out.push(pv);
+                }
+            } else {
+                *self.profile.borrow_mut().skipped.entry(name.to_string()).or_default() += 1;
+            }
+        }
+        let mut p = self.profile.borrow_mut();
+        p.curve_primvars += t.elapsed();
+        p.curve_primvars_read += out.len();
+        out
     }
 
     fn gprim(&self, prim: &Prim, ty: &str) -> rs::Gprim {

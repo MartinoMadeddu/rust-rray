@@ -75,6 +75,7 @@ cargo install --path apps/rray
 |---|---|---|
 | `-subd-max n` | Cap on per-mesh subdivision levels; `0` never subdivides. Only meshes that author `subdivisionScheme` catmullClark / loop are subdivided, each at its authored or adaptive level (see [Subdivision level](usd.md#subdivision-level)). `-subd-level` is accepted as an alias. | `3` |
 | `-max-triangles m` | Memory guard in millions of *stored* primitives (triangles + curve segments, each prototype once); `0` = unlimited. | `0` |
+| `-curve-primvars P` | Curve / points primvars to read besides the standard ones (widths, normals, st / uv, displayColor / displayOpacity): those named `P…`, or `all` | `user:` |
 | `-no-curves` | Skip BasisCurves (hair, fur, grass) at import. | off |
 | `-no-dome` | Ignore the stage's DomeLight. | off |
 | `-dome-rotate deg` | Extra rotation of the DomeLight around the up axis. | `0` |

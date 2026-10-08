@@ -60,6 +60,7 @@ Options use single-dash style (`--long` also works; `_` and `-` are interchangea
 | `-max-triangles m` | import guard in millions (0 = unlimited) |
 | `-subd-max n` | cap on per-mesh subdivision levels (default 3, 0 = never subdivide) |
 | `-no-curves` | skip BasisCurves (hair, fur, grass) at import |
+| `-curve-primvars user:\|all` | curve primvars to read besides the standard ones: those with the prefix (default `user:`), or all |
 | `-no-dome` / `-dome-rotate deg` / `-dome-pole auto\|y\|z` | ignore the DomeLight / extra rotation / pole axis |
 | `-compare ref.exr` / `-diff a.exr ref.exr` | print RMSE / relMSE / relMSE × time against a reference (`-diff` also reports where pixels differ; `-diff-image d.exr` writes the difference) |
 | `-working-space acescg\|lin_rec709` | rendering colour space (default `acescg`); inputs are converted into it, EXRs written in it |
