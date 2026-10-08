@@ -129,16 +129,34 @@ pub struct Blas {
     pub obb_nodes: usize,
 }
 
-/// Oriented boxes for curves (whole segments as primitives, oriented BVH nodes), on
-/// unless `RRAY_CURVE_OBB=0` (then: segments split into axis-aligned pieces).
-pub fn curve_obb_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RRAY_CURVE_OBB").map_or(true, |v| v != "0"))
+/// How curve BLASes are bounded (`RRAY_CURVE_OBB`):
+/// unset: whole segments as primitives, oriented boxes at the bottom of the tree;
+/// `whole`: whole segments, axis-aligned boxes only;
+/// `0`: segments split into up to 3 axis-aligned pieces (the previous scheme).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CurveBounds {
+    Oriented,
+    Whole,
+    Pieces,
 }
 
-/// Largest subtree (in primitives) that gets an oriented box: the bottom of the tree,
-/// where strands are locally parallel and boxes are tested most.
-const OBB_MAX_PRIMS: usize = 4096;
+pub fn curve_bounds_mode() -> CurveBounds {
+    static MODE: std::sync::OnceLock<CurveBounds> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("RRAY_CURVE_OBB").as_deref() {
+        Ok("0") => CurveBounds::Pieces,
+        Ok("whole") => CurveBounds::Whole,
+        _ => CurveBounds::Oriented,
+    })
+}
+
+/// Largest subtree (in primitives) that gets an oriented box (`RRAY_OBB_MAX_PRIMS`,
+/// default 4, i.e. leaves): where strands are locally parallel and boxes are much
+/// tighter. Measured on a 70 M-segment groom, leaves give the full render gain of
+/// larger subtrees (16, 64) with fewer boxes and less fitting time.
+fn obb_max_prims() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("RRAY_OBB_MAX_PRIMS").ok().and_then(|v| v.parse().ok()).unwrap_or(4))
+}
 
 /// A named primvar across a BLAS's parts.
 #[derive(Clone, Debug)]
@@ -362,7 +380,7 @@ impl Blas {
                 curve_st_curve.resize(curve_table.len() + ncurves, [0.0; 2]);
             }
             let (step, window) = (basis.step(), basis.window() as usize);
-            let obb = curve_obb_enabled();
+            let obb = curve_bounds_mode() != CurveBounds::Pieces;
             let ct0 = curve_table.len();
             curve_table.extend(part.curves.iter().map(|c| [c[0] + cv_base, c[1]]));
             // Curve piece records and boxes, generated in parallel over curves
@@ -448,13 +466,13 @@ impl Blas {
     /// Oriented boxes for BLASes with curves (static ones: deforming geometry would
     /// need boxes covering every motion key).
     fn fit_curve_obbs(&mut self) {
-        if !curve_obb_enabled() || self.curves == 0 || self.motion.is_some() {
+        if curve_bounds_mode() != CurveBounds::Oriented || self.curves == 0 || self.motion.is_some() {
             return;
         }
         let Some(mut bvh) = self.bvh.take() else { return };
         let t = std::time::Instant::now();
         let this = &*self;
-        self.obb_nodes = bvh.fit_obbs(OBB_MAX_PRIMS, |pi, out| {
+        self.obb_nodes = bvh.fit_obbs(obb_max_prims(), |pi, out| {
             let pr = &this.prims[pi as usize];
             if pr.v[0] == SPHERE {
                 let s = this.sphere_data[pr.v[1] as usize];

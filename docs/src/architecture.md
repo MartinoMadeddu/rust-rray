@@ -157,17 +157,34 @@ parallel:
 3. **BVH build**: the parallel binned-SAH builder (below).
 
 **Oriented boxes** (after Woop et al. 2014, as Embree does for hair). Each segment is one
-primitive, and after the BVH is built, `FlatBvh::fit_obbs` gives every node with at most 4096
-primitives below it an oriented box where it's clearly tighter (surface area under 80% of the
-axis-aligned box). The box follows the strands' main direction (segment directions, sign-aligned),
-its cross-section is turned to the points' principal axis, and it bounds the Bézier control points
-padded by the radius. Boxes are stored aside (`obbs`, indexed by `obb_of`; nodes keep their 32-byte
-layout and axis-aligned bounds), and traversal tests a node's oriented box by mapping the ray into
-its unit-cube space. Tightness, measured on synthetic strands: a single segment's oriented box has
-about 4% of its axis-aligned box's surface area, a leaf of four strands about half. Fewer
-primitives (no pieces) make primitive generation and the BVH build cheaper; deforming BLASes keep
-axis-aligned boxes for now. `RRAY_CURVE_OBB=0` restores the previous scheme (segments split into
-up to `MAX_PIECES = 3` axis-aligned pieces) for comparisons.
+primitive, and after the BVH is built, `FlatBvh::fit_obbs` gives nodes with at most
+`RRAY_OBB_MAX_PRIMS` (default 4, i.e. leaves) primitives below them an oriented box where it's
+clearly tighter (surface area under 80% of the axis-aligned box). The box follows the strands' main
+direction (segment directions, sign-aligned), its cross-section is turned to the points' principal
+axis, and it bounds the Bézier control points padded by the radius. Boxes are stored aside
+(`obbs`, indexed by `obb_of`; nodes keep their 32-byte layout and axis-aligned bounds), and
+traversal tests a node's oriented box by mapping the ray into its unit-cube space. Fitting is one
+pass: subtree primitives are contiguous in leaf order, so each topmost eligible subtree computes
+its primitives' points once and fits itself and its descendants from slices of them, with
+per-thread result vectors (`fold`). Deforming BLASes keep axis-aligned boxes.
+
+`RRAY_CURVE_OBB` selects the scheme for comparisons: unset = whole segments with oriented boxes;
+`whole` = whole segments, axis-aligned only; `0` = segments split into up to `MAX_PIECES = 3`
+axis-aligned pieces (the previous scheme).
+
+Measured on a 70 M-segment groom (1280×720, 64 spp):
+
+| | Pieces | Whole, axis-aligned | Whole + oriented (≤ 4, default) |
+|---|---|---|---|
+| Largest BLAS primitives | 115 M | 43 M | 43 M |
+| Scene BVH nodes | 116 M | 49 M | 49 M (21 M oriented) |
+| BLAS builds (wall) | 20.2 s | 8.3 s | 11.1 s |
+| Import | 40.5 s | 28.1 s | 30.7 s |
+| Render | ~40 s | 40.0 s | **34.5 s** |
+| Curve tests per ray | 9.9 | 16.2 | 9.4 |
+
+Oriented boxes on subtrees of up to 16 or 64 primitives rendered no faster than on leaves alone, and
+cost more boxes and fitting time.
 
 ## BVH construction
 

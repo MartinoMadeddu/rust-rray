@@ -100,7 +100,6 @@ pub struct Obb {
 #[derive(Default)]
 struct ObbScratch {
     pts: Vec<[f32; 3]>,
-    prims: Vec<u32>,
     stack: Vec<u32>,
     all: Vec<[f32; 3]>,
     spans: Vec<(usize, usize)>,
@@ -748,128 +747,93 @@ impl FlatBvh {
     /// points, its first-to-last direction defining its orientation, and returns the
     /// padding radius around them); primitive indices are in leaf order. Returns the
     /// number of oriented nodes.
+    ///
+    /// Every subtree's primitives form one contiguous leaf-order range (the builder
+    /// partitions in place), so each topmost eligible subtree computes its primitives'
+    /// points once, in one sequential pass, and fits itself and all its descendants
+    /// from slices of them.
     pub fn fit_obbs(&mut self, max_prims: usize, points: impl Fn(u32, &mut Vec<[f32; 3]>) -> f32 + Sync) -> usize {
         let n = self.nodes.len();
         if n == 0 {
             return 0;
         }
-        // Primitives below each node: children come after their parent, so one
-        // reverse pass accumulates subtree sizes
-        let mut size = vec![0u32; n];
+        // Subtree primitive ranges [lo, hi): children come after their parent, so one
+        // reverse pass accumulates them
+        let mut lo = vec![0u32; n];
+        let mut hi = vec![0u32; n];
         for i in (0..n).rev() {
             let nd = &self.nodes[i];
-            size[i] = if nd.count > 0 { nd.count } else { size[nd.first as usize] + size[nd.first as usize + 1] };
+            if nd.count > 0 {
+                (lo[i], hi[i]) = (nd.first, nd.first + nd.count);
+            } else {
+                let (l, r) = (nd.first as usize, nd.first as usize + 1);
+                (lo[i], hi[i]) = (lo[l].min(lo[r]), hi[l].max(hi[r]));
+            }
+        }
+        let eligible = |i: usize| hi[i] > lo[i] && (hi[i] - lo[i]) as usize <= max_prims;
+        // Topmost eligible subtrees: the root if eligible, else eligible children of
+        // ineligible interior nodes
+        let mut roots: Vec<u32> = Vec::new();
+        if eligible(0) {
+            roots.push(0);
+        }
+        for i in 0..n {
+            let nd = &self.nodes[i];
+            if nd.count == 0 && !eligible(i) {
+                for c in [nd.first, nd.first + 1] {
+                    if eligible(c as usize) {
+                        roots.push(c);
+                    }
+                }
+            }
         }
         let nodes = &self.nodes;
-        let fitted: Vec<(u32, Obb)> = (0..n as u32)
-            .into_par_iter()
-            .filter(|&i| size[i as usize] as usize <= max_prims && size[i as usize] > 0)
-            .map_init(ObbScratch::default, |sc, i| {
-                // Per-thread scratch, reused across nodes (tens of millions on a groom)
-                let ObbScratch { pts, prims, stack, all, spans, pads } = sc;
-                prims.clear();
-                stack.clear();
-                all.clear();
-                spans.clear();
-                pads.clear();
-                stack.push(i);
-                while let Some(j) = stack.pop() {
-                    let nd = &nodes[j as usize];
-                    if nd.count > 0 {
-                        prims.extend(nd.first..nd.first + nd.count);
-                    } else {
-                        stack.push(nd.first);
-                        stack.push(nd.first + 1);
+        let (lo, hi) = (&lo, &hi);
+        // Each thread fills one result vector with reused scratch (no per-subtree
+        // allocations), and the threads' vectors are joined at the end
+        let fitted: Vec<(u32, Obb)> = roots
+            .par_iter()
+            .fold(
+                || (ObbScratch::default(), Vec::new()),
+                |(mut sc, mut out), &root| {
+                    let ObbScratch { pts, stack, all, spans, pads } = &mut sc;
+                    let (r0, r1) = (lo[root as usize], hi[root as usize]);
+                    // The subtree's primitives' points, once, sequentially
+                    all.clear();
+                    spans.clear();
+                    pads.clear();
+                    for p in r0..r1 {
+                        pts.clear();
+                        let r = points(p, pts);
+                        spans.push((all.len(), all.len() + pts.len()));
+                        all.extend_from_slice(pts);
+                        pads.push(r);
                     }
-                }
-                // Main direction: primitive directions, sign-aligned
-                let mut dir = [0.0f32; 3];
-                for &p in prims.iter() {
-                    pts.clear();
-                    let r = points(p, pts);
-                    if let (Some(a), Some(b)) = (pts.first(), pts.last()) {
-                        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-                        let s = if d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2] < 0.0 { -1.0 } else { 1.0 };
-                        for k in 0..3 {
-                            dir[k] += s * d[k];
+                    // Fit the subtree's root and every descendant from slices of them
+                    stack.clear();
+                    stack.push(root);
+                    while let Some(i) = stack.pop() {
+                        let nd = &nodes[i as usize];
+                        let (a, b) = ((lo[i as usize] - r0) as usize, (hi[i as usize] - r0) as usize);
+                        if let Some(obb) = fit_one(nd, &spans[a..b], &pads[a..b], all) {
+                            out.push((i, obb));
+                        }
+                        if nd.count == 0 {
+                            stack.push(nd.first);
+                            stack.push(nd.first + 1);
                         }
                     }
-                    spans.push((all.len(), all.len() + pts.len()));
-                    all.extend_from_slice(pts);
-                    pads.push(r);
+                    (sc, out)
+                },
+            )
+            .map(|(_, out)| out)
+            .reduce(Vec::new, |mut a, mut b| {
+                if a.len() < b.len() {
+                    std::mem::swap(&mut a, &mut b);
                 }
-                let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-                if len <= 1e-12 {
-                    return None;
-                }
-                let z = [dir[0] / len, dir[1] / len, dir[2] / len];
-                // Any perpendicular: cross with the axis least aligned with z
-                let a = if z[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else if z[1].abs() < 0.6 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
-                let cross = |u: [f32; 3], v: [f32; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-                let x0 = cross(a, z);
-                let xl = (x0[0] * x0[0] + x0[1] * x0[1] + x0[2] * x0[2]).sqrt();
-                let x = [x0[0] / xl, x0[1] / xl, x0[2] / xl];
-                let y0 = cross(z, x);
-                // Cross-section: rotate x / y onto the points' principal axis in the
-                // plane (a 2D covariance; much tighter for flat or wide bundles)
-                let cnt = all.len().max(1) as f32;
-                let mut mean = [0.0f32; 3];
-                for p in all.iter() {
-                    for k in 0..3 {
-                        mean[k] += p[k] / cnt;
-                    }
-                }
-                let (mut cxx, mut cxy, mut cyy) = (0.0f32, 0.0f32, 0.0f32);
-                for p in all.iter() {
-                    let q = [p[0] - mean[0], p[1] - mean[1], p[2] - mean[2]];
-                    let u = x[0] * q[0] + x[1] * q[1] + x[2] * q[2];
-                    let w = y0[0] * q[0] + y0[1] * q[1] + y0[2] * q[2];
-                    cxx += u * u;
-                    cxy += u * w;
-                    cyy += w * w;
-                }
-                let theta = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
-                let (sn, cs) = theta.sin_cos();
-                let x = [cs * x[0] + sn * y0[0], cs * x[1] + sn * y0[1], cs * x[2] + sn * y0[2]];
-                let y = cross(z, x);
-                let axes = [x, y, z];
-                let mut lo = [f32::INFINITY; 3];
-                let mut hi = [f32::NEG_INFINITY; 3];
-                for (k, &(s, e)) in spans.iter().enumerate() {
-                    let r = pads[k];
-                    for p in &all[s..e] {
-                        for (ax, v) in axes.iter().enumerate() {
-                            let q = v[0] * p[0] + v[1] * p[1] + v[2] * p[2];
-                            lo[ax] = lo[ax].min(q - r);
-                            hi[ax] = hi[ax].max(q + r);
-                        }
-                    }
-                }
-                let ext: [f32; 3] = std::array::from_fn(|k| {
-                    // A little padding, as for axis-aligned boxes
-                    let e = hi[k] - lo[k];
-                    let pad = e * 1e-5 + 1e-7 * (lo[k].abs().max(hi[k].abs()));
-                    lo[k] -= pad;
-                    (e + 2.0 * pad).max(1e-20)
-                });
-                let area = |e: [f32; 3]| e[0] * e[1] + e[1] * e[2] + e[2] * e[0];
-                let nd = &nodes[i as usize];
-                let aabb = [nd.max[0] - nd.min[0], nd.max[1] - nd.min[1], nd.max[2] - nd.min[2]];
-                if area(ext) >= 0.8 * area(aabb) {
-                    return None;
-                }
-                let mut m = [0.0f32; 12];
-                for k in 0..3 {
-                    let s = 1.0 / ext[k];
-                    m[k * 4] = axes[k][0] * s;
-                    m[k * 4 + 1] = axes[k][1] * s;
-                    m[k * 4 + 2] = axes[k][2] * s;
-                    m[k * 4 + 3] = -lo[k] * s;
-                }
-                Some((i, Obb { m }))
-            })
-            .flatten()
-            .collect();
+                a.append(&mut b);
+                a
+            });
         if fitted.is_empty() {
             return 0;
         }
@@ -1042,4 +1006,90 @@ fn permute<T>(v: &mut [T], order: &[u32]) {
             cur = src;
         }
     }
+}
+
+/// An oriented box for one node from its primitives' points (`spans` into `all`, with
+/// padding radii `pads`), if clearly tighter than the node's axis-aligned box.
+fn fit_one(nd: &Node, spans: &[(usize, usize)], pads: &[f32], all: &[[f32; 3]]) -> Option<Obb> {
+    // Main direction: primitive directions (first to last point), sign-aligned
+    let mut dir = [0.0f32; 3];
+    for &(s, e) in spans {
+        if e > s {
+            let (a, b) = (all[s], all[e - 1]);
+            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let sg = if d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2] < 0.0 { -1.0 } else { 1.0 };
+            for k in 0..3 {
+                dir[k] += sg * d[k];
+            }
+        }
+    }
+    let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+    if len <= 1e-12 {
+        return None;
+    }
+    let z = [dir[0] / len, dir[1] / len, dir[2] / len];
+    // Any perpendicular: cross with the axis least aligned with z
+    let a = if z[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else if z[1].abs() < 0.6 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
+    let cross = |u: [f32; 3], v: [f32; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let x0 = cross(a, z);
+    let xl = (x0[0] * x0[0] + x0[1] * x0[1] + x0[2] * x0[2]).sqrt();
+    let x = [x0[0] / xl, x0[1] / xl, x0[2] / xl];
+    let y0 = cross(z, x);
+    let (s0, s1) = (spans.first()?.0, spans.last()?.1);
+    let pts = &all[s0..s1];
+    // Cross-section: rotate x / y onto the points' principal axis in the plane
+    let cnt = pts.len().max(1) as f32;
+    let mut mean = [0.0f32; 3];
+    for p in pts {
+        for k in 0..3 {
+            mean[k] += p[k] / cnt;
+        }
+    }
+    let (mut cxx, mut cxy, mut cyy) = (0.0f32, 0.0f32, 0.0f32);
+    for p in pts {
+        let q = [p[0] - mean[0], p[1] - mean[1], p[2] - mean[2]];
+        let u = x[0] * q[0] + x[1] * q[1] + x[2] * q[2];
+        let w = y0[0] * q[0] + y0[1] * q[1] + y0[2] * q[2];
+        cxx += u * u;
+        cxy += u * w;
+        cyy += w * w;
+    }
+    let theta = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+    let (sn, cs) = theta.sin_cos();
+    let x = [cs * x[0] + sn * y0[0], cs * x[1] + sn * y0[1], cs * x[2] + sn * y0[2]];
+    let y = cross(z, x);
+    let axes = [x, y, z];
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for (k, &(s, e)) in spans.iter().enumerate() {
+        let r = pads[k];
+        for p in &all[s..e] {
+            for (ax, v) in axes.iter().enumerate() {
+                let q = v[0] * p[0] + v[1] * p[1] + v[2] * p[2];
+                lo[ax] = lo[ax].min(q - r);
+                hi[ax] = hi[ax].max(q + r);
+            }
+        }
+    }
+    let ext: [f32; 3] = std::array::from_fn(|k| {
+        // A little padding, as for axis-aligned boxes
+        let e = hi[k] - lo[k];
+        let pad = e * 1e-5 + 1e-7 * (lo[k].abs().max(hi[k].abs()));
+        lo[k] -= pad;
+        (e + 2.0 * pad).max(1e-20)
+    });
+    let area = |e: [f32; 3]| e[0] * e[1] + e[1] * e[2] + e[2] * e[0];
+    let aabb = [nd.max[0] - nd.min[0], nd.max[1] - nd.min[1], nd.max[2] - nd.min[2]];
+    if area(ext) >= 0.8 * area(aabb) {
+        return None;
+    }
+    let mut m = [0.0f32; 12];
+    for k in 0..3 {
+        let sc = 1.0 / ext[k];
+        m[k * 4] = axes[k][0] * sc;
+        m[k * 4 + 1] = axes[k][1] * sc;
+        m[k * 4 + 2] = axes[k][2] * sc;
+        m[k * 4 + 3] = -lo[k] * sc;
+    }
+    Some(Obb { m })
 }
