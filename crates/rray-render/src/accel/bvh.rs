@@ -68,11 +68,55 @@ impl RtRay {
         (t0 <= t1).then_some(t0)
     }
 
+    /// Entry distance into an oriented box: the ray is mapped into the box's unit-cube
+    /// space (an affine map, so the ray parameter `t` is unchanged) and slab-tested.
+    #[inline(always)]
+    fn enter_obb(&self, b: &Obb, t_max: f32) -> Option<f32> {
+        let m = &b.m;
+        let mut t0 = 0.0f32;
+        let mut t1 = t_max;
+        for a in 0..3 {
+            let r = &m[a * 4..a * 4 + 4];
+            let o = r[0] * self.o3[0] + r[1] * self.o3[1] + r[2] * self.o3[2] + r[3];
+            let d = r[0] * self.d.x + r[1] * self.d.y + r[2] * self.d.z;
+            let inv = 1.0 / d;
+            let ta = -o * inv;
+            let tb = (1.0 - o) * inv;
+            t0 = t0.max(ta.min(tb));
+            t1 = t1.min(ta.max(tb));
+        }
+        (t0 <= t1).then_some(t0)
+    }
 }
+
+/// An oriented bounding box (for hair and fur, after Woop et al. 2014): the rows of a
+/// 3×4 affine map taking the box onto the unit cube [0, 1]³.
+#[derive(Clone, Copy, Debug)]
+pub struct Obb {
+    pub m: [f32; 12],
+}
+
+/// Per-thread buffers for `FlatBvh::fit_obbs`.
+#[derive(Default)]
+struct ObbScratch {
+    pts: Vec<[f32; 3]>,
+    prims: Vec<u32>,
+    stack: Vec<u32>,
+    all: Vec<[f32; 3]>,
+    spans: Vec<(usize, usize)>,
+    pads: Vec<f32>,
+}
+
+/// `FlatBvh::obb_of` for nodes with an axis-aligned box only.
+pub const NO_OBB: u32 = u32::MAX;
 
 /// Ray-tracing BVH: binary, 32-byte nodes, children adjacent.
 pub struct FlatBvh {
     pub nodes: Vec<Node>,
+    /// Per node: index into `obbs` when the node is tested with an oriented box
+    /// (its `min` / `max` stay its axis-aligned box). Empty when no node has one.
+    pub obb_of: Vec<u32>,
+    pub obbs: Vec<Obb>,
 }
 
 /// Axis-aligned box used by the builder.
@@ -683,11 +727,165 @@ impl FlatBvh {
             }
         }
         nodes.shrink_to_fit();
-        (FlatBvh { nodes }, order, stats)
+        (FlatBvh { nodes, obb_of: Vec::new(), obbs: Vec::new() }, order, stats)
+    }
+
+    /// Entry distance into node `i`'s box (oriented when it has one).
+    #[inline(always)]
+    fn enter_node(&self, ray: &RtRay, i: u32, t_max: f32) -> Option<f32> {
+        if !self.obb_of.is_empty() {
+            let k = self.obb_of[i as usize];
+            if k != NO_OBB {
+                return ray.enter_obb(&self.obbs[k as usize], t_max);
+            }
+        }
+        ray.enter(&self.nodes[i as usize], t_max)
+    }
+
+    /// Give nodes with at most `max_prims` primitives below them an oriented box where
+    /// it's clearly tighter than their axis-aligned one (surface area under 80%). The
+    /// box follows the main direction of the primitives (`points` reports a primitive's
+    /// points, its first-to-last direction defining its orientation, and returns the
+    /// padding radius around them); primitive indices are in leaf order. Returns the
+    /// number of oriented nodes.
+    pub fn fit_obbs(&mut self, max_prims: usize, points: impl Fn(u32, &mut Vec<[f32; 3]>) -> f32 + Sync) -> usize {
+        let n = self.nodes.len();
+        if n == 0 {
+            return 0;
+        }
+        // Primitives below each node: children come after their parent, so one
+        // reverse pass accumulates subtree sizes
+        let mut size = vec![0u32; n];
+        for i in (0..n).rev() {
+            let nd = &self.nodes[i];
+            size[i] = if nd.count > 0 { nd.count } else { size[nd.first as usize] + size[nd.first as usize + 1] };
+        }
+        let nodes = &self.nodes;
+        let fitted: Vec<(u32, Obb)> = (0..n as u32)
+            .into_par_iter()
+            .filter(|&i| size[i as usize] as usize <= max_prims && size[i as usize] > 0)
+            .map_init(ObbScratch::default, |sc, i| {
+                // Per-thread scratch, reused across nodes (tens of millions on a groom)
+                let ObbScratch { pts, prims, stack, all, spans, pads } = sc;
+                prims.clear();
+                stack.clear();
+                all.clear();
+                spans.clear();
+                pads.clear();
+                stack.push(i);
+                while let Some(j) = stack.pop() {
+                    let nd = &nodes[j as usize];
+                    if nd.count > 0 {
+                        prims.extend(nd.first..nd.first + nd.count);
+                    } else {
+                        stack.push(nd.first);
+                        stack.push(nd.first + 1);
+                    }
+                }
+                // Main direction: primitive directions, sign-aligned
+                let mut dir = [0.0f32; 3];
+                for &p in prims.iter() {
+                    pts.clear();
+                    let r = points(p, pts);
+                    if let (Some(a), Some(b)) = (pts.first(), pts.last()) {
+                        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                        let s = if d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2] < 0.0 { -1.0 } else { 1.0 };
+                        for k in 0..3 {
+                            dir[k] += s * d[k];
+                        }
+                    }
+                    spans.push((all.len(), all.len() + pts.len()));
+                    all.extend_from_slice(pts);
+                    pads.push(r);
+                }
+                let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+                if len <= 1e-12 {
+                    return None;
+                }
+                let z = [dir[0] / len, dir[1] / len, dir[2] / len];
+                // Any perpendicular: cross with the axis least aligned with z
+                let a = if z[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else if z[1].abs() < 0.6 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
+                let cross = |u: [f32; 3], v: [f32; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                let x0 = cross(a, z);
+                let xl = (x0[0] * x0[0] + x0[1] * x0[1] + x0[2] * x0[2]).sqrt();
+                let x = [x0[0] / xl, x0[1] / xl, x0[2] / xl];
+                let y0 = cross(z, x);
+                // Cross-section: rotate x / y onto the points' principal axis in the
+                // plane (a 2D covariance; much tighter for flat or wide bundles)
+                let cnt = all.len().max(1) as f32;
+                let mut mean = [0.0f32; 3];
+                for p in all.iter() {
+                    for k in 0..3 {
+                        mean[k] += p[k] / cnt;
+                    }
+                }
+                let (mut cxx, mut cxy, mut cyy) = (0.0f32, 0.0f32, 0.0f32);
+                for p in all.iter() {
+                    let q = [p[0] - mean[0], p[1] - mean[1], p[2] - mean[2]];
+                    let u = x[0] * q[0] + x[1] * q[1] + x[2] * q[2];
+                    let w = y0[0] * q[0] + y0[1] * q[1] + y0[2] * q[2];
+                    cxx += u * u;
+                    cxy += u * w;
+                    cyy += w * w;
+                }
+                let theta = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+                let (sn, cs) = theta.sin_cos();
+                let x = [cs * x[0] + sn * y0[0], cs * x[1] + sn * y0[1], cs * x[2] + sn * y0[2]];
+                let y = cross(z, x);
+                let axes = [x, y, z];
+                let mut lo = [f32::INFINITY; 3];
+                let mut hi = [f32::NEG_INFINITY; 3];
+                for (k, &(s, e)) in spans.iter().enumerate() {
+                    let r = pads[k];
+                    for p in &all[s..e] {
+                        for (ax, v) in axes.iter().enumerate() {
+                            let q = v[0] * p[0] + v[1] * p[1] + v[2] * p[2];
+                            lo[ax] = lo[ax].min(q - r);
+                            hi[ax] = hi[ax].max(q + r);
+                        }
+                    }
+                }
+                let ext: [f32; 3] = std::array::from_fn(|k| {
+                    // A little padding, as for axis-aligned boxes
+                    let e = hi[k] - lo[k];
+                    let pad = e * 1e-5 + 1e-7 * (lo[k].abs().max(hi[k].abs()));
+                    lo[k] -= pad;
+                    (e + 2.0 * pad).max(1e-20)
+                });
+                let area = |e: [f32; 3]| e[0] * e[1] + e[1] * e[2] + e[2] * e[0];
+                let nd = &nodes[i as usize];
+                let aabb = [nd.max[0] - nd.min[0], nd.max[1] - nd.min[1], nd.max[2] - nd.min[2]];
+                if area(ext) >= 0.8 * area(aabb) {
+                    return None;
+                }
+                let mut m = [0.0f32; 12];
+                for k in 0..3 {
+                    let s = 1.0 / ext[k];
+                    m[k * 4] = axes[k][0] * s;
+                    m[k * 4 + 1] = axes[k][1] * s;
+                    m[k * 4 + 2] = axes[k][2] * s;
+                    m[k * 4 + 3] = -lo[k] * s;
+                }
+                Some((i, Obb { m }))
+            })
+            .flatten()
+            .collect();
+        if fitted.is_empty() {
+            return 0;
+        }
+        self.obb_of = vec![NO_OBB; n];
+        self.obbs = Vec::with_capacity(fitted.len());
+        for (i, b) in fitted {
+            self.obb_of[i as usize] = self.obbs.len() as u32;
+            self.obbs.push(b);
+        }
+        self.obbs.len()
     }
 
     pub fn memory(&self) -> usize {
-        self.nodes.capacity() * std::mem::size_of::<Node>()
+        self.obbs.capacity() * std::mem::size_of::<Obb>()
+            + self.obb_of.capacity() * 4
+            + self.nodes.capacity() * std::mem::size_of::<Node>()
     }
 
     /// Node count (kept as a method so callers don't depend on the layout).
@@ -714,8 +912,10 @@ impl FlatBvh {
         c: &mut Counters,
         mut leaf: impl FnMut(u32, u32, &mut f32, &mut Counters),
     ) {
-        let Some(root) = self.nodes.get(start as usize) else { return };
-        if ray.enter(root, *t_max).is_none() {
+        if self.nodes.get(start as usize).is_none() {
+            return;
+        }
+        if self.enter_node(ray, start, *t_max).is_none() {
             return;
         }
         let mut stack = [(0u32, 0.0f32); STACK];
@@ -728,8 +928,8 @@ impl FlatBvh {
                 leaf(n.first, n.count, t_max, c);
             } else {
                 let (l, r) = (n.first, n.first + 1);
-                let dl = ray.enter(&self.nodes[l as usize], *t_max);
-                let dr = ray.enter(&self.nodes[r as usize], *t_max);
+                let dl = self.enter_node(ray, l, *t_max);
+                let dr = self.enter_node(ray, r, *t_max);
                 match (dl, dr) {
                     (Some(a), Some(b)) => {
                         let (near, far, dfar) = if a <= b { (l, r, b) } else { (r, l, a) };
@@ -775,8 +975,10 @@ impl FlatBvh {
     /// [`FlatBvh::any`] over the subtree rooted at node `start`.
     #[inline]
     pub fn any_from(&self, start: u32, ray: &RtRay, t_max: f32, c: &mut Counters, mut leaf: impl FnMut(u32, u32, &mut Counters) -> bool) -> bool {
-        let Some(root) = self.nodes.get(start as usize) else { return false };
-        if ray.enter(root, t_max).is_none() {
+        if self.nodes.get(start as usize).is_none() {
+            return false;
+        }
+        if self.enter_node(ray, start, t_max).is_none() {
             return false;
         }
         let mut stack = [0u32; STACK];
@@ -791,8 +993,8 @@ impl FlatBvh {
                 }
             } else {
                 let (l, r) = (n.first, n.first + 1);
-                let hl = ray.enter(&self.nodes[l as usize], t_max).is_some();
-                let hr = ray.enter(&self.nodes[r as usize], t_max).is_some();
+                let hl = self.enter_node(ray, l, t_max).is_some();
+                let hr = self.enter_node(ray, r, t_max).is_some();
                 match (hl, hr) {
                     (true, true) => {
                         if sp < STACK {

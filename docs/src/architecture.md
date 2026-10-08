@@ -119,7 +119,7 @@ Curves follow the layout Embree uses for production grooms:
 | Curve table (first vertex, segment count) | 8 B per curve | Gives each hit its position along the whole curve. |
 | Texture coordinates, per curve | 8 B per curve | Only when `st` is authored as uniform / constant. |
 | Texture coordinates, per vertex | 8 B per vertex | Only when `st` is authored as vertex / varying; aligned with the vertex buffer, phantom and periodic vertices included, interpolated with the curve basis. |
-| Segment record | 16 B per piece | Points at the segment's first vertex; up to 3 pieces per segment. |
+| Segment record | 16 B per segment | Points at the segment's first vertex (up to 3 pieces per segment with `RRAY_CURVE_OBB=0`). |
 | BVH | ~16 B per piece | |
 
 A curve primitive record is encoded as:
@@ -156,10 +156,18 @@ parallel:
    BLAS without copying when it holds a single part, the usual case for a groom.
 3. **BVH build**: the parallel binned-SAH builder (below).
 
-Pieces trade memory for traversal speed. Long, thin segments (typical for hair) get tighter boxes
-when split, but each piece costs a record and BVH space. The limit is `MAX_PIECES = 3` in
-`geom/curves.rs`. Oriented bounding boxes for curve leaves, which Embree uses for hair, would
-tighten bounds without splitting.
+**Oriented boxes** (after Woop et al. 2014, as Embree does for hair). Each segment is one
+primitive, and after the BVH is built, `FlatBvh::fit_obbs` gives every node with at most 4096
+primitives below it an oriented box where it's clearly tighter (surface area under 80% of the
+axis-aligned box). The box follows the strands' main direction (segment directions, sign-aligned),
+its cross-section is turned to the points' principal axis, and it bounds the Bézier control points
+padded by the radius. Boxes are stored aside (`obbs`, indexed by `obb_of`; nodes keep their 32-byte
+layout and axis-aligned bounds), and traversal tests a node's oriented box by mapping the ray into
+its unit-cube space. Tightness, measured on synthetic strands: a single segment's oriented box has
+about 4% of its axis-aligned box's surface area, a leaf of four strands about half. Fewer
+primitives (no pieces) make primitive generation and the BVH build cheaper; deforming BLASes keep
+axis-aligned boxes for now. `RRAY_CURVE_OBB=0` restores the previous scheme (segments split into
+up to `MAX_PIECES = 3` axis-aligned pieces) for comparisons.
 
 ## BVH construction
 

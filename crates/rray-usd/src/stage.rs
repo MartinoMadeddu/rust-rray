@@ -266,21 +266,26 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     {
         let all = chunks.iter().map(|c| &c.blas).chain(prototypes.iter());
         let (mut gen_sum, mut bvh_sum, mut big) = (0.0f32, 0.0f32, (0.0f32, 0.0f32, 0usize));
+        let (mut obb_sum, mut obb_nodes, mut big_obb) = (0.0f32, 0usize, 0.0f32);
         let mut big_stats = rray_render::accel::BuildStats::default();
         for b in all {
             gen_sum += b.gen_ms;
             bvh_sum += b.bvh_ms;
+            obb_sum += b.obb_ms;
+            obb_nodes += b.obb_nodes;
             let n = b.prims.len();
             if n > big.2 {
                 big = (b.gen_ms, b.bvh_ms, n);
                 big_stats = b.bvh_stats;
+                big_obb = b.obb_ms;
             }
         }
         let s = |d: std::time::Duration| d.as_secs_f64();
         let line = format!(
             "Load timing: open stage {:.2} s · translate {:.2} s (attribute reads {:.2} s, meshes {:.2} s read + {:.2} s \
              built in parallel, curves read {:.2} s + expand {:.2} s) · BLAS builds {:.2} s wall ({} BLASes; summed: \
-             primitives {:.2} s, BVH {:.2} s; largest {} prims: primitives {:.2} s, BVH {:.2} s) · import total {:.2} s",
+             primitives {:.2} s, BVH {:.2} s, oriented boxes {:.2} s ({} nodes); largest {} prims: primitives {:.2} s, \
+             BVH {:.2} s, oriented boxes {:.2} s) · import total {:.2} s",
             s(t_open),
             s(t_walk),
             s(ctx.t_attr.get()),
@@ -292,9 +297,12 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             chunks.len() + prototypes.len(),
             gen_sum / 1000.0,
             bvh_sum / 1000.0,
+            obb_sum / 1000.0,
+            obb_nodes,
             big.2,
             big.0 / 1000.0,
             big.1 / 1000.0,
+            big_obb / 1000.0,
             t0.elapsed().as_secs_f64()
         );
         let st = &big_stats;

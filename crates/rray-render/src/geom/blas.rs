@@ -124,7 +124,21 @@ pub struct Blas {
     pub bvh_ms: f32,
     /// BVH builder profile
     pub bvh_stats: BuildStats,
+    /// Oriented-box fitting (curve BLASes): time and oriented nodes
+    pub obb_ms: f32,
+    pub obb_nodes: usize,
 }
+
+/// Oriented boxes for curves (whole segments as primitives, oriented BVH nodes), on
+/// unless `RRAY_CURVE_OBB=0` (then: segments split into axis-aligned pieces).
+pub fn curve_obb_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RRAY_CURVE_OBB").map_or(true, |v| v != "0"))
+}
+
+/// Largest subtree (in primitives) that gets an oriented box: the bottom of the tree,
+/// where strands are locally parallel and boxes are tested most.
+const OBB_MAX_PRIMS: usize = 4096;
 
 /// A named primvar across a BLAS's parts.
 #[derive(Clone, Debug)]
@@ -348,6 +362,7 @@ impl Blas {
                 curve_st_curve.resize(curve_table.len() + ncurves, [0.0; 2]);
             }
             let (step, window) = (basis.step(), basis.window() as usize);
+            let obb = curve_obb_enabled();
             let ct0 = curve_table.len();
             curve_table.extend(part.curves.iter().map(|c| [c[0] + cv_base, c[1]]));
             // Curve piece records and boxes, generated in parallel over curves
@@ -360,7 +375,8 @@ impl Blas {
                         let win = vstart + s * step;
                         let (cp, r) = window_to_bezier(basis, &verts[win as usize..win as usize + window]);
                         let seg = BezierSeg { cp, r, n: [V3::z(); 2], oriented: false };
-                        let k = pieces(&cp, seg.max_radius());
+                        // With oriented boxes, a segment stays one primitive (its box fits)
+                        let k = if obb { 1 } else { pieces(&cp, seg.max_radius()) };
                         (0..k).map(move |piece| {
                             let sub = if k == 1 { seg } else { seg.split(piece as f32 / k as f32, (piece + 1) as f32 / k as f32) };
                             let (mn, mx) = sub.bounds();
@@ -396,7 +412,7 @@ impl Blas {
         positions.shrink_to_fit();
         curve_verts.shrink_to_fit();
         let motion = motion_times.map(|times| BlasMotion { times, positions: key_pos, normals: if with_n { key_nrm } else { Vec::new() } });
-        Blas {
+        let mut blas = Blas {
             positions,
             motion,
             normals,
@@ -422,7 +438,39 @@ impl Blas {
             gen_ms,
             bvh_ms,
             bvh_stats,
+            obb_ms: 0.0,
+            obb_nodes: 0,
+        };
+        blas.fit_curve_obbs();
+        blas
+    }
+
+    /// Oriented boxes for BLASes with curves (static ones: deforming geometry would
+    /// need boxes covering every motion key).
+    fn fit_curve_obbs(&mut self) {
+        if !curve_obb_enabled() || self.curves == 0 || self.motion.is_some() {
+            return;
         }
+        let Some(mut bvh) = self.bvh.take() else { return };
+        let t = std::time::Instant::now();
+        let this = &*self;
+        self.obb_nodes = bvh.fit_obbs(OBB_MAX_PRIMS, |pi, out| {
+            let pr = &this.prims[pi as usize];
+            if pr.v[0] == SPHERE {
+                let s = this.sphere_data[pr.v[1] as usize];
+                out.push([s[0], s[1], s[2]]);
+                s[3]
+            } else if pr.v[0] >= CURVE_BASE {
+                let (seg, _, _) = this.curve_segment(pr);
+                out.extend(seg.cp.iter().map(|p| [p.x, p.y, p.z]));
+                seg.max_radius()
+            } else {
+                out.extend(pr.v.iter().map(|&i| this.positions[i as usize]));
+                0.0
+            }
+        });
+        self.obb_ms = t.elapsed().as_secs_f32() * 1000.0;
+        self.bvh = Some(bvh);
     }
 
     /// Rebuild a curve segment from its vertex window; returns (segment, piece, pieces).
