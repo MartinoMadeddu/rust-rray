@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::path::Path as FsPath;
 use std::time::Instant;
 
-use openusd::sdf::{Value, ValueKind};
+use openusd::vt::{Value, ValueKind};
 use openusd::usd::{Attribute, Prim, Stage, TimeCode};
 use rray_scene as rs;
 use rray_scene::{Mat4d, Path, PrimKind, Sampled};
@@ -322,11 +322,11 @@ impl<'s> Translator<'s> {
     /// Sample times of an animated attribute covering the shutter window
     /// (samples inside it plus the bracketing ones); empty when it's static.
     fn sample_times(&self, attr: &Attribute) -> Vec<f64> {
-        if !attr.value_might_be_time_varying().unwrap_or(false) {
+        if !attr.might_be_time_varying().unwrap_or(false) {
             return Vec::new();
         }
         let (open, close) = self.window;
-        let mut times = attr.time_samples_in_interval(open..=close).unwrap_or_default();
+        let mut times = attr.time_samples_in(open..=close).unwrap_or_default();
         for t in [open, close] {
             if let Ok(Some((lo, hi))) = attr.bracketing_time_samples(TimeCode::new(t)) {
                 times.push(lo);
@@ -645,7 +645,7 @@ impl<'s> Translator<'s> {
 
     fn primvar(&self, prim: &Prim, attr: &str, name: &str) -> Option<rs::Primvar> {
         let values = self.sampled(prim, attr, primvar_values)?;
-        let interp = prim.attribute(attr).get_metadata::<Value>("interpolation").ok().flatten().and_then(|v| tok(&v));
+        let interp = prim.attribute(attr).metadata::<Value>("interpolation").ok().flatten().and_then(|v| tok(&v));
         Some(rs::Primvar {
             name: name.to_string(),
             interpolation: interpolation(interp),
@@ -884,7 +884,7 @@ impl<'s> Translator<'s> {
             if let Some(value) = value {
                 // Color space: only texture `file` inputs carry it (as the importer reads)
                 let color_space = (name == "file")
-                    .then(|| attr.get_metadata::<Value>("colorSpace").ok().flatten().and_then(|v| tok(&v)))
+                    .then(|| attr.metadata::<Value>("colorSpace").ok().flatten().and_then(|v| tok(&v)))
                     .flatten();
                 inputs.push(rs::ShaderInput { name: name.to_string(), value, color_space });
             }

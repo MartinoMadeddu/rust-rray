@@ -188,7 +188,7 @@ impl<'s> Ctx<'s> {
             }
             let meta = prim
                 .attribute(name)
-                .get_metadata::<Value>("interpolation")
+                .metadata::<Value>("interpolation")
                 .ok()
                 .flatten()
                 .and_then(|v| tok(&v));
@@ -218,7 +218,7 @@ impl<'s> Ctx<'s> {
             if let Some(idx) = self.attr(prim, &format!("{full}:indices")).and_then(int_array) {
                 values = idx.iter().filter_map(|&i| values.get(i as usize).copied()).collect();
             }
-            let meta = prim.attribute(full).get_metadata::<Value>("interpolation").ok().flatten().and_then(|v| tok(&v));
+            let meta = prim.attribute(full).metadata::<Value>("interpolation").ok().flatten().and_then(|v| tok(&v));
             let interp = primvar_interp(meta.as_deref(), values.len(), n_points, n_fv, n_faces);
             if let Some(interp) = interp {
                 out.push(MeshPrimvar { name: name.to_string(), dims: dims.clamp(1, 4), values, interp });
@@ -235,7 +235,7 @@ impl<'s> Ctx<'s> {
             }
             let meta = prim
                 .attribute(name)
-                .get_metadata::<Value>("interpolation")
+                .metadata::<Value>("interpolation")
                 .ok()
                 .flatten()
                 .and_then(|v| tok(&v));

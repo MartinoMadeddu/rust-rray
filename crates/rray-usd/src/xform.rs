@@ -4,7 +4,7 @@ use crate::*;
 
 
 /// gf matrices are row-major with row vectors; nalgebra here uses column vectors.
-pub(crate) fn gf_to_col(m: gf::Matrix4d) -> M4 {
+pub(crate) fn gf_to_col(m: gf::Mat4d) -> M4 {
     M4::from_row_slice(&m.0).transpose()
 }
 
@@ -14,7 +14,7 @@ pub(crate) fn quat_matrix(v: Value) -> Option<M4> {
         other => other.coerce_to_kind(ValueKind::Quatf).ok()?,
     };
     match v {
-        Value::Quatf(q) => Some(gf_to_col(gf::Matrix4d::from_quat(q))),
+        Value::Quatf(q) => Some(gf_to_col(gf::Mat4d::from_quat(q))),
         _ => None,
     }
 }
@@ -37,7 +37,7 @@ pub(crate) fn quat_components(v: Value) -> Option<Vec<[f64; 4]>> {
 /// The direct import and the scene layer both use this, so instance rotations
 /// come out bit-identical.
 pub(crate) fn quat_wxyz_matrix(q: [f64; 4]) -> M4 {
-    gf_to_col(gf::Matrix4d::from_quat(q))
+    gf_to_col(gf::Mat4d::from_quat(q))
 }
 pub(crate) fn rot_axis(axis: char, deg: f64) -> M4 {
     let a = match axis {

@@ -32,7 +32,7 @@ use std::time::Instant;
 
 use nalgebra::{Matrix3, Matrix4, Rotation3, Vector3, Vector4};
 use openusd::gf;
-use openusd::sdf::{Value, ValueKind};
+use openusd::vt::{Value, ValueKind};
 use openusd::usd::{Prim, Stage, TimeCode};
 use rayon::prelude::*;
 use rray_render::geom::curves::{Basis, CurveSt, Wrap};

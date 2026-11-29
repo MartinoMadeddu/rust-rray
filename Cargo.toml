@@ -32,7 +32,7 @@ stl_io = "0.8"
 # Read-only XML DOM for .mtlx documents (pure Rust, no dependencies)
 roxmltree = "0.20"
 # Pure-Rust OpenUSD: .usda/.usdc/.usdz with composition
-openusd = "0.7"
+openusd = { git = "https://github.com/MartinoMadeddu/openusd", branch = "xms" }
 eframe = "0.32"
 rfd = "0.15"
 # Process memory for the GUI stats bar
