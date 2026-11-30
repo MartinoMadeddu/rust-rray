@@ -43,7 +43,7 @@ impl<'s> Ctx<'s> {
     }
 
     /// A camera's pose and lens at time `t` with world transform `world`.
-    fn camera_at(name: &str, c: &rs::Camera, world: &M4, t: f64) -> UsdCamera {
+    pub(crate) fn camera_at(name: &str, c: &rs::Camera, world: &M4, t: f64) -> UsdCamera {
         let focal = c.focal_length.at(t).unwrap_or(50.0) as f64;
         let (hap, vap) = (c.horizontal_aperture, c.vertical_aperture);
         let (hoff, voff) = (c.horizontal_aperture_offset, c.vertical_aperture_offset);

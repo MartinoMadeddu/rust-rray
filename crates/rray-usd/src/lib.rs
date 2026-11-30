@@ -44,6 +44,7 @@ use rray_render::shading::Material;
 use rray_render::texturing::{self, Texture, TextureKey};
 
 pub mod links;
+pub mod live;
 mod camera;
 mod curves;
 mod from_scene;
@@ -63,6 +64,7 @@ pub mod export;
 mod xform;
 
 pub use camera::{apply_render_settings, filter_token, sampler_token, view_from_usd, RRAY_SETTINGS};
+pub use live::{LiveEdit, LiveValue};
 pub use stage::load;
 pub use to_scene::{translate as translate_to_scene, SceneOptions, Translated, CURVE_PRIMVAR_PREFIX};
 pub use types::*;

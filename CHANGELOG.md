@@ -6,6 +6,13 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+### Added
+
+- Live edits (`SessionOptions::live`, `Session::apply`): an interactive
+  session keeps its scene and takes transforms, visibility, lights'
+  attributes and RenderSettings in memory, rebuilding only the top-level BVH
+  or the light set. Anything else asks for a load. XMS | Imago's IPR uses it.
+
 ## [0.3.6] - 2026-11-30
 
 (0.3.5 was skipped: its tag went out on 0.3.4's commit.)

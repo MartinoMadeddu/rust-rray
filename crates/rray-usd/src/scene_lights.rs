@@ -23,9 +23,18 @@ impl<'s> Ctx<'s> {
 
     /// `light`, from a scene-layer light.
     pub(crate) fn light_scene(&mut self, name: &str, l: &rs::Light, world: &M4, t: f64) {
+        if let Some(d) = Self::light_desc(name, l, world, t, &self.to_working, &mut self.warnings) {
+            self.lights.push(d);
+            self.light_links.push((l.light_link.clone(), l.shadow_link.clone()));
+        }
+    }
+
+    /// A scene-layer light as the renderer's (None for a dome), its link bits
+    /// left at 0. Also used by live edits (`crate::live`).
+    pub(crate) fn light_desc(name: &str, l: &rs::Light, world: &M4, t: f64, to_working: &[[f32; 3]; 3], warnings: &mut Vec<String>) -> Option<LightDesc> {
         let (mut radiance, _) = Self::light_radiance_scene(l, t);
         // Colour (and colour temperature) are linear Rec.709: into the working space
-        let m = self.to_working;
+        let m = *to_working;
         radiance = V3::new(
             m[0][0] * radiance.x + m[0][1] * radiance.y + m[0][2] * radiance.z,
             m[1][0] * radiance.x + m[1][1] * radiance.y + m[1][2] * radiance.z,
@@ -75,7 +84,7 @@ impl<'s> Ctx<'s> {
                     radiance /= area;
                 }
                 if texture.is_some() {
-                    self.warnings.push(format!("{name}: RectLight textures aren't supported yet (constant color used)"));
+                    warnings.push(format!("{name}: RectLight textures aren't supported yet (constant color used)"));
                 }
                 let n = -(ex.cross(&ey)).normalize();
                 LightKind::Local(Shape::Rect { s: center - ex * 0.5 - ey * 0.5, ex, ey, n, area })
@@ -99,9 +108,9 @@ impl<'s> Ctx<'s> {
                 }
                 LightKind::Local(Shape::Cylinder { center, axis: axis_v, ry, rz, area })
             }
-            rs::LightKind::Dome { .. } => return,
+            rs::LightKind::Dome { .. } => return None,
         };
-        self.lights.push(LightDesc {
+        Some(LightDesc {
             name: name.to_string(),
             kind,
             radiance,
@@ -110,8 +119,7 @@ impl<'s> Ctx<'s> {
             camera_visible: l.camera_visible,
             light_link: 0,
             shadow_link: 0,
-        });
-        self.light_links.push((l.light_link.clone(), l.shadow_link.clone()));
+        })
     }
 
     /// `dome`, from a scene-layer dome light (`type_name`: `DomeLight` or `DomeLight_1`).

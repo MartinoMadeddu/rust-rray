@@ -101,6 +101,7 @@ pub struct InstanceDesc {
 }
 
 /// USD instanced geometry for a scene build.
+#[derive(Clone)]
 pub struct InstancingInput {
     pub blas: Vec<Arc<Blas>>,
     pub instances: Arc<Vec<InstanceDesc>>,

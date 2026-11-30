@@ -41,6 +41,8 @@ pub struct SessionOptions {
     pub working_space: rray_color::ColorSpace,
     /// Curve / points primvars to capture (see `UsdOptions::curve_primvars`)
     pub curve_primvars: Option<String>,
+    /// Interactive: keep the scene so edits apply in memory ([`Session::apply`])
+    pub live: bool,
 }
 
 impl Default for SessionOptions {
@@ -56,6 +58,7 @@ impl Default for SessionOptions {
             shutter: None,
             camera: None,
             working_space: rray_color::ColorSpace::AcesCg,
+            live: false,
             curve_primvars: Some(crate::to_scene::CURVE_PRIMVAR_PREFIX.to_string()),
         }
     }
@@ -80,13 +83,15 @@ pub struct Session {
     pub warnings: Vec<String>,
     pub time: Option<f64>,
     pub load_time: Duration,
+    /// Kept for live edits (`SessionOptions::live`)
+    pub(crate) live: Option<crate::live::Live>,
 }
 
 impl Session {
     pub fn load_usd(path: &Path, opts: &SessionOptions, log: &mut dyn FnMut(&str)) -> Result<Session, String> {
         let t0 = Instant::now();
         render::warm_up();
-        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release, shutter: opts.shutter, camera: opts.camera.clone(), working_space: opts.working_space, curve_primvars: opts.curve_primvars.clone() })?;
+        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release, shutter: opts.shutter, camera: opts.camera.clone(), working_space: opts.working_space, curve_primvars: opts.curve_primvars.clone(), keep_scene: opts.live })?;
         log(&format!(
             "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
             imp.nodes.len().saturating_sub(1),
@@ -111,6 +116,7 @@ impl Session {
         let mut slot_networks = Vec::with_capacity(materials.capacity());
         // Motion blur: moving objects (by id) and instances (by index)
         let mut motion = rray_render::geom::SceneMotion::default();
+        let chunk_paths: Vec<String> = if opts.live { imp.chunks.iter().map(|c| imp.nodes.get(c.node).map_or(String::new(), |n| n.path.clone())).collect() } else { Vec::new() };
         for (i, c) in imp.chunks.into_iter().enumerate() {
             materials.push(imp.materials[c.material].1);
             slot_networks.push(networks[c.material].clone());
@@ -158,6 +164,8 @@ impl Session {
         let t_setup = t_setup0.elapsed();
         let moving = (motion.objects.len(), motion.instances.len());
         let n_objects = objects.len();
+        // Live: what rebuilding the top level needs, kept (the BLASes are shared)
+        let kept_build = opts.live.then(|| (objects.clone(), instancing.clone(), motion.clone(), link_maps.clone()));
         let mut scene = if moving == (0, 0) { Scene::build(objects, instancing) } else { Scene::build_motion(objects, instancing, Some(&motion)) };
         if !links.is_empty() {
             let mut objects = links.objects.clone();
@@ -187,6 +195,20 @@ impl Session {
             _ => None,
         };
 
+        let live = match (kept_build, imp.kept.take()) {
+            (Some((objects, instancing, motion, link_maps)), Some(kept)) => Some(crate::live::Live::new(
+                kept,
+                imp.time.unwrap_or(0.0),
+                objects,
+                chunk_paths,
+                instancing,
+                motion,
+                links.clone(),
+                link_maps,
+                imp.lights.clone(),
+            )),
+            _ => None,
+        };
         let mut lights = LightSet::new(&imp.lights);
         if let Some(l) = Arc::get_mut(&mut lights) {
             l.env_light_link = links.dome_light;
@@ -237,6 +259,7 @@ impl Session {
             warnings,
             time: imp.time,
             load_time: t0.elapsed(),
+            live,
         })
     }
 

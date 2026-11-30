@@ -1,0 +1,82 @@
+//! Live edits give the image a load of the edited scene gives.
+
+use rray_render::render::RenderSettings;
+use rray_usd::session::{Session, SessionOptions};
+use rray_usd::{LiveEdit, LiveValue};
+
+/// A floor, a ball at `ball` (x), a mesh box, a sphere light of `intensity`.
+fn scene(ball: f64, intensity: f64, box_visible: bool) -> String {
+    format!(
+        r#"#usda 1.0
+(upAxis = "Y")
+def Camera "cam" {{ double3 xformOp:translate = (0, 2, 8)
+ uniform token[] xformOpOrder = ["xformOp:translate"] }}
+def Xform "set" {{
+ def Mesh "floor" {{ int[] faceVertexCounts=[4] int[] faceVertexIndices=[0,1,2,3]
+  point3f[] points=[(-6,0,6),(6,0,6),(6,0,-6),(-6,0,-6)] }}
+ def Sphere "ball" {{ double radius = 0.8
+  double3 xformOp:translate = ({ball}, 0.8, 0)
+  uniform token[] xformOpOrder = ["xformOp:translate"] }}
+ def Mesh "box" {{ int[] faceVertexCounts=[4] int[] faceVertexIndices=[0,1,2,3]
+  point3f[] points=[(1,0,-1),(2.5,0,-1),(2.5,1.5,-1),(1,1.5,-1)]
+  token visibility = "{vis}" }}
+}}
+def SphereLight "key" {{
+ float inputs:intensity = {intensity}
+ float inputs:radius = 0.3
+ double3 xformOp:translate = (0, 5, 2)
+ uniform token[] xformOpOrder = ["xformOp:translate"]
+}}
+"#,
+        vis = if box_visible { "inherited" } else { "invisible" }
+    )
+}
+
+fn load(text: &str, name: &str, live: bool) -> Session {
+    let dir = std::env::temp_dir().join(format!("rray-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(name);
+    std::fs::write(&file, text).unwrap();
+    Session::load_usd(&file, &SessionOptions { live, ..Default::default() }, &mut |_| {}).expect("loads")
+}
+
+fn render(s: &Session) -> Vec<f32> {
+    let (w, h) = (48, 32);
+    let mut settings = s.settings_for(RenderSettings::default());
+    settings.spp = 4;
+    let view = rray_usd::view_from_usd(s.camera(None).expect("a camera"), w, h);
+    s.render(view, None, w, h, &settings, Some(2), &mut |_| {}).expect("renders").linear
+}
+
+fn differs(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn edits_match_a_load_of_the_edited_scene() {
+    let mut live = load(&scene(-1.5, 40.0, true), "before.usda", true);
+    assert!(live.is_live());
+    let translate = |x: f64| [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [x, 0.8, 0.0, 1.0]];
+    let edits = vec![
+        LiveEdit::Transform { path: "/set/ball".into(), rows: translate(0.5) },
+        LiveEdit::Attributes { path: "/key".into(), values: vec![("inputs:intensity".into(), LiveValue::Float(90.0))] },
+        LiveEdit::Visible { path: "/set/box".into(), visible: false },
+    ];
+    assert_eq!(live.apply(&edits), Ok(true));
+    let loaded = load(&scene(0.5, 90.0, false), "after.usda", false);
+    let (a, b) = (render(&live), render(&loaded));
+    let d = differs(&a, &b);
+    assert!(d < 1e-3, "live and loaded differ by {d}");
+    // And the edits did something
+    let before = render(&load(&scene(-1.5, 40.0, true), "again.usda", false));
+    assert!(differs(&before, &a) > 0.05);
+}
+
+#[test]
+fn what_it_cannot_take_asks_for_a_load() {
+    let mut live = load(&scene(0.0, 40.0, true), "cannot.usda", true);
+    assert_eq!(live.apply(&[LiveEdit::Attributes { path: "/set/ball".into(), values: vec![] }]), Ok(false));
+    assert_eq!(live.apply(&[LiveEdit::Transform { path: "/nowhere".into(), rows: [[0.0; 4]; 4] }]), Ok(false));
+    let mut not_live = load(&scene(0.0, 40.0, true), "not.usda", false);
+    assert_eq!(not_live.apply(&[LiveEdit::Settings(vec![])]), Ok(false));
+}

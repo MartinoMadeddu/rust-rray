@@ -418,6 +418,8 @@ fn main() -> ExitCode {
         camera: args.camera.clone().filter(|c| c.starts_with('/')),
         working_space: args.working_space,
         curve_primvars: args.curve_primvars.clone(),
+        // Writes a file: no live edits, nothing kept
+        live: false,
     };
     let session = match Session::load_usd(&input, &opts, &mut log) {
         Ok(s) => s,

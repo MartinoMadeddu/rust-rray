@@ -192,6 +192,8 @@ pub struct UsdImport {
     pub meters_per_unit: Option<f64>,
     pub time_range: Option<(f64, f64)>,
     pub time: Option<f64>,
+    /// The scene layer, kept when `UsdOptions::keep_scene` asked
+    pub kept: Option<KeptScene>,
 }
 
 /// Which dome-space axis the latlong map's pole is mapped to.
@@ -251,6 +253,18 @@ pub struct UsdOptions {
     /// Curve / points primvars to capture: `None` = all, `Some(prefix)` = the standard
     /// ones plus those named `prefix…` (default `user:`)
     pub curve_primvars: Option<String>,
+    /// Keep the scene layer after building (`UsdImport::kept`), for live edits
+    /// (interactive sessions; it holds the geometry once more)
+    pub keep_scene: bool,
+}
+
+/// The scene layer kept after loading, and what live edits need with it.
+pub struct KeptScene {
+    pub scene: rray_scene::Scene,
+    /// Up-axis rotation into the renderer's Y-up world
+    pub root: M4,
+    /// Linear Rec.709 → the working space
+    pub to_working: [[f32; 3]; 3],
 }
 
 impl Default for UsdOptions {
@@ -267,6 +281,7 @@ impl Default for UsdOptions {
             camera: None,
             working_space: rray_color::ColorSpace::AcesCg,
             curve_primvars: Some(crate::to_scene::CURVE_PRIMVAR_PREFIX.to_string()),
+            keep_scene: false,
         }
     }
 }

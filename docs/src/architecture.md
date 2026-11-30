@@ -358,6 +358,29 @@ Why not keep hidden things in the top-level BVH so that every toggle is instant:
 costs about 200 bytes there (record, transforms, box, BVH nodes), so hiding most of the Moana
 island's 40M instances would keep ~4 GB around for nothing.
 
+## Live edits (phase 3b)
+
+An interactive session (`SessionOptions::live`: XMS | Imago's IPR) keeps the scene layer after
+loading, with what the top level is built from (the plain objects, the USD instances, motion and
+link data) and the lights as built, and takes edits in memory (`Session::apply`, `LiveEdit`), as
+Arnold's IPR does. The scene layer is updated first, then only what the edit touches:
+
+| Edit | Rebuilt |
+|---|---|
+| Transform of a prim with geometry | its objects placed anew (by the change of the prim's world); the top-level BVH around the same BLASes |
+| Transform of a light or camera | the light set; the camera |
+| Visible (a prim, a group's subtree) | the top level without the hidden objects; the light set |
+| A light's attributes (`inputs:intensity`, `color`, `radius`, shaping, …); the dome's intensity | the light set; the environment's scale |
+| RenderSettings (`resolution`, `rray:*`) | the settings |
+
+Anything else answers "load again" (`Ok(false)`): instances and prims under instancers, prims
+that move during the shutter, shaders, points and primvars (next), a camera relationship or
+motion blur turned on or off. Edits are checked before any is applied, so none is half done.
+The render data stays immutable while rendering: an edit builds new `Arc`s, swapped in for the
+next render. Command-line renders don't keep the scene (it holds the geometry once more).
+`crates/rray-usd/tests/live.rs` checks that edits give the image a load of the edited scene
+gives.
+
 ## Override-layer export (phase 3d)
 
 `rray_usd::export` writes a `.usda` layer that sublayers the source stage (relative path when

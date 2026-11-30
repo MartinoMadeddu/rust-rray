@@ -18,6 +18,7 @@ thread_local! {
 pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let t0 = Instant::now();
     let release = opts.release;
+    let opts_keep_scene = opts.keep_scene;
     let path_str = path.to_str().ok_or("USD path is not valid UTF-8")?;
     let stage = Stage::open(path_str).map_err(|e| format!("Failed to open stage: {e}"))?;
     let t_open = t0.elapsed();
@@ -476,10 +477,12 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         meters_per_unit,
         time_range,
         time,
+        kept: None,
     };
     // Teardown of the import context and the composed stage, timed: on huge stages
     // freeing millions of small allocations can take a long time
     let t_ctx = Instant::now();
+    let (keep_scene, to_working) = (opts_keep_scene, ctx.to_working);
     let how = match release {
         StageRelease::Keep => {
             // Headless: the process exits soon; skip freeing the stage. The scene layer
@@ -491,7 +494,11 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             std::mem::forget(ctx);
             std::mem::forget(stage);
             if let Some(t) = scene_layer {
-                std::thread::spawn(move || drop(t));
+                if keep_scene {
+                    result.kept = Some(KeptScene { scene: t.scene, root, to_working });
+                } else {
+                    std::thread::spawn(move || drop(t));
+                }
             }
             "kept until exit"
         }
@@ -502,7 +509,11 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             PARKED.with(|p| p.borrow_mut().push(stage));
             // The scene layer is plain data: free it on another thread
             if let Some(t) = scene_layer {
-                std::thread::spawn(move || drop(t));
+                if keep_scene {
+                    result.kept = Some(KeptScene { scene: t.scene, root, to_working });
+                } else {
+                    std::thread::spawn(move || drop(t));
+                }
             }
             "freed when the loading thread ends"
         }
