@@ -194,6 +194,22 @@ pub struct UsdImport {
     pub time: Option<f64>,
     /// The scene layer, kept when `UsdOptions::keep_scene` asked
     pub kept: Option<KeptScene>,
+    /// With it: how to build each plain mesh again (live edits)
+    pub live_meshes: Vec<LiveMesh>,
+    /// With it: each `materials` entry's key (`mat:<path>` for a bound one)
+    pub material_keys: Vec<String>,
+}
+
+/// A plain mesh as a live edit builds it again: its prim, subdivision level,
+/// shadow opacity, and which chunk each of its buckets (subsets, then the
+/// rest) went into.
+#[derive(Clone, Debug)]
+pub struct LiveMesh {
+    pub path: String,
+    pub level: u32,
+    pub opaque: Option<bool>,
+    /// (bucket, chunk index in `UsdImport::chunks`)
+    pub chunks: Vec<(u32, usize)>,
 }
 
 /// Which dome-space axis the latlong map's pole is mapped to.

@@ -129,6 +129,80 @@ pub(crate) fn take_curve_payloads(sc: &mut rs::Scene) -> crate::HashMap<rs::Path
     out
 }
 
+/// A scene-layer mesh as the builder's input, at `t` with these `points` (and
+/// motion keys); its material keys left empty (the load fills them). None when
+/// it has nothing to draw. Shared by the load and by live edits.
+pub(crate) fn mesh_input(m: &rs::Mesh, t: f64, points: Vec<[f32; 3]>, motion: Option<(Vec<f32>, Vec<Vec<[f32; 3]>>)>) -> Option<MeshInput> {
+    let counts: Vec<i64> = m.face_vertex_counts.iter().map(|&c| c as i64).collect();
+    let indices: Vec<i64> = m.face_vertex_indices.iter().map(|&i| i as i64).collect();
+    if points.is_empty() || indices.is_empty() || counts.is_empty() {
+        return None;
+    }
+    let (n_points, n_fv, n_faces) = (points.len(), indices.len(), counts.len());
+    let holes = m.hole_indices.iter().map(|&i| i as usize).collect();
+    let authored = m.normals.as_ref().and_then(|pv| {
+        let (dims, v) = indexed(pv, t)?;
+        if dims != 3 {
+            return None;
+        }
+        let vals: Vec<[f32; 3]> = v.iter().map(|x| [x[0], x[1], x[2]]).collect();
+        let i = normals_interp(interp_token(pv.interpolation), vals.len(), n_points, n_fv, n_faces)?;
+        Some((vals, i))
+    });
+    let uvs = TEXCOORD_NAMES.iter().find_map(|name| {
+        let pv = find(&m.primvars, name)?;
+        let (dims, v) = indexed(pv, t)?;
+        if dims != 2 {
+            return None;
+        }
+        let vals: Vec<[f32; 2]> = v.iter().map(|x| [x[0], x[1]]).collect();
+        let i = texcoord_interp(interp_token(pv.interpolation), vals.len(), n_points, n_fv, n_faces)?;
+        Some((vals, i))
+    });
+    let mut primvars = Vec::new();
+    for pv in &m.primvars {
+        if PRIMVAR_SKIP.contains(&pv.name.as_str()) {
+            continue;
+        }
+        let Some((dims, values)) = indexed(pv, t) else { continue };
+        if let Some(interp) = primvar_interp(interp_token(pv.interpolation), values.len(), n_points, n_fv, n_faces) {
+            primvars.push(MeshPrimvar { name: pv.name.clone(), dims: dims.clamp(1, 4), values, interp });
+        }
+    }
+    let sd = &m.subdivision;
+    let tagged = sd.is_tagged();
+    let as_i64 = |v: &[u32]| v.iter().map(|&x| x as i64).collect::<Vec<i64>>();
+    let tags = if tagged {
+        tags_from(&as_i64(&sd.crease_indices), &as_i64(&sd.crease_lengths), &sd.crease_sharpnesses, &as_i64(&sd.corner_indices), &sd.corner_sharpnesses)
+    } else {
+        Tags::default()
+    };
+    // Subsets with a material, in order: each a bucket of its own
+    let subsets = m
+        .subsets
+        .iter()
+        .filter(|s| s.material_binding.is_some() && !s.faces.is_empty())
+        .map(|s| (s.faces.iter().map(|&f| f as usize).collect(), String::new()))
+        .collect();
+    Some(MeshInput {
+        points,
+        counts,
+        indices,
+        holes,
+        left_handed: m.left_handed,
+        authored,
+        uvs,
+        primvars,
+        scheme: sd.scheme.clone(),
+        authored_level: if tagged { sd.level } else { None },
+        boundary: sd.interpolate_boundary.clone(),
+        tags,
+        base_key: None,
+        subsets,
+        motion,
+    })
+}
+
 fn find<'a>(pvs: &'a [rs::Primvar], name: &str) -> Option<&'a rs::Primvar> {
     pvs.iter().find(|p| p.name == name)
 }
@@ -323,78 +397,15 @@ impl<'s> Ctx<'s> {
                 None => return,
             },
         };
-        let counts: Vec<i64> = m.face_vertex_counts.iter().map(|&c| c as i64).collect();
-        let indices: Vec<i64> = m.face_vertex_indices.iter().map(|&i| i as i64).collect();
-        if points.is_empty() || indices.is_empty() || counts.is_empty() {
+        let Some(mut input) = mesh_input(m, t, points, motion) else {
             self.t_mesh += t0.elapsed();
             return;
-        }
-        let (n_points, n_fv, n_faces) = (points.len(), indices.len(), counts.len());
-        let holes = m.hole_indices.iter().map(|&i| i as usize).collect();
-        let authored = m.normals.as_ref().and_then(|pv| {
-            let (dims, v) = indexed(pv, t)?;
-            if dims != 3 {
-                return None;
-            }
-            let vals: Vec<[f32; 3]> = v.iter().map(|x| [x[0], x[1], x[2]]).collect();
-            let i = normals_interp(interp_token(pv.interpolation), vals.len(), n_points, n_fv, n_faces)?;
-            Some((vals, i))
-        });
-        let uvs = TEXCOORD_NAMES.iter().find_map(|name| {
-            let pv = find(&m.primvars, name)?;
-            let (dims, v) = indexed(pv, t)?;
-            if dims != 2 {
-                return None;
-            }
-            let vals: Vec<[f32; 2]> = v.iter().map(|x| [x[0], x[1]]).collect();
-            let i = texcoord_interp(interp_token(pv.interpolation), vals.len(), n_points, n_fv, n_faces)?;
-            Some((vals, i))
-        });
-        let mut primvars = Vec::new();
-        for pv in &m.primvars {
-            if PRIMVAR_SKIP.contains(&pv.name.as_str()) {
-                continue;
-            }
-            let Some((dims, values)) = indexed(pv, t) else { continue };
-            if let Some(interp) = primvar_interp(interp_token(pv.interpolation), values.len(), n_points, n_fv, n_faces) {
-                primvars.push(MeshPrimvar { name: pv.name.clone(), dims: dims.clamp(1, 4), values, interp });
-            }
-        }
-        let sd = &m.subdivision;
-        let tagged = sd.is_tagged();
-        let as_i64 = |v: &[u32]| v.iter().map(|&x| x as i64).collect::<Vec<i64>>();
-        let tags = if tagged {
-            tags_from(&as_i64(&sd.crease_indices), &as_i64(&sd.crease_lengths), &sd.crease_sharpnesses, &as_i64(&sd.corner_indices), &sd.corner_sharpnesses)
-        } else {
-            Tags::default()
         };
-        let base_key = self.surface_key_scene(&m.primvars, t, inh);
-        let mut subsets = Vec::new();
-        for s in &m.subsets {
-            let Some(mat) = &s.material_binding else { continue };
-            if s.faces.is_empty() {
-                continue;
-            }
-            let key = self.material_key(mat.as_str());
-            subsets.push((s.faces.iter().map(|&f| f as usize).collect(), key));
+        input.base_key = self.surface_key_scene(&m.primvars, t, inh);
+        let keys: Vec<String> = m.subsets.iter().filter_map(|s| s.material_binding.as_ref().filter(|_| !s.faces.is_empty())).map(|mat| self.material_key(mat.as_str())).collect();
+        for (s, k) in input.subsets.iter_mut().zip(keys) {
+            s.1 = k;
         }
-        let input = MeshInput {
-            points,
-            counts,
-            indices,
-            holes,
-            left_handed: m.left_handed,
-            authored,
-            uvs,
-            primvars,
-            scheme: sd.scheme.clone(),
-            authored_level: if tagged { sd.level } else { None },
-            boundary: sd.interpolate_boundary.clone(),
-            tags,
-            base_key,
-            subsets,
-            motion,
-        };
         self.emit_mesh(input, world, inh, out);
         self.t_mesh += t0.elapsed();
     }

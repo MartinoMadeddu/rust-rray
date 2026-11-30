@@ -64,7 +64,7 @@ pub mod export;
 mod xform;
 
 pub use camera::{apply_render_settings, filter_token, sampler_token, view_from_usd, RRAY_SETTINGS};
-pub use live::{LiveEdit, LiveValue};
+pub use live::{LiveEdit, LiveInterp, LivePrimvar, LiveValue, LiveValues};
 pub use stage::load;
 pub use to_scene::{translate as translate_to_scene, SceneOptions, Translated, CURVE_PRIMVAR_PREFIX};
 pub use types::*;
@@ -212,6 +212,10 @@ struct Ctx<'s> {
     /// Scene-layer import: prototypes asked for that the scene layer doesn't hold
     missing_protos: usize,
     lights: Vec<LightDesc>,
+    /// Live edits: keep what rebuilding a mesh needs
+    keep_live: bool,
+    /// Per plain mesh built: (its job, its node, subdivision level, shadow opacity)
+    live_meshes: Vec<(u32, usize, u32, Option<bool>)>,
     /// Per light (as `lights`), then the dome's: its light and shadow links
     light_links: Vec<(Option<rray_scene::Collection>, Option<rray_scene::Collection>)>,
     dome_links: (Option<rray_scene::Collection>, Option<rray_scene::Collection>),

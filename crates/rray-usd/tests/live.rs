@@ -6,6 +6,11 @@ use rray_usd::{LiveEdit, LiveValue};
 
 /// A floor, a ball at `ball` (x), a mesh box, a sphere light of `intensity`.
 fn scene(ball: f64, intensity: f64, box_visible: bool) -> String {
+    scene_with(ball, intensity, box_visible, 0.0)
+}
+
+/// The same, the floor at height `floor`.
+fn scene_with(ball: f64, intensity: f64, box_visible: bool, floor: f64) -> String {
     format!(
         r#"#usda 1.0
 (upAxis = "Y")
@@ -13,7 +18,7 @@ def Camera "cam" {{ double3 xformOp:translate = (0, 2, 8)
  uniform token[] xformOpOrder = ["xformOp:translate"] }}
 def Xform "set" {{
  def Mesh "floor" {{ int[] faceVertexCounts=[4] int[] faceVertexIndices=[0,1,2,3]
-  point3f[] points=[(-6,0,6),(6,0,6),(6,0,-6),(-6,0,-6)] }}
+  point3f[] points=[(-6,{floor},6),(6,{floor},6),(6,{floor},-6),(-6,{floor},-6)] }}
  def Sphere "ball" {{ double radius = 0.8
   double3 xformOp:translate = ({ball}, 0.8, 0)
   uniform token[] xformOpOrder = ["xformOp:translate"] }}
@@ -79,4 +84,69 @@ fn what_it_cannot_take_asks_for_a_load() {
     assert_eq!(live.apply(&[LiveEdit::Transform { path: "/nowhere".into(), rows: [[0.0; 4]; 4] }]), Ok(false));
     let mut not_live = load(&scene(0.0, 40.0, true), "not.usda", false);
     assert_eq!(not_live.apply(&[LiveEdit::Settings(vec![])]), Ok(false));
+}
+
+#[test]
+fn a_mesh_s_points_and_primvars_are_built_again() {
+    let mut live = load(&scene(0.0, 40.0, true), "points.usda", true);
+    let raised = std::sync::Arc::new(vec![[-6.0, 0.4, 6.0], [6.0, 0.4, 6.0], [6.0, 0.4, -6.0], [-6.0, 0.4, -6.0]]);
+    assert_eq!(live.apply(&[LiveEdit::Points { path: "/set/floor".into(), points: raised }]), Ok(true));
+    let loaded = load(&scene_with(0.0, 40.0, true, 0.4), "points_after.usda", false);
+    let d = differs(&render(&live), &render(&loaded));
+    assert!(d < 1e-3, "live and loaded differ by {d}");
+    // A primvar of the renderer's user data: taken, the mesh built again
+    let pv = rray_usd::LivePrimvar {
+        name: "weight".into(),
+        interpolation: rray_usd::LiveInterp::Vertex,
+        values: rray_usd::LiveValues::Float(std::sync::Arc::new(vec![0.0, 0.5, 1.0, 0.5])),
+    };
+    assert_eq!(live.apply(&[LiveEdit::Primvars { path: "/set/floor".into(), primvars: vec![pv] }]), Ok(true));
+    // A sphere is not a mesh it can build again
+    let pts = std::sync::Arc::new(vec![[0.0; 3]]);
+    assert_eq!(live.apply(&[LiveEdit::Points { path: "/set/ball".into(), points: pts }]), Ok(false));
+}
+
+/// A ball bound to a UsdPreviewSurface of `color`.
+fn material_scene(color: (f32, f32, f32)) -> String {
+    format!(
+        r#"#usda 1.0
+(upAxis = "Y")
+def Camera "cam" {{ double3 xformOp:translate = (0, 1, 6)
+ uniform token[] xformOpOrder = ["xformOp:translate"] }}
+def Sphere "ball" ( prepend apiSchemas = ["MaterialBindingAPI"] ) {{ double radius = 1
+ double3 xformOp:translate = (0, 1, 0)
+ uniform token[] xformOpOrder = ["xformOp:translate"]
+ rel material:binding = </mtl/red> }}
+def Scope "mtl" {{
+ def Material "red" {{
+  token outputs:surface.connect = </mtl/red/surface.outputs:surface>
+  def Shader "surface" {{
+   uniform token info:id = "UsdPreviewSurface"
+   color3f inputs:diffuseColor = ({r}, {g}, {b})
+   float inputs:roughness = 0.5
+   token outputs:surface
+  }}
+ }}
+}}
+def SphereLight "key" {{ float inputs:intensity = 40
+ double3 xformOp:translate = (2, 4, 3)
+ uniform token[] xformOpOrder = ["xformOp:translate"] }}
+"#,
+        r = color.0,
+        g = color.1,
+        b = color.2
+    )
+}
+
+#[test]
+fn a_shader_input_compiles_its_material_again() {
+    let mut live = load(&material_scene((0.8, 0.1, 0.1)), "mat.usda", true);
+    let edit = LiveEdit::Attributes { path: "/mtl/red/surface".into(), values: vec![("inputs:diffuseColor".into(), LiveValue::Floats(vec![0.1, 0.2, 0.8]))] };
+    assert_eq!(live.apply(&[edit]), Ok(true));
+    let loaded = load(&material_scene((0.1, 0.2, 0.8)), "mat_after.usda", false);
+    let d = differs(&render(&live), &render(&loaded));
+    assert!(d < 1e-3, "live and loaded differ by {d}");
+    // An input it doesn't have (a connection to make): load again
+    let new = LiveEdit::Attributes { path: "/mtl/red/surface".into(), values: vec![("inputs:clearcoat".into(), LiveValue::Float(1.0))] };
+    assert_eq!(live.apply(&[new]), Ok(false));
 }

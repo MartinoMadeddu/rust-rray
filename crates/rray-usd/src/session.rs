@@ -106,7 +106,8 @@ impl Session {
 
         // Textures: everything the networks reference, once each, in parallel
         let t_tex0 = Instant::now();
-        let networks = resolve_textures(std::mem::take(&mut imp.networks), &mut warnings, log);
+        let mut textures = HashMap::new();
+        let networks = resolve_textures(std::mem::take(&mut imp.networks), &mut textures, &mut warnings, log);
         let t_tex = t_tex0.elapsed();
         let t_setup0 = Instant::now();
 
@@ -116,6 +117,7 @@ impl Session {
         let mut slot_networks = Vec::with_capacity(materials.capacity());
         // Motion blur: moving objects (by id) and instances (by index)
         let mut motion = rray_render::geom::SceneMotion::default();
+        let object_materials: Vec<usize> = if opts.live { imp.chunks.iter().map(|c| c.material).collect() } else { Vec::new() };
         let chunk_paths: Vec<String> = if opts.live { imp.chunks.iter().map(|c| imp.nodes.get(c.node).map_or(String::new(), |n| n.path.clone())).collect() } else { Vec::new() };
         for (i, c) in imp.chunks.into_iter().enumerate() {
             materials.push(imp.materials[c.material].1);
@@ -206,6 +208,14 @@ impl Session {
                 links.clone(),
                 link_maps,
                 imp.lights.clone(),
+                std::mem::take(&mut imp.live_meshes),
+                crate::live::Materials {
+                    keys: std::mem::take(&mut imp.material_keys),
+                    objects: object_materials,
+                    textures,
+                    layer: path.to_path_buf(),
+                    working_space: opts.working_space,
+                },
             )),
             _ => None,
         };
@@ -339,37 +349,44 @@ impl Session {
 }
 
 /// Load every texture referenced by the networks and attach them.
-fn resolve_textures(
+/// `networks` with their textures, loaded once each, in parallel; `loaded`
+/// holds what is already loaded and gets what is loaded now (live edits keep it).
+pub(crate) fn resolve_textures(
     networks: Vec<Option<Arc<ShadingNetwork>>>,
+    loaded: &mut HashMap<TextureKey, Arc<rray_render::texturing::Texture>>,
     warnings: &mut Vec<String>,
     log: &mut dyn FnMut(&str),
 ) -> Vec<Option<Arc<ShadingNetwork>>> {
     let mut seen = HashSet::new();
     let mut keys: Vec<TextureKey> = Vec::new();
+    let mut any = false;
     for net in networks.iter().flatten() {
         for k in net.texture_keys() {
-            if seen.insert(k.clone()) {
+            any = true;
+            if !loaded.contains_key(&k) && seen.insert(k.clone()) {
                 keys.push(k);
             }
         }
     }
-    if keys.is_empty() {
+    if !any {
         return networks;
     }
-    let t0 = Instant::now();
-    let results = texturing::load_all(&keys);
-    let mut loaded = HashMap::new();
-    let mut bytes = 0usize;
-    for (k, r) in keys.into_iter().zip(results) {
-        match r {
-            Ok(t) => {
-                bytes += t.bytes();
-                loaded.insert(k, t);
+    if !keys.is_empty() {
+        let t0 = Instant::now();
+        let results = texturing::load_all(&keys);
+        let mut bytes = 0usize;
+        let n = keys.len();
+        for (k, r) in keys.into_iter().zip(results) {
+            match r {
+                Ok(t) => {
+                    bytes += t.bytes();
+                    loaded.insert(k, t);
+                }
+                Err(e) => warnings.push(format!("Texture: {e}")),
             }
-            Err(e) => warnings.push(format!("Texture: {e}")),
         }
+        log(&format!("Textures: {n} loaded ({:.0} MB) in {:.0} ms", bytes as f64 / 1048576.0, t0.elapsed().as_secs_f64() * 1000.0));
     }
-    log(&format!("Textures: {} loaded ({:.0} MB) in {:.0} ms", loaded.len(), bytes as f64 / 1048576.0, t0.elapsed().as_secs_f64() * 1000.0));
     networks
         .into_iter()
         .map(|n| {

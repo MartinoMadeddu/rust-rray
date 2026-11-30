@@ -372,10 +372,12 @@ Arnold's IPR does. The scene layer is updated first, then only what the edit tou
 | Visible (a prim, a group's subtree) | the top level without the hidden objects; the light set |
 | A light's attributes (`inputs:intensity`, `color`, `radius`, shaping, …); the dome's intensity | the light set; the environment's scale |
 | RenderSettings (`resolution`, `rray:*`) | the settings |
+| A mesh's points, point keys (deformation blur), primvars | that mesh built again from the scene layer (`mesh_input`, `mesh_job`: subdivision, normals, subsets as at load), its chunks' BLASes replaced; the top level |
+| A shader's inputs (values, not connections) | its material compiled again from the scene layer (an import context over an empty stage); textures already loaded reused; every slot using it replaced |
 
 Anything else answers "load again" (`Ok(false)`): instances and prims under instancers, prims
-that move during the shutter, shaders, points and primvars (next), a camera relationship or
-motion blur turned on or off. Edits are checked before any is applied, so none is half done.
+that move during the shutter, curves' and points' data, `displayColor` (it picks a material), a
+connection or a new input on a shader, a camera relationship or motion blur turned on or off. Edits are checked before any is applied, so none is half done.
 The render data stays immutable while rendering: an edit builds new `Arc`s, swapped in for the
 next render. Command-line renders don't keep the scene (it holds the geometry once more).
 `crates/rray-usd/tests/live.rs` checks that edits give the image a load of the edited scene

@@ -57,69 +57,7 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     let t_drain = Instant::now();
     let curve_payloads = scene_layer.as_mut().map(|t| crate::from_scene::take_curve_payloads(&mut t.scene)).unwrap_or_default();
     let (moved_curves, drain_s) = (curve_payloads.len(), t_drain.elapsed().as_secs_f64());
-    let mut ctx = Ctx {
-        stage: &stage,
-        scene: scene_layer.as_ref().map(|t| &t.scene),
-        t_attr: std::cell::Cell::new(std::time::Duration::ZERO),
-        t_mesh: std::time::Duration::ZERO,
-        t_mesh_build: std::time::Duration::ZERO,
-        t_mesh_build_in_walk: std::time::Duration::ZERO,
-        t_curve_read: std::time::Duration::ZERO,
-        t_curve_fill: std::time::Duration::ZERO,
-        time,
-        root,
-        base_dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
-        materials: HashMap::default(),
-        material_sources: HashMap::default(),
-        proto_cache: HashMap::default(),
-        proto_geoms: Vec::new(),
-        mesh_queue: Vec::new(),
-        mesh_queue_bytes: 0,
-        next_mesh_job: 0,
-        mesh_parts: Vec::new(),
-        proto_names: Vec::new(),
-        bindings: Vec::new(),
-        remap_cache: HashMap::default(),
-        tree: vec![UsdNode {
-            name: "/".into(),
-            path: "/".into(),
-            type_name: String::new(),
-            parent: None,
-            children: Vec::new(),
-            flags: NodeFlags::default(),
-        }],
-        cur_node: 0,
-        cur_motion: None,
-        nodes_capped: false,
-        proto_depth: 0,
-        shutter,
-        working: opts.working_space,
-        curve_payloads,
-        to_working: rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, opts.working_space)),
-        missing_protos: 0,
-        lights: Vec::new(),
-        light_links: Vec::new(),
-        dome_links: (None, None),
-        cameras: Vec::new(),
-        dome: None,
-        render_settings: None,
-        render_settings_path: stage.stage_metadata("renderSettingsPrimPath").ok().flatten().and_then(|v| tok(&v)),
-        stats: UsdStats::default(),
-        skipped: HashMap::default(),
-        textured_inputs: 0,
-        networks: HashMap::default(),
-        unsupported_nodes: HashMap::default(),
-        mtlx_refs: scan_mtlx_references(path),
-        mtlx_docs: HashMap::default(),
-        skel_warned: false,
-        emitted: 0,
-        max_triangles: opts.max_triangles,
-        subdiv_max: opts.subdiv_max_level.min(6),
-        import_curves: opts.import_curves,
-        dome_pole: opts.dome_pole,
-        aborted: false,
-        warnings: Vec::new(),
-    };
+    let mut ctx = new_ctx(&stage, scene_layer.as_ref().map(|t| &t.scene), path, &opts, time, root, shutter, curve_payloads);
 
     let mut emit = Emit::default();
     let t_walk0 = Instant::now();
@@ -150,9 +88,19 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     // Build the meshes still queued (in parallel), then swap every placeholder for its
     // finished part, in traversal order
     ctx.flush_meshes(false);
+    // (Live edits: each batch's mesh job and bucket)
+    let mut batch_jobs: Vec<Option<(u32, u32)>> = Vec::new();
     let batches: Vec<(Option<String>, Part, usize, Option<[f32; 12]>, Option<Arc<MotionKeys>>)> = std::mem::take(&mut emit.batches)
         .into_iter()
-        .map(|b| (b.key, ctx.resolve_part(b.part), b.node, b.xform, b.motion))
+        .map(|b| {
+            if ctx.keep_live {
+                batch_jobs.push(match b.part {
+                    PartSrc::Pending { job, bucket } => Some((job, bucket)),
+                    PartSrc::Ready(_) => None,
+                });
+            }
+            (b.key, ctx.resolve_part(b.part), b.node, b.xform, b.motion)
+        })
         .collect();
     let proto_geoms: Vec<Vec<Part>> = std::mem::take(&mut ctx.proto_geoms)
         .into_iter()
@@ -220,10 +168,13 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         materials.len() - 1
     };
     let mut chunk_parts: Vec<(usize, usize, Part, Option<[f32; 12]>, Option<Arc<MotionKeys>>)> = Vec::new();
-    for (key, part, node, xform, motion) in batches {
+    // Live edits: per mesh job, (bucket, chunk) of each of its batches
+    let mut job_chunks: HashMap<u32, Vec<(u32, usize)>> = HashMap::default();
+    for (bi, (key, part, node, xform, motion)) in batches.into_iter().enumerate() {
         if part.is_empty() {
             continue;
         }
+        let src = batch_jobs.get(bi).copied().flatten();
         let key = key.unwrap_or_else(|| DEFAULT_KEY.to_string());
         let mi = material_of(&key);
         let ci = *chunk_index.entry((node, mi)).or_insert_with(|| {
@@ -232,7 +183,18 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
             chunk_parts.len() - 1
         });
         chunk_parts[ci].2.append(part);
+        if let Some((job, bucket)) = src {
+            job_chunks.entry(job).or_default().push((bucket, ci));
+        }
     }
+    // What a live edit needs to build each plain mesh again
+    let live_meshes: Vec<LiveMesh> = std::mem::take(&mut ctx.live_meshes)
+        .into_iter()
+        .filter_map(|(job, node, level, opaque)| {
+            let chunks = job_chunks.remove(&job)?;
+            Some(LiveMesh { path: ctx.tree.get(node)?.path.clone(), level, opaque, chunks })
+        })
+        .collect();
     let flat_triangles: usize = chunk_parts.iter().map(|c| c.2.tris.len()).sum();
 
     // Instances: keep references to non-empty prototypes, compact the bindings they use
@@ -452,6 +414,18 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
 
     // Light linking: the lights' collections as bits, each prim's as groups
     let links = crate::links::resolve(&mut ctx.lights, &ctx.light_links, &ctx.dome_links, &ctx.tree, &chunks, &bindings, &mut warnings);
+    // Live edits: each material table entry's key (`mat:<path>`, `color:…`)
+    let material_keys: Vec<String> = if opts_keep_scene {
+        let mut k = vec![String::new(); materials.len()];
+        for (key, &i) in &mat_index {
+            if let Some(slot) = k.get_mut(i) {
+                *slot = key.clone();
+            }
+        }
+        k
+    } else {
+        Vec::new()
+    };
     let mut result = UsdImport {
         links,
         name: path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -478,6 +452,8 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         time_range,
         time,
         kept: None,
+        live_meshes,
+        material_keys,
     };
     // Teardown of the import context and the composed stage, timed: on huge stages
     // freeing millions of small allocations can take a long time
@@ -524,6 +500,86 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         t0.elapsed().as_secs_f64()
     ));
     Ok(result)
+}
+
+/// An import context over `stage` and its scene layer (the load's, or a live
+/// edit's: an empty stage and the kept scene layer).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn new_ctx<'s>(
+    stage: &'s Stage,
+    scene: Option<&'s rray_scene::Scene>,
+    path: &Path,
+    opts: &UsdOptions,
+    time: Option<f64>,
+    root: M4,
+    shutter: (f64, f64),
+    curve_payloads: HashMap<rray_scene::Path, rray_scene::Curves>,
+) -> Ctx<'s> {
+    Ctx {
+        stage,
+        scene,
+        t_attr: std::cell::Cell::new(std::time::Duration::ZERO),
+        t_mesh: std::time::Duration::ZERO,
+        t_mesh_build: std::time::Duration::ZERO,
+        t_mesh_build_in_walk: std::time::Duration::ZERO,
+        t_curve_read: std::time::Duration::ZERO,
+        t_curve_fill: std::time::Duration::ZERO,
+        time,
+        root,
+        base_dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+        materials: HashMap::default(),
+        material_sources: HashMap::default(),
+        proto_cache: HashMap::default(),
+        proto_geoms: Vec::new(),
+        mesh_queue: Vec::new(),
+        mesh_queue_bytes: 0,
+        next_mesh_job: 0,
+        mesh_parts: Vec::new(),
+        proto_names: Vec::new(),
+        bindings: Vec::new(),
+        remap_cache: HashMap::default(),
+        tree: vec![UsdNode {
+            name: "/".into(),
+            path: "/".into(),
+            type_name: String::new(),
+            parent: None,
+            children: Vec::new(),
+            flags: NodeFlags::default(),
+        }],
+        cur_node: 0,
+        cur_motion: None,
+        nodes_capped: false,
+        proto_depth: 0,
+        shutter,
+        working: opts.working_space,
+        curve_payloads,
+        to_working: rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, opts.working_space)),
+        missing_protos: 0,
+        lights: Vec::new(),
+        keep_live: opts.keep_scene,
+        live_meshes: Vec::new(),
+        light_links: Vec::new(),
+        dome_links: (None, None),
+        cameras: Vec::new(),
+        dome: None,
+        render_settings: None,
+        render_settings_path: stage.stage_metadata("renderSettingsPrimPath").ok().flatten().and_then(|v| tok(&v)),
+        stats: UsdStats::default(),
+        skipped: HashMap::default(),
+        textured_inputs: 0,
+        networks: HashMap::default(),
+        unsupported_nodes: HashMap::default(),
+        mtlx_refs: scan_mtlx_references(path),
+        mtlx_docs: HashMap::default(),
+        skel_warned: false,
+        emitted: 0,
+        max_triangles: opts.max_triangles,
+        subdiv_max: opts.subdiv_max_level.min(6),
+        import_curves: opts.import_curves,
+        dome_pole: opts.dome_pole,
+        aborted: false,
+        warnings: Vec::new(),
+    }
 }
 
 impl<'s> Ctx<'s> {

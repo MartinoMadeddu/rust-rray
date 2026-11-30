@@ -9,9 +9,13 @@
 //! - **visibility**: the prim's objects and lights in or out;
 //! - a **light's attributes**: that light again, the light set again;
 //! - the **RenderSettings'** attributes;
+//! - a mesh's **points**, **point keys** (deformation blur) or **primvars**:
+//!   that mesh built again (its BLASes), then the top level;
+//! - a **shader's** inputs: its material compiled again (textures already
+//!   loaded are reused), every slot using it replaced.
 //!
-//! Anything else (a path it can't map, an instance, a shader, points), it
-//! answers "load again" ([`Session::apply`] returns false).
+//! Anything else (a path it can't map, an instance, a connection changed,
+//! curves' points), it answers "load again" ([`Session::apply`] returns false).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -19,6 +23,8 @@ use std::sync::Arc;
 use rray_render::geom::{Blas, InstancingInput, Scene, SceneMotion};
 use rray_render::lights::{LightDesc, LightSet};
 use rray_scene as rs;
+
+use rray_render::texturing::TextureKey;
 
 use crate::links::Links;
 use crate::session::Session;
@@ -87,6 +93,36 @@ pub enum LiveEdit {
     Attributes { path: String, values: Vec<(String, LiveValue)> },
     /// The RenderSettings' attributes (`resolution`, `rray:samplesPerPixel`).
     Settings(Vec<(String, LiveValue)>),
+    /// A mesh's points, as many as it had.
+    Points { path: String, points: Arc<Vec<[f32; 3]>> },
+    /// A mesh's points over the shutter: keys evenly from open to close.
+    PointKeys { path: String, keys: Vec<Arc<Vec<[f32; 3]>>> },
+    /// A mesh's primvars, set (added, or replacing one of the same name).
+    Primvars { path: String, primvars: Vec<LivePrimvar> },
+}
+
+/// A primvar a live edit sets: its values, one per point, face or face corner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LivePrimvar {
+    pub name: String,
+    pub interpolation: LiveInterp,
+    pub values: LiveValues,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveInterp {
+    Vertex,
+    Uniform,
+    FaceVarying,
+    Constant,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LiveValues {
+    Int(Arc<Vec<i32>>),
+    Float(Arc<Vec<f32>>),
+    Float2(Arc<Vec<[f32; 2]>>),
+    Float3(Arc<Vec<[f32; 3]>>),
 }
 
 /// What an interactive session keeps for live edits.
@@ -108,6 +144,20 @@ pub(crate) struct Live {
     lights: Vec<LightDesc>,
     /// Hidden prims (their subtrees are)
     hidden: HashSet<String>,
+    /// How to build each plain mesh again, by prim path
+    meshes: std::collections::HashMap<String, crate::LiveMesh>,
+    materials: Materials,
+}
+
+/// What compiling a material again needs: the table's keys (`mat:<path>`),
+/// each plain object's entry in the table, the textures loaded, the layer
+/// (for MaterialX documents it references) and the working space.
+pub(crate) struct Materials {
+    pub keys: Vec<String>,
+    pub objects: Vec<usize>,
+    pub textures: std::collections::HashMap<TextureKey, Arc<rray_render::texturing::Texture>>,
+    pub layer: std::path::PathBuf,
+    pub working_space: rray_color::ColorSpace,
 }
 
 impl Live {
@@ -122,10 +172,36 @@ impl Live {
         links: Links,
         link_maps: Vec<Vec<u16>>,
         lights: Vec<LightDesc>,
+        meshes: Vec<crate::LiveMesh>,
+        materials: Materials,
     ) -> Live {
         let KeptScene { scene, root, to_working } = kept;
         let placed = object_paths.iter().map(|p| world_of(&scene, &root, p, time)).collect();
-        Live { scene, root, to_working, time, objects, object_paths, placed, instancing, motion, links, link_maps, lights, hidden: HashSet::new() }
+        let meshes = meshes.into_iter().map(|m| (m.path.clone(), m)).collect();
+        Live { scene, root, to_working, time, objects, object_paths, placed, instancing, motion, links, link_maps, lights, hidden: HashSet::new(), meshes, materials }
+    }
+
+    /// The mesh at `path` built again from the scene layer (its points and
+    /// primvars as they are now, `motion` keys if it deforms): its chunks'
+    /// BLASes replaced. False when it can't be (not a plain mesh it kept).
+    fn rebuild_mesh(&mut self, path: &str, motion: Option<(Vec<f32>, Vec<Vec<[f32; 3]>>)>) -> bool {
+        let Some(info) = self.meshes.get(path).cloned() else { return false };
+        let Some(rs::PrimKind::Mesh(m)) = rs::Path::new(path).ok().and_then(|p| self.scene.get(&p)).map(|q| &q.kind) else { return false };
+        let Some(points) = m.points.at(self.time) else { return false };
+        let Some(input) = crate::from_scene::mesh_input(m, self.time, points, motion) else { return false };
+        // Plain meshes are built in their prim's space (placed by a transform)
+        let mut parts = crate::mesh::build_parts(crate::mesh::mesh_job(input, info.level, M4::identity(), info.opaque));
+        let mut by_chunk: std::collections::BTreeMap<usize, rray_render::geom::Part> = Default::default();
+        for (bucket, ci) in &info.chunks {
+            let part = parts.get_mut(*bucket as usize).map(std::mem::take).unwrap_or_default();
+            by_chunk.entry(*ci).or_default().append(part);
+        }
+        for (ci, part) in by_chunk {
+            if let Some(o) = self.objects.get_mut(ci) {
+                o.1 = Arc::new(Blas::build(vec![part]));
+            }
+        }
+        true
     }
 
     fn is_hidden(&self, path: &str) -> bool {
@@ -170,6 +246,12 @@ impl Session {
                     match (e, kind) {
                         (LiveEdit::Attributes { .. }, Kind::Light) => lights = true,
                         (LiveEdit::Attributes { .. }, Kind::Dome) => {}
+                        (LiveEdit::Attributes { values, .. }, Kind::Shader(m)) => {
+                            // Only inputs it has as values (not connections), in a material it uses
+                            if !live.materials.keys.iter().any(|k| *k == format!("mat:{m}")) || !shader_takes(&live.scene, &m, path, values) {
+                                return Ok(false);
+                            }
+                        }
                         (LiveEdit::Attributes { .. }, _) => return Ok(false),
                         (LiveEdit::Transform { .. }, Kind::Objects) => {
                             // Moving objects (motion blur keys) load again
@@ -185,8 +267,23 @@ impl Session {
                         (LiveEdit::Visible { .. }, Kind::Objects) => top = true,
                         (LiveEdit::Visible { .. }, Kind::Group) => (top, lights) = (true, true),
                         (_, Kind::Group) | (_, Kind::Nothing) => {}
-                        (LiveEdit::Settings(_), _) => {}
+                        // (handled below, by path)
+                        _ => {}
                     }
+                }
+                // A mesh built again: only plain meshes it kept; colours that
+                // pick a material (displayColor) load again
+                LiveEdit::Points { path, .. } | LiveEdit::PointKeys { path, .. } => {
+                    if !live.meshes.contains_key(path) {
+                        return Ok(false);
+                    }
+                    top = true;
+                }
+                LiveEdit::Primvars { path, primvars } => {
+                    if !live.meshes.contains_key(path) || primvars.iter().any(|p| matches!(p.name.as_str(), "displayColor" | "displayOpacity" | "normals")) {
+                        return Ok(false);
+                    }
+                    top = true;
                 }
                 // Motion blur on or off changes what is read: load again
                 LiveEdit::Settings(values) => {
@@ -196,6 +293,7 @@ impl Session {
                 }
             }
         }
+        let mut recompile: std::collections::BTreeSet<String> = Default::default();
         for e in edits {
             match e {
                 LiveEdit::Transform { path, rows } => {
@@ -232,6 +330,24 @@ impl Session {
                         live.hidden.insert(path.clone());
                     }
                 }
+                LiveEdit::Attributes { path, values } if shader_material(&live.scene, path).is_some() => {
+                    let m = shader_material(&live.scene, path).unwrap_or_default();
+                    if let Ok(mp) = rs::Path::new(&m) {
+                        live.scene.edit(&mp, rs::Dirty::MATERIAL, |prim| {
+                            if let rs::PrimKind::Material(mat) = &mut prim.kind {
+                                if let Some(node) = mat.nodes.iter_mut().find(|n| n.path.as_str() == path) {
+                                    for (name, v) in values {
+                                        let name = name.strip_prefix("inputs:").unwrap_or(name);
+                                        if let Some(i) = node.inputs.iter_mut().find(|i| i.name == name) {
+                                            i.value = v.shader_value();
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    recompile.insert(m);
+                }
                 LiveEdit::Attributes { path, values } => {
                     if let Ok(p) = rs::Path::new(path) {
                         live.scene.edit(&p, rs::Dirty::PARAMS, |prim| {
@@ -248,6 +364,54 @@ impl Session {
                             let i = l.intensity.at(live.time).unwrap_or(1.0) as f64 * 2f64.powf(l.exposure.at(live.time).unwrap_or(0.0) as f64);
                             d.intensity = i as f32;
                         }
+                    }
+                }
+                LiveEdit::Points { path, points } => {
+                    set_mesh(&mut live.scene, path, |m| m.points = rs::Sampled::constant(points.to_vec()));
+                    if !live.rebuild_mesh(path, None) {
+                        return Err(format!("{path}: its points could not be set"));
+                    }
+                }
+                LiveEdit::PointKeys { path, keys } => {
+                    let Some(first) = keys.first() else { continue };
+                    set_mesh(&mut live.scene, path, |m| m.points = rs::Sampled::constant(first.to_vec()));
+                    // Keys evenly over the shutter, as the renderer's times (0 = open)
+                    let n = keys.len().max(2) - 1;
+                    let motion = (keys.len() > 1).then(|| {
+                        let times = (0..keys.len()).map(|i| i as f32 / n as f32).collect();
+                        (times, keys[1..].iter().map(|k| k.to_vec()).collect())
+                    });
+                    if !live.rebuild_mesh(path, motion) {
+                        return Err(format!("{path}: its point keys could not be set"));
+                    }
+                }
+                LiveEdit::Primvars { path, primvars } => {
+                    set_mesh(&mut live.scene, path, |m| {
+                        for p in primvars {
+                            let pv = rs::Primvar {
+                                name: p.name.clone(),
+                                interpolation: Some(match p.interpolation {
+                                    LiveInterp::Vertex => rs::Interpolation::Vertex,
+                                    LiveInterp::Uniform => rs::Interpolation::Uniform,
+                                    LiveInterp::FaceVarying => rs::Interpolation::FaceVarying,
+                                    LiveInterp::Constant => rs::Interpolation::Constant,
+                                }),
+                                values: rs::Sampled::constant(match &p.values {
+                                    LiveValues::Int(v) => rs::PrimvarValues::Int(v.to_vec()),
+                                    LiveValues::Float(v) => rs::PrimvarValues::Float(v.to_vec()),
+                                    LiveValues::Float2(v) => rs::PrimvarValues::Float2(v.to_vec()),
+                                    LiveValues::Float3(v) => rs::PrimvarValues::Float3(v.to_vec()),
+                                }),
+                                indices: None,
+                            };
+                            match m.primvars.iter_mut().find(|q| q.name == p.name) {
+                                Some(q) => *q = pv,
+                                None => m.primvars.push(pv),
+                            }
+                        }
+                    });
+                    if !live.rebuild_mesh(path, None) {
+                        return Err(format!("{path}: its primvars could not be set"));
                     }
                 }
                 LiveEdit::Settings(values) => {
@@ -269,6 +433,10 @@ impl Session {
                 }
             }
         }
+        for m in recompile {
+            self.recompile(&m)?;
+        }
+        let Some(live) = self.live.as_mut() else { return Ok(false) };
         if lights {
             // Every light again from the scene layer, at its world now; hidden
             // ones left out; link bits as at load
@@ -313,12 +481,58 @@ impl Session {
     }
 }
 
+impl Session {
+    /// The material at `path` compiled again from the scene layer, put in
+    /// every slot that uses it: the plain objects', and the table's.
+    fn recompile(&mut self, path: &str) -> Result<(), String> {
+        let Some(live) = self.live.as_mut() else { return Ok(()) };
+        let key = format!("mat:{path}");
+        let Some(entry) = live.materials.keys.iter().position(|k| *k == key) else { return Ok(()) };
+        // An import context over an empty stage and the kept scene layer
+        let empty = empty_stage()?;
+        let opts = crate::UsdOptions { working_space: live.materials.working_space, ..Default::default() };
+        let (mut mat, net) = {
+            let mut ctx = crate::stage::new_ctx(&empty, Some(&live.scene), &live.materials.layer, &opts, Some(live.time), live.root, (0.0, 0.0), Default::default());
+            ctx.resolve_material_scene(&live.scene, path)
+        };
+        if live.materials.working_space != rray_color::ColorSpace::LinRec709 {
+            mat.convert_colors(&live.to_working);
+        }
+        let mut warnings = vec![];
+        let net = crate::session::resolve_textures(vec![net.filter(|n| !n.is_empty()).map(Arc::new)], &mut live.materials.textures, &mut warnings, &mut |_| {})
+            .pop()
+            .flatten();
+        let n_objects = live.objects.len();
+        let slots: Vec<usize> = live.materials.objects.iter().enumerate().filter(|(_, &m)| m == entry).map(|(i, _)| i).chain(std::iter::once(n_objects + entry)).collect();
+        for i in slots {
+            if let Some(m) = self.materials.get_mut(i) {
+                *m = mat;
+            }
+            if let Some(n) = self.networks.get_mut(i) {
+                *n = net.clone();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An empty stage, for an import context that reads only the scene layer.
+fn empty_stage() -> Result<openusd::usd::Stage, String> {
+    let file = std::env::temp_dir().join(format!("rray-empty-{}.usda", std::process::id()));
+    if !file.exists() {
+        std::fs::write(&file, "#usda 1.0\n").map_err(|e| e.to_string())?;
+    }
+    openusd::usd::Stage::open(file.to_str().ok_or("temp path")?).map_err(|e| format!("{e}"))
+}
+
 /// What an edited path is to the renderer.
 enum Kind {
     Objects,
     Light,
     Dome,
     Camera,
+    /// A shader node of the material at this path
+    Shader(String),
     /// A group: its subtree's objects and lights hidden or shown with it
     /// (moved, each drawn prim below it gets its own edit)
     Group,
@@ -341,12 +555,49 @@ fn kind_of(live: &Live, path: &str, cameras: &[crate::UsdCamera]) -> Option<Kind
     if cameras.iter().any(|c| c.name == path) {
         return Some(Kind::Camera);
     }
+    if let Some(m) = shader_material(&live.scene, path) {
+        return Some(Kind::Shader(m));
+    }
     let p = rs::Path::new(path).ok()?;
     match &live.scene.get(&p)?.kind {
         // A group: only if nothing drawn is below it (Imago sends each shape's own edit)
         rs::PrimKind::Group => Some(Kind::Group),
         rs::PrimKind::Material(_) | rs::PrimKind::RenderSettings(_) => Some(Kind::Nothing),
         _ => None,
+    }
+}
+
+/// The material whose network has a node at `path`.
+fn shader_material(sc: &rs::Scene, path: &str) -> Option<String> {
+    let mut at = rs::Path::new(path).ok()?.parent();
+    while let Some(p) = at {
+        if let Some(rs::PrimKind::Material(m)) = sc.get(&p).map(|q| &q.kind) {
+            return m.nodes.iter().any(|n| n.path.as_str() == path).then(|| p.as_str().to_string());
+        }
+        at = p.parent();
+    }
+    None
+}
+
+/// Whether every one of `values` sets an input the node at `path` has as a
+/// value (a connection changed, or a new input, loads again).
+fn shader_takes(sc: &rs::Scene, material: &str, path: &str, values: &[(String, LiveValue)]) -> bool {
+    let Some(rs::PrimKind::Material(m)) = rs::Path::new(material).ok().and_then(|p| sc.get(&p)).map(|q| &q.kind) else { return false };
+    let Some(node) = m.nodes.iter().find(|n| n.path.as_str() == path) else { return false };
+    values.iter().all(|(name, _)| {
+        let name = name.strip_prefix("inputs:").unwrap_or(name);
+        node.inputs.iter().any(|i| i.name == name && !matches!(i.value, rs::ShaderValue::Connection { .. }))
+    })
+}
+
+/// Change the scene layer's mesh at `path`.
+fn set_mesh(sc: &mut rs::Scene, path: &str, f: impl FnOnce(&mut rs::Mesh)) {
+    if let Ok(p) = rs::Path::new(path) {
+        sc.edit(&p, rs::Dirty::POINTS | rs::Dirty::PRIMVARS, |prim| {
+            if let rs::PrimKind::Mesh(m) = &mut prim.kind {
+                f(m);
+            }
+        });
     }
 }
 

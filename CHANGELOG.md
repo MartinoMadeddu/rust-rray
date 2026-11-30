@@ -11,7 +11,9 @@ a release moves it under its version (see
 - Live edits (`SessionOptions::live`, `Session::apply`): an interactive
   session keeps its scene and takes transforms, visibility, lights'
   attributes and RenderSettings in memory, rebuilding only the top-level BVH
-  or the light set. Anything else asks for a load. XMS | Imago's IPR uses it.
+  or the light set. Also meshes' points, point keys and primvars (that mesh
+  built again) and shaders' input values (that material compiled again,
+  textures reused). Anything else asks for a load. XMS | Imago's IPR uses it.
 
 ## [0.3.6] - 2026-11-30
 

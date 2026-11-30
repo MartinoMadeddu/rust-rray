@@ -17,31 +17,14 @@ impl<'s> Ctx<'s> {
     /// subdivision choice, placement, triangle budget, and queueing for the
     /// parallel build.
     pub(crate) fn emit_mesh(&mut self, m: MeshInput, world: &M4, inh: &Inherit, out: &mut Emit) {
-        let MeshInput { points, counts, indices, holes, left_handed, authored, uvs, primvars, scheme, authored_level, boundary, tags, base_key, subsets, motion } = m;
-        // Only an *authored* catmullClark / loop scheme makes a subdivision surface. USD's
-        // schema fallback is catmullClark, but exporters commonly leave it unauthored on
-        // plain polygon meshes, and production renderers only subdivide what is tagged.
-        let tagged = matches!(scheme.as_deref(), Some("catmullClark" | "loop"));
-        // Without authored normals, smooth normals unless the mesh says "none" (faceted)
-        let smooth_normals = scheme.as_deref() != Some("none");
-
         // Subdivision surfaces: uniform Catmull-Clark + limit projection, at a level chosen
-        // per mesh. USD says authored normals are ignored for subdivided meshes; normals
-        // come from the limit surface. `base_face` maps refined faces to base faces.
-        let level = if tagged { self.subd_level(authored_level, counts.len()) } else { 0 };
-        let subdivide = level > 0
-            && counts.iter().all(|&c| c >= 3)
-            && indices.iter().all(|&i| i >= 0 && (i as usize) < points.len());
-        let subdiv = subdivide.then(|| {
-            let boundary = match boundary.as_deref() {
-                Some("none") => Boundary::None,
-                Some("edgeOnly") => Boundary::EdgeOnly,
-                _ => Boundary::EdgeAndCorner,
-            };
-            (level, tags, boundary)
-        });
-
+        // per mesh (only an *authored* catmullClark / loop scheme: see `mesh_job`)
+        let tagged = matches!(m.scheme.as_deref(), Some("catmullClark" | "loop"));
+        let level = if tagged { self.subd_level(m.authored_level, m.counts.len()) } else { 0 };
         let (bake, place) = self.placement(world);
+        let (base_key, subset_keys): (Option<String>, Vec<String>) = (m.base_key.clone(), m.subsets.iter().map(|s| s.1.clone()).collect());
+        let job_data = mesh_job(m, level, bake, inh.opaque);
+        let (counts, subdivide) = (&job_data.counts, job_data.subdiv.is_some());
 
         // Triangle budget from the output size (subdivision quadruples quads per level)
         let tris: usize = if subdivide {
@@ -50,32 +33,20 @@ impl<'s> Ctx<'s> {
             counts.iter().map(|&c| (c.max(0) as usize).saturating_sub(2)).sum()
         };
         self.count(tris);
+        // Live edits: how to build this mesh again (only plain prims)
+        if self.keep_live && self.proto_depth == 0 {
+            self.live_meshes.push((self.next_mesh_job, self.cur_node, level, inh.opaque));
+        }
 
         // The heavy work (subdivision, normals, triangulation, part building) runs later,
         // in parallel with other meshes; batches hold placeholders until then
         let job = self.next_mesh_job;
         self.next_mesh_job += 1;
-        let base_bucket = subsets.len();
+        let base_bucket = subset_keys.len();
         for i in 0..=base_bucket {
-            let key = if i == base_bucket { base_key.clone() } else { Some(subsets[i].1.clone()) };
+            let key = if i == base_bucket { base_key.clone() } else { Some(subset_keys[i].clone()) };
             out.batches.push(Batch { key, part: PartSrc::Pending { job, bucket: i as u32 }, node: self.cur_node, xform: place, motion: place.and(self.cur_motion.clone()) });
         }
-        let job_data = MeshJob {
-            points,
-            counts,
-            indices,
-            holes,
-            left_handed,
-            authored,
-            uvs,
-            primvars,
-            smooth_normals,
-            subdiv,
-            subsets: subsets.into_iter().map(|(faces, _)| faces).collect(),
-            bake,
-            motion,
-            opaque: inh.opaque,
-        };
         self.queue_mesh(job, job_data);
     }
 
@@ -396,6 +367,47 @@ impl MeshJob {
 pub(crate) struct BuiltMesh {
     parts: Vec<Part>,
     subdivided: Option<(u32, usize)>,
+}
+
+/// A mesh's build job: subdivided at `level` (0 = not), points by `bake` into
+/// the output space. Shared by the load and by live edits.
+pub(crate) fn mesh_job(m: MeshInput, level: u32, bake: M4, opaque: Option<bool>) -> MeshJob {
+    let MeshInput { points, counts, indices, holes, left_handed, authored, uvs, primvars, scheme, authored_level: _, boundary, tags, base_key: _, subsets, motion } = m;
+    // Without authored normals, smooth normals unless the mesh says "none" (faceted)
+    let smooth_normals = scheme.as_deref() != Some("none");
+    // USD says authored normals are ignored for subdivided meshes; normals come from
+    // the limit surface
+    let subdivide = level > 0 && counts.iter().all(|&c| c >= 3) && indices.iter().all(|&i| i >= 0 && (i as usize) < points.len());
+    let subdiv = subdivide.then(|| {
+        let boundary = match boundary.as_deref() {
+            Some("none") => Boundary::None,
+            Some("edgeOnly") => Boundary::EdgeOnly,
+            _ => Boundary::EdgeAndCorner,
+        };
+        (level, tags, boundary)
+    });
+    MeshJob {
+        points,
+        counts,
+        indices,
+        holes,
+        left_handed,
+        authored,
+        uvs,
+        primvars,
+        smooth_normals,
+        subdiv,
+        subsets: subsets.into_iter().map(|(faces, _)| faces).collect(),
+        bake,
+        motion,
+        opaque,
+    }
+}
+
+/// A mesh built now, outside a load: its parts, one per bucket (each subset,
+/// then the rest). For live edits.
+pub(crate) fn build_parts(job: MeshJob) -> Vec<Part> {
+    build_mesh(job).parts
 }
 
 /// Queued meshes are built once this much raw data waits (bounds memory).
