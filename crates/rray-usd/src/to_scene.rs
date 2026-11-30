@@ -1015,7 +1015,25 @@ impl<'s> Translator<'s> {
                 .iter()
                 .find_map(|n| self.value(prim, n).and_then(scalar))
                 .is_some_and(|v| v != 0.0),
+            light_link: self.collection(prim, "lightLink"),
+            shadow_link: self.collection(prim, "shadowLink"),
         }
+    }
+
+    /// A light's `collection:<name>` (UsdCollectionAPI), when it says anything:
+    /// `includeRoot` off, or includes or excludes written. (UsdLux's light
+    /// links default to everything, `includeRoot` on.)
+    fn collection(&self, prim: &Prim, name: &str) -> Option<rs::Collection> {
+        let rel = |r: &str| -> Vec<String> {
+            prim.relationship(&format!("collection:{name}:{r}"))
+                .targets()
+                .map(|t| t.iter().map(|p| p.to_string()).collect())
+                .unwrap_or_default()
+        };
+        let include_root = self.value(prim, &format!("collection:{name}:includeRoot")).and_then(scalar).map_or(true, |v| v != 0.0);
+        let (includes, excludes) = (rel("includes"), rel("excludes"));
+        let explicit_only = self.token_of(prim, &format!("collection:{name}:expansionRule")).as_deref() == Some("explicitOnly");
+        (!include_root || !includes.is_empty() || !excludes.is_empty()).then_some(rs::Collection { include_root, includes, excludes, explicit_only })
     }
 
     fn camera(&self, prim: &Prim) -> rs::Camera {

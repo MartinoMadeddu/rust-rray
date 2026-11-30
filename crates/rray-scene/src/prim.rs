@@ -257,6 +257,60 @@ pub struct Light {
     pub cone_softness: Option<f32>,
     pub focus: Option<f32>,
     pub camera_visible: bool,
+    /// UsdLux light linking: the `lightLink` collection (what it lights) and
+    /// the `shadowLink` one (what shadows it); None = everything
+    pub light_link: Option<Collection>,
+    pub shadow_link: Option<Collection>,
+}
+
+/// A UsdCollectionAPI collection, as light linking reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Collection {
+    /// Everything is in it unless excluded (`includeRoot`)
+    pub include_root: bool,
+    pub includes: Vec<String>,
+    pub excludes: Vec<String>,
+    /// `expansionRule = explicitOnly`: only the paths named, not what is below
+    pub explicit_only: bool,
+}
+
+#[cfg(test)]
+mod collection_tests {
+    use super::Collection;
+
+    #[test]
+    fn the_nearest_include_or_exclude_decides() {
+        let c = Collection {
+            include_root: true,
+            excludes: vec!["/set".into()],
+            includes: vec!["/set/hero".into()],
+            explicit_only: false,
+        };
+        assert!(c.contains("/lights/key"), "the root includes the rest");
+        assert!(!c.contains("/set/rock"), "excluded with the set");
+        assert!(c.contains("/set/hero/body"), "the deeper include wins");
+        assert!(c.contains("/settle"), "/settle is not under /set");
+        let only = Collection { include_root: false, includes: vec!["/set/hero".into()], explicit_only: true, ..Default::default() };
+        assert!(only.contains("/set/hero") && !only.contains("/set/hero/body"));
+    }
+}
+
+impl Collection {
+    /// Whether the prim at `path` is in it: the nearest of its includes and
+    /// excludes at or above it decides (the deeper one), else `include_root`.
+    pub fn contains(&self, path: &str) -> bool {
+        let at_or_above = |p: &String| path == p || p == "/" || (path.starts_with(p.as_str()) && path.as_bytes().get(p.len()) == Some(&b'/'));
+        if self.explicit_only {
+            return (self.include_root || self.includes.iter().any(|p| p == path)) && !self.excludes.iter().any(|p| p == path);
+        }
+        let deepest = |v: &Vec<String>| v.iter().filter(|p| at_or_above(p)).map(|p| p.len()).max();
+        match (deepest(&self.includes), deepest(&self.excludes)) {
+            (Some(i), Some(e)) => i > e,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => self.include_root,
+        }
+    }
 }
 
 /// UsdGeomCamera (lengths in scene units; aperture in tenths of a scene unit as in USD).

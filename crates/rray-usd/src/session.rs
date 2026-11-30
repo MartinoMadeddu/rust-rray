@@ -128,15 +128,22 @@ impl Session {
         // Material maps: one per distinct content, not one per instance (headless
         // renders don't need per-instance visibility, which is what bindings carry
         // their own maps for in the GUI)
+        // With light links, a map's parts also keep their link groups: maps
+        // the same in materials but not in links stay apart
+        let links = std::mem::take(&mut imp.links);
+        let mut link_maps: Vec<Vec<u16>> = Vec::new();
         let instancing = (!imp.instances.is_empty()).then(|| {
-            let mut index: HashMap<&[u32], u32> = HashMap::new();
+            let mut index: HashMap<(&[u32], &[u16]), u32> = HashMap::new();
             let mut maps: Vec<Vec<u32>> = Vec::new();
             let remap: Vec<u32> = imp
                 .bindings
                 .iter()
-                .map(|b| {
-                    *index.entry(b.materials.as_slice()).or_insert_with(|| {
+                .enumerate()
+                .map(|(bi, b)| {
+                    let l = links.bindings.get(bi).map_or(&[][..], |v| v.as_slice());
+                    *index.entry((b.materials.as_slice(), l)).or_insert_with(|| {
                         maps.push(b.materials.clone());
+                        link_maps.push(l.to_vec());
                         (maps.len() - 1) as u32
                     })
                 })
@@ -150,7 +157,15 @@ impl Session {
         });
         let t_setup = t_setup0.elapsed();
         let moving = (motion.objects.len(), motion.instances.len());
-        let scene = Arc::new(if moving == (0, 0) { Scene::build(objects, instancing) } else { Scene::build_motion(objects, instancing, Some(&motion)) });
+        let n_objects = objects.len();
+        let mut scene = if moving == (0, 0) { Scene::build(objects, instancing) } else { Scene::build_motion(objects, instancing, Some(&motion)) };
+        if !links.is_empty() {
+            let mut objects = links.objects.clone();
+            objects.resize(n_objects, 0);
+            scene = scene.with_links(objects, link_maps, links.groups.clone());
+            log(&format!("Light linking: {} link groups", links.groups.len() - 1));
+        }
+        let scene = Arc::new(scene);
         if moving != (0, 0) {
             log(&format!("Motion blur: {} moving object(s), {} moving instance(s)", moving.0, moving.1));
         }
@@ -172,7 +187,11 @@ impl Session {
             _ => None,
         };
 
-        let lights = LightSet::new(&imp.lights);
+        let mut lights = LightSet::new(&imp.lights);
+        if let Some(l) = Arc::get_mut(&mut lights) {
+            l.env_light_link = links.dome_light;
+            l.env_shadow_link = links.dome_shadow;
+        }
         let t_env = t_env0.elapsed();
         // The import's leftovers (hierarchy tree with paths, per-instance bindings,
         // names): kept or freed in the background, like the stage

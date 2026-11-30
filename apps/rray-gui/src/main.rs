@@ -150,6 +150,9 @@ struct App {
     // USD
     usd: Option<UsdState>,
     usd_lights: Arc<LightSet>,
+    /// Light linking of the stage: its groups, and each USD object's group
+    usd_links: rray_usd::links::Links,
+    link_by_object: std::collections::HashMap<u32, u16>,
     usd_object_ids: HashSet<u32>,
     usd_frame: f64,
     usd_apply_dome: bool,

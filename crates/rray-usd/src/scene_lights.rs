@@ -101,7 +101,17 @@ impl<'s> Ctx<'s> {
             }
             rs::LightKind::Dome { .. } => return,
         };
-        self.lights.push(LightDesc { name: name.to_string(), kind, radiance, axis, shaping, camera_visible: l.camera_visible });
+        self.lights.push(LightDesc {
+            name: name.to_string(),
+            kind,
+            radiance,
+            axis,
+            shaping,
+            camera_visible: l.camera_visible,
+            light_link: 0,
+            shadow_link: 0,
+        });
+        self.light_links.push((l.light_link.clone(), l.shadow_link.clone()));
     }
 
     /// `dome`, from a scene-layer dome light (`type_name`: `DomeLight` or `DomeLight_1`).
@@ -144,6 +154,7 @@ impl<'s> Ctx<'s> {
             rot *= Matrix3::new(1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0);
         }
         let orientation: [f32; 9] = std::array::from_fn(|i| rot[(i / 3, i % 3)] as f32);
+        self.dome_links = (l.light_link.clone(), l.shadow_link.clone());
         self.dome = Some(DomeInfo { texture, texture_authored: authored, color, intensity: scale, orientation });
     }
 }

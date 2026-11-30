@@ -97,6 +97,8 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         to_working: rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, opts.working_space)),
         missing_protos: 0,
         lights: Vec::new(),
+        light_links: Vec::new(),
+        dome_links: (None, None),
         cameras: Vec::new(),
         dome: None,
         render_settings: None,
@@ -447,7 +449,10 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
         warnings.push("No renderable geometry found".into());
     }
 
+    // Light linking: the lights' collections as bits, each prim's as groups
+    let links = crate::links::resolve(&mut ctx.lights, &ctx.light_links, &ctx.dome_links, &ctx.tree, &chunks, &bindings, &mut warnings);
     let mut result = UsdImport {
+        links,
         name: path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
         path: path.to_path_buf(),
         nodes: std::mem::take(&mut ctx.tree),

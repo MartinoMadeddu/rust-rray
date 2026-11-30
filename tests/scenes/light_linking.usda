@@ -1,0 +1,23 @@
+#usda 1.0
+(upAxis = "Y")
+def Camera "cam" { double3 xformOp:translate = (0, 7, 7)
+ float xformOp:rotateX = -45
+ uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"] }
+def Xform "set" {
+ def Mesh "floor" { int[] faceVertexCounts=[4] int[] faceVertexIndices=[0,1,2,3]
+  point3f[] points=[(-6,0,6),(6,0,6),(6,0,-6),(-6,0,-6)] }
+ def Sphere "left" { double radius = 0.8
+  double3 xformOp:translate = (-1.5, 0.8, 0)
+  uniform token[] xformOpOrder = ["xformOp:translate"] }
+ def Sphere "right" { double radius = 0.8
+  double3 xformOp:translate = (1.5, 0.8, 0)
+  uniform token[] xformOpOrder = ["xformOp:translate"] }
+}
+def SphereLight "key" ( prepend apiSchemas = ["CollectionAPI:lightLink", "CollectionAPI:shadowLink"] ) {
+ float inputs:intensity = 60
+ float inputs:radius = 0.2
+ double3 xformOp:translate = (0, 5, 0)
+ uniform token[] xformOpOrder = ["xformOp:translate"]
+ rel collection:lightLink:excludes = </set/left>
+ rel collection:shadowLink:excludes = </set/right>
+}

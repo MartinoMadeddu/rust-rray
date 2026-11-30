@@ -50,7 +50,7 @@ impl<'a> Tracer<'a> {
             // Local lights approximated as points at their centres (first 256)
             for (l, dist, e) in self.lights.viewport_iter(&h.P) {
                 let f = bsdf.eval(&l);
-                if f.max() > 0.0 && !(shadows && self.occluded_dist(self.offset(&h, &l), l, dist * 0.999, stats)) {
+                if f.max() > 0.0 && !(shadows && self.occluded_dist(self.offset(&h, &l), l, dist * 0.999, stats, 0)) {
                     c += f.component_mul(&e) * self.s.usd_light_scale;
                 }
             }

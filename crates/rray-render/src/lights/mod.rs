@@ -71,6 +71,20 @@ pub struct LightDesc {
     pub shaping: Option<Shaping>,
     /// Visible to camera rays (always visible in reflections)
     pub camera_visible: bool,
+    /// Light linking: this light's bit among the scene's light links (0 = it
+    /// lights everything), and among its shadow links (0 = everything
+    /// shadows it). See [`LinkMask`].
+    pub light_link: u64,
+    pub shadow_link: u64,
+}
+
+/// What a surface is left out of: the light links it is not lit by and the
+/// shadow links it casts no shadow for, as bits (a light's `light_link` /
+/// `shadow_link`). Kept per link group (`Scene::link_groups`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LinkMask {
+    pub unlit: u64,
+    pub unshadowed: u64,
 }
 
 struct LocalLight {
@@ -81,12 +95,16 @@ struct LocalLight {
     camera_visible: bool,
     /// One-sided emitters (rect, disk) emit along `axis` only
     one_sided: bool,
+    light_link: u64,
+    shadow_link: u64,
 }
 
 pub struct DistantLight {
     pub dir: V3,
     pub angle: f32,
     pub irradiance: V3,
+    pub light_link: u64,
+    pub shadow_link: u64,
 }
 
 /// A sampled light point / direction for next-event estimation.
@@ -98,6 +116,9 @@ pub struct LightSample {
     /// Solid-angle pdf including light selection
     pub pdf: f32,
     pub delta: bool,
+    /// The light's link bits (see [`LightDesc`])
+    pub light_link: u64,
+    pub shadow_link: u64,
 }
 
 /// A BSDF / camera ray hitting a light.
@@ -107,6 +128,7 @@ pub struct LightHit {
     pub p: P3,
     pub n: V3,
     pub camera_visible: bool,
+    pub light_link: u64,
 }
 
 /// Build record for the light intersection BVH.
@@ -139,6 +161,9 @@ pub struct LightSet {
     isect: Option<FlatBvh>,
     isect_order: Vec<u32>,
     pub distant: Vec<DistantLight>,
+    /// The DomeLight's link bits (the environment), as a light's
+    pub env_light_link: u64,
+    pub env_shadow_link: u64,
 }
 
 fn luminance(c: &V3) -> f32 {
@@ -151,7 +176,13 @@ impl LightSet {
         for d in descs {
             match &d.kind {
                 LightKind::Distant { dir, angle } => {
-                    set.distant.push(DistantLight { dir: dir.normalize(), angle: *angle, irradiance: d.radiance })
+                    set.distant.push(DistantLight {
+                        dir: dir.normalize(),
+                        angle: *angle,
+                        irradiance: d.radiance,
+                        light_link: d.light_link,
+                        shadow_link: d.shadow_link,
+                    })
                 }
                 LightKind::Local(shape) => set.local.push(LocalLight {
                     shape: shape.clone(),
@@ -160,6 +191,8 @@ impl LightSet {
                     shaping: d.shaping,
                     camera_visible: d.camera_visible,
                     one_sided: matches!(shape, Shape::Rect { .. } | Shape::Disk { .. }),
+                    light_link: d.light_link,
+                    shadow_link: d.shadow_link,
                 }),
             }
         }
@@ -223,7 +256,15 @@ impl LightSet {
         if l.shape.is_delta() {
             // Point light: radiant intensity / distance²
             let e = self.emitted(i, &-wi) / (dist * dist);
-            return (e.max() > 0.0).then_some(LightSample { wi, dist, radiance: e, pdf: pmf, delta: true });
+            return (e.max() > 0.0).then_some(LightSample {
+                wi,
+                dist,
+                radiance: e,
+                pdf: pmf,
+                delta: true,
+                light_link: l.light_link,
+                shadow_link: l.shadow_link,
+            });
         }
         // Surfaces emit from the side facing the shading point
         if ss.n.dot(&-wi) <= 0.0 && !matches!(l.shape, Shape::Sphere { .. }) {
@@ -231,7 +272,15 @@ impl LightSet {
         }
         let radiance = self.emitted(i, &-wi);
         let pdf = ss.pdf * pmf;
-        (radiance.max() > 0.0 && pdf > 0.0 && pdf.is_finite()).then_some(LightSample { wi, dist, radiance, pdf, delta: false })
+        (radiance.max() > 0.0 && pdf > 0.0 && pdf.is_finite()).then_some(LightSample {
+            wi,
+            dist,
+            radiance,
+            pdf,
+            delta: false,
+            light_link: l.light_link,
+            shadow_link: l.shadow_link,
+        })
     }
 
     /// Solid-angle pdf (with selection) of `sample_local` producing the hit `h` from `p` / `n`.
@@ -270,7 +319,14 @@ impl LightSet {
                 }
             }
         });
-        best.map(|(light, p, n)| LightHit { light, t, p, n, camera_visible: self.local[light].camera_visible })
+        best.map(|(light, p, n)| LightHit {
+            light,
+            t,
+            p,
+            n,
+            camera_visible: self.local[light].camera_visible,
+            light_link: self.local[light].light_link,
+        })
     }
 
     /// Fast viewport approximation: each light as a point at its centre.

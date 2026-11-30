@@ -43,6 +43,7 @@ use rray_render::shading::network::{Param, ShadingNetwork, NORMAL_OUTPUT};
 use rray_render::shading::Material;
 use rray_render::texturing::{self, Texture, TextureKey};
 
+pub mod links;
 mod camera;
 mod curves;
 mod from_scene;
@@ -209,6 +210,9 @@ struct Ctx<'s> {
     /// Scene-layer import: prototypes asked for that the scene layer doesn't hold
     missing_protos: usize,
     lights: Vec<LightDesc>,
+    /// Per light (as `lights`), then the dome's: its light and shadow links
+    light_links: Vec<(Option<rray_scene::Collection>, Option<rray_scene::Collection>)>,
+    dome_links: (Option<rray_scene::Collection>, Option<rray_scene::Collection>),
     cameras: Vec<UsdCamera>,
     dome: Option<DomeInfo>,
     render_settings: Option<UsdRenderSettings>,

@@ -403,6 +403,7 @@ impl<'a> Tracer<'a> {
                 part,
                 primitive: j,
                 surf: Surf::Mat(slot),
+                link: self.scene.link_of(inst.map, part),
                 object_to_world: inst.xf,
                 world_to_object: inst.inv,
             }
@@ -451,6 +452,7 @@ impl<'a> Tracer<'a> {
                     surf: Surf::Ground,
                     object_to_world: Affine::identity(),
                     world_to_object: Affine::identity(),
+                    link: 0,
                 });
             }
         }
@@ -469,8 +471,10 @@ impl<'a> Tracer<'a> {
         })
     }
 
-    /// Shadow ray limited to `max_t`. `dir` must be normalized.
-    fn occluded_dist(&self, origin: P3, dir: V3, max_t: f32, stats: &mut Stats) -> bool {
+    /// Shadow ray limited to `max_t`. `dir` must be normalized. `shadow`: the
+    /// light's shadow-link bit (0: everything blocks it); surfaces left out of
+    /// that link don't.
+    fn occluded_dist(&self, origin: P3, dir: V3, max_t: f32, stats: &mut Stats, shadow: u64) -> bool {
         stats.shadow_rays += 1;
         let time = stats.time;
         // The infinite ground plane blocks everything below the horizon
@@ -506,7 +510,10 @@ impl<'a> Tracer<'a> {
                 let blocked = bbvh.any(&lr, lt, c, |f, n, c2| {
                     (f..f + n).any(|j| {
                         c2.tri_tests += 1;
-                        Self::part_visible(map, blas.part_of(j)) && blas.intersect(j, &lr.o, &lr.d, lt, self.pixel_spread, time).is_some()
+                        let part = blas.part_of(j);
+                        Self::part_visible(map, part)
+                            && (shadow == 0 || scene.link_mask(scene.link_of(inst.map, part)).unshadowed & shadow == 0)
+                            && blas.intersect(j, &lr.o, &lr.d, lt, self.pixel_spread, time).is_some()
                     })
                 });
                 if blocked {
@@ -519,7 +526,7 @@ impl<'a> Tracer<'a> {
 
     /// Opaque-style shadow test (the viewport's fast integrator).
     fn occluded(&self, origin: P3, dir: V3, stats: &mut Stats) -> bool {
-        self.occluded_dist(origin, dir, f32::INFINITY, stats)
+        self.occluded_dist(origin, dir, f32::INFINITY, stats, 0)
     }
 
     /// Light transmitted along a shadow ray up to `max_t`, and whether it crossed a
@@ -528,9 +535,10 @@ impl<'a> Tracer<'a> {
     /// pass through them too). Without transmissive shadows: 0 or 1. With them:
     /// opaque surfaces block; refractive / cut-out ones tint (see `shadow_tint`),
     /// refraction ignored.
-    fn visibility(&self, origin: P3, dir: V3, max_t: f32, stats: &mut Stats) -> (V3, bool) {
+    /// `shadow`: the light's shadow-link bit (see `occluded_dist`).
+    fn visibility(&self, origin: P3, dir: V3, max_t: f32, stats: &mut Stats, shadow: u64) -> (V3, bool) {
         let (zero, one) = (V3::zeros(), V3::repeat(1.0));
-        if !self.occluded_dist(origin, dir, max_t, stats) {
+        if !self.occluded_dist(origin, dir, max_t, stats, shadow) {
             return (one, false);
         }
         if !self.transmissive_shadows {
@@ -543,6 +551,12 @@ impl<'a> Tracer<'a> {
             let Some(mut h) = self.closest_hit(&Ray::new(o, dir), stats) else { return (t, crossed) };
             if h.Rl >= left {
                 return (t, crossed);
+            }
+            // Left out of this light's shadow link: as if not there
+            if shadow != 0 && self.scene.link_mask(h.link).unshadowed & shadow != 0 {
+                left -= h.Rl;
+                o = self.offset(&h, &dir);
+                continue;
             }
             if !self.shadow_transmits(&h) {
                 return (zero, crossed);

@@ -15,6 +15,8 @@ impl App {
             z_up_import: false,
             usd: None,
             usd_lights: Arc::new(LightSet::default()),
+            usd_links: Default::default(),
+            link_by_object: Default::default(),
             usd_object_ids: HashSet::new(),
             usd_frame: 0.0,
             usd_apply_dome: true,
@@ -239,7 +241,7 @@ impl App {
         });
     }
 
-    pub(crate) fn apply_usd(&mut self, ctx: &egui::Context, imp: usd::UsdImport) {
+    pub(crate) fn apply_usd(&mut self, ctx: &egui::Context, mut imp: usd::UsdImport) {
         // Reloading the same stage (e.g. at another frame) replaces its objects in place
         // and keeps the user's visibility toggles / selection (matched by prim path)
         let reloading = self.usd.as_ref().is_some_and(|u| u.path == imp.path);
@@ -262,8 +264,13 @@ impl App {
         let mut node_chunks = vec![Vec::new(); imp.nodes.len()];
         let mut subtree_tris = vec![0usize; imp.nodes.len()];
         let mut subtree_prims = vec![0usize; imp.nodes.len()];
-        for c in imp.chunks {
+        self.usd_links = std::mem::take(&mut imp.links);
+        self.link_by_object.clear();
+        for (k, c) in imp.chunks.into_iter().enumerate() {
             let id = self.next_id;
+            if let Some(&g) = self.usd_links.objects.get(k) {
+                self.link_by_object.insert(id, g);
+            }
             subtree_tris[c.node] += c.blas.triangles + c.blas.spheres;
             node_chunks[c.node].push(chunks.len());
             chunks.push(ChunkRef { obj: id, node: c.node, material: c.material });
@@ -295,7 +302,12 @@ impl App {
         let vis: Vec<bool> = imp.nodes.iter().map(|n| !hidden_paths.contains(&n.path)).collect();
         let selected = selected_path.and_then(|p| imp.nodes.iter().position(|n| n.path == p));
 
-        self.usd_lights = LightSet::new(&imp.lights);
+        let mut lights = LightSet::new(&imp.lights);
+        if let Some(l) = Arc::get_mut(&mut lights) {
+            l.env_light_link = self.usd_links.dome_light;
+            l.env_shadow_link = self.usd_links.dome_shadow;
+        }
+        self.usd_lights = lights;
         let mut settings_note: Option<String> = None;
         if !reloading {
             if !self.usd_lights.is_empty() || imp.dome.is_some() {
@@ -533,11 +545,20 @@ impl App {
             .filter(|u| !u.instances.is_empty())
             .zip(maps)
             .map(|(u, maps)| scene::InstancingInput { blas: u.blas.clone(), instances: u.instances.clone(), maps });
+        // Light links: each built object's group (in build order), each binding's
+        let links = (!self.usd_links.is_empty()).then(|| {
+            let objects: Vec<u16> = parts.iter().map(|(id, _, _)| self.link_by_object.get(id).copied().unwrap_or(0)).collect();
+            (objects, self.usd_links.bindings.clone(), self.usd_links.groups.clone())
+        });
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         self.building = true;
         self.pool.spawn(move || {
-            let scene = Arc::new(Scene::build(parts, instancing));
+            let mut scene = Scene::build(parts, instancing);
+            if let Some((objects, bindings, groups)) = links {
+                scene = scene.with_links(objects, bindings, groups);
+            }
+            let scene = Arc::new(scene);
             let _ = tx.send(WorkerMsg::Built { build_gen, scene });
             ctx.request_repaint();
         });

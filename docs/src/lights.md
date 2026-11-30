@@ -128,6 +128,26 @@ command line. **Rotation°** / `-dome-rotate` add an extra spin around the up ax
 **Load HDRI…** in the GUI uses the same latlong convention with no dome transform; **Rotation°**
 turns it.
 
+## Light linking
+
+Each light's `lightLink` collection says what it lights and its `shadowLink` collection what
+shadows it (UsdLux, through UsdCollectionAPI): `includeRoot`, `includes`, `excludes` and
+`expansionRule`. A prim is in a collection when the nearest of its includes and excludes at or
+above it is an include (`explicitOnly`: only the paths named), else when `includeRoot` is on,
+which is the default: a light without links lights and shadows everything. The DomeLight's
+links apply to the environment.
+
+- **Light link:** a surface left out isn't lit by the light: neither by light sampling nor by
+  BSDF rays reaching the light.
+- **Shadow link:** a surface left out casts no shadow from the light (shadow rays pass it).
+  It is still lit.
+
+Collections are resolved once at load: each light that has one gets a bit (up to 64 light links
+and 64 shadow links; more are ignored with a note), and each prim the bits it is left out of
+(its link group). Instanced prims follow the prim each part comes from. Lights without links
+cost nothing. `tests/scenes/light_linking.usda`: the left sphere isn't lit by the key light,
+the right one casts no shadow from it.
+
 ## Not yet supported
 
-Mesh / geometry lights, portal lights, RectLight textures, IES profiles and light linking.
+Mesh / geometry lights, portal lights, RectLight textures and IES profiles.

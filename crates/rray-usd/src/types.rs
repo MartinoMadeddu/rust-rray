@@ -180,6 +180,9 @@ pub struct UsdImport {
     /// `InstanceDesc::map` indexes this
     pub bindings: Vec<UsdBinding>,
     pub lights: Vec<LightDesc>,
+    /// Light linking (`lights`' bits already set): each chunk's and each
+    /// binding part's link group, and the groups
+    pub links: crate::links::Links,
     pub cameras: Vec<UsdCamera>,
     pub dome: Option<DomeInfo>,
     pub render_settings: Option<UsdRenderSettings>,

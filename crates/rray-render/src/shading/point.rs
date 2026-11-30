@@ -113,6 +113,10 @@ pub struct ShadingPoint {
     pub primitive: u32,
     pub surf: Surf,
 
+    /// Light linking: the surface's link group (`Scene::link_groups`; 0 =
+    /// in every light's links)
+    pub link: u16,
+
     // ---- transforms ----
     pub object_to_world: Affine,
     pub world_to_object: Affine,

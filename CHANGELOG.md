@@ -6,6 +6,16 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-11-30
+
+### Added
+
+- Light linking: each light's `lightLink` and `shadowLink` collections
+  (UsdCollectionAPI), the DomeLight's too. A surface left out of a light
+  link isn't lit by it; one left out of a shadow link casts no shadow from
+  it. Resolved at load into a bit per link and a group per prim; lights
+  without links cost nothing. Also in the GUI.
+
 ## [0.3.4] - 2026-11-30
 
 The first numbered release. Rray now builds on XMS | Imago's fork of

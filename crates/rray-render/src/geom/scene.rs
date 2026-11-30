@@ -83,6 +83,12 @@ pub struct Scene {
     pub tlas: Option<Arc<FlatBvh>>,
     /// Per map: part → material slot or HIDDEN
     pub material_maps: Arc<Vec<Vec<u32>>>,
+    /// Light linking, indexed as `material_maps` (map, then part; a map of one
+    /// entry covers all its parts): each part's link group, an index into
+    /// `link_groups`. Empty = no light links ([`Scene::with_links`])
+    pub link_maps: Arc<Vec<Vec<u16>>>,
+    /// What each link group is left out of (group 0: nothing)
+    pub link_groups: Arc<Vec<crate::lights::LinkMask>>,
     /// Per instance (same order as `instances`): skipped by rays. Things hidden *after*
     /// the build stay in the top-level BVH and are masked here, so hiding and showing
     /// them again is instant ([`Scene::with_visibility`]). Empty = nothing masked
@@ -118,6 +124,8 @@ impl Scene {
             instances: Arc::new(Vec::new()),
             tlas: None,
             material_maps: Arc::new(Vec::new()),
+            link_maps: Arc::new(Vec::new()),
+            link_groups: Arc::new(Vec::new()),
             instance_hidden: Arc::new(Vec::new()),
             dropped_maps: Arc::new(Vec::new()),
             motions: Arc::new(Vec::new()),
@@ -307,6 +315,8 @@ impl Scene {
             instances: self.instances.clone(),
             tlas: self.tlas.clone(),
             material_maps: maps,
+            link_maps: self.link_maps.clone(),
+            link_groups: self.link_groups.clone(),
             instance_hidden: Arc::new(hidden),
             dropped_maps: self.dropped_maps.clone(),
             motions: self.motions.clone(),
@@ -328,6 +338,34 @@ impl Scene {
         } else {
             self.motions[inst.motion as usize].at(t)
         }
+    }
+
+    /// The scene with light links: `objects`, the link group of each plain
+    /// object (by its index in the build, every part alike); `instanced`, per
+    /// USD material map (as `InstancingInput::maps`), each part's group;
+    /// `groups`, what each group is left out of (group 0 should be nothing).
+    pub fn with_links(mut self, objects: Vec<u16>, instanced: Vec<Vec<u16>>, groups: Vec<crate::lights::LinkMask>) -> Scene {
+        let mut maps: Vec<Vec<u16>> = objects.into_iter().map(|g| vec![g]).collect();
+        maps.extend(instanced);
+        self.link_maps = Arc::new(maps);
+        self.link_groups = Arc::new(groups);
+        self
+    }
+
+    /// The link group of `part` of material map `map` (0 without links).
+    #[inline]
+    pub fn link_of(&self, map: u32, part: u32) -> u16 {
+        match self.link_maps.get(map as usize) {
+            Some(m) if m.len() == 1 => m[0],
+            Some(m) => m.get(part as usize).copied().unwrap_or(0),
+            None => 0,
+        }
+    }
+
+    /// What link group `g` is left out of.
+    #[inline]
+    pub fn link_mask(&self, g: u16) -> crate::lights::LinkMask {
+        self.link_groups.get(g as usize).copied().unwrap_or_default()
     }
 
     /// Is the instance at `index` (top-level leaf order) hidden?

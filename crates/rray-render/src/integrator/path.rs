@@ -48,6 +48,9 @@ impl<'a> Tracer<'a> {
 
         // Previous shading point (for light-selection pdfs when a BSDF ray hits a light)
         let mut prev: Option<(P3, V3)> = None;
+        // The last surface's link group: lights it is not linked to don't
+        // reach it by BSDF sampling either
+        let mut prev_link: u16 = 0;
         let n_ls = self.s.light_samples.max(1) as f32;
         // Past the last shading vertex: this ray only collects what it sees directly
         // (environment, area lights, emission), completing the MIS of the previous
@@ -79,7 +82,7 @@ impl<'a> Tracer<'a> {
                         if lh.camera_visible || self.s.lights_camera_visible {
                             radiance += throughput.component_mul(&le);
                         }
-                    } else if le.max() > 0.0 && !through_transmission {
+                    } else if le.max() > 0.0 && !through_transmission && lh.light_link & self.scene.link_mask(prev_link).unlit == 0 {
                         // MIS against light sampling (power heuristic)
                         let w = match prev {
                             _ if prev_skipped_nee => 1.0,
@@ -97,7 +100,7 @@ impl<'a> Tracer<'a> {
                 let d = ray.direction;
                 if path.depth == 0 {
                     radiance += throughput.component_mul(&self.camera_background(&d));
-                } else if !through_transmission && self.env_on {
+                } else if !through_transmission && self.env_on && self.lights.env_light_link & self.scene.link_mask(prev_link).unlit == 0 {
                     // MIS against environment sampling (power or balance heuristic, per map)
                     let env_pdf = self.env.pdf(&self.to_env(&d)) * n_env as f32;
                     let w = if last_pdf > 0.0 && !prev_skipped_nee { 1.0 - self.env.mis_light_weight(env_pdf, last_pdf) } else { 1.0 };
@@ -197,6 +200,7 @@ impl<'a> Tracer<'a> {
                 break;
             }
             prev = Some((h.P, h.N));
+            prev_link = h.link;
             throughput = throughput.component_mul(&sample.weight);
             // Refraction scales radiance by 1/η²; roulette compensates (PBRT's etaScale)
             if sample.transmitted {
@@ -267,13 +271,19 @@ impl<'a> Tracer<'a> {
             let l = self.light_dir;
             let f = bsdf.eval(&l);
             if f.max() > 0.0 {
-                let vis = if self.s.shadows { self.visibility(self.offset(h, &l), l, f32::INFINITY, stats).0 } else { V3::repeat(1.0) };
+                let vis = if self.s.shadows { self.visibility(self.offset(h, &l), l, f32::INFINITY, stats, 0).0 } else { V3::repeat(1.0) };
                 sum += f.component_mul(&vis) * self.s.sun_intensity;
             }
         }
 
+        // Light linking: the links this surface is left out of
+        let unlit = self.scene.link_mask(h.link).unlit;
+
         // Distant USD lights: few and at infinity, sampled directly at every hit
         for (li, dl) in self.lights.distant.iter().enumerate() {
+            if dl.light_link & unlit != 0 {
+                continue;
+            }
             let u = ps.get2(dim::DISTANT + 2 * li as u32);
             let l = if dl.angle > 0.0 { cone_sample(&dl.dir, dl.angle * 0.5, u) } else { dl.dir };
             if !Self::consistent(h, &l) {
@@ -283,7 +293,7 @@ impl<'a> Tracer<'a> {
             if f.max() <= 0.0 {
                 continue;
             }
-            let vis = if self.s.shadows { self.visibility(self.offset(h, &l), l, f32::INFINITY, stats).0 } else { V3::repeat(1.0) };
+            let vis = if self.s.shadows { self.visibility(self.offset(h, &l), l, f32::INFINITY, stats, dl.shadow_link).0 } else { V3::repeat(1.0) };
             if vis.max() <= 0.0 {
                 continue;
             }
@@ -298,7 +308,7 @@ impl<'a> Tracer<'a> {
                 // Light pick and position on it (jointly stratified with Z-Sobol 4D)
                 let (us, u) = ps.light_sample(k);
                 let Some(ls) = self.lights.sample_local(&h.P, &h.N, us, u) else { continue };
-                if !Self::consistent(h, &ls.wi) {
+                if ls.light_link & unlit != 0 || !Self::consistent(h, &ls.wi) {
                     continue;
                 }
                 let f = bsdf.eval(&ls.wi);
@@ -306,7 +316,7 @@ impl<'a> Tracer<'a> {
                     continue;
                 }
                 let (vis, crossed) = if self.s.shadows {
-                    self.visibility(self.offset(h, &ls.wi), ls.wi, ls.dist * (1.0 - 1e-4) - self.eps * 4.0, stats)
+                    self.visibility(self.offset(h, &ls.wi), ls.wi, ls.dist * (1.0 - 1e-4) - self.eps * 4.0, stats, ls.shadow_link)
                 } else {
                     (V3::repeat(1.0), false)
                 };
@@ -328,7 +338,8 @@ impl<'a> Tracer<'a> {
 
         // Environment: importance-sampled (compensated), MIS against BSDF sampling
         // (power heuristic for peaky maps, balance for broad ones)
-        for k in 0..if self.env_on { n_env } else { 0 } {
+        let env_lit = self.env_on && self.lights.env_light_link & unlit == 0;
+        for k in 0..if env_lit { n_env } else { 0 } {
             let [e1, e2] = ps.get2(dim::ENV + 2 * k);
             let Some((d_env, env_pdf)) = self.env.sample(e1, e2) else { continue };
             let wi = self.from_env(&d_env);
@@ -339,7 +350,7 @@ impl<'a> Tracer<'a> {
             if f.max() <= 0.0 {
                 continue;
             }
-            let (vis, crossed) = self.visibility(self.offset(h, &wi), wi, f32::INFINITY, stats);
+            let (vis, crossed) = self.visibility(self.offset(h, &wi), wi, f32::INFINITY, stats, self.lights.env_shadow_link);
             if vis.max() <= 0.0 {
                 continue;
             }
