@@ -303,6 +303,8 @@ impl App {
             ui.add(egui::Slider::new(&mut self.settings.ambient, 0.0..=2.0).text("Sky intensity"));
         }
 
+        ui.checkbox(&mut self.settings.progressive, "Progressive")
+            .on_hover_text("Renders in passes of more samples (1, 2, 4, …), each in buckets from the centre");
         ui.checkbox(&mut self.settings.depth_of_field, "Depth of field")
             .on_hover_text("From the camera's fStop and focusDistance. Off: every camera a pinhole");
         ui.checkbox(&mut self.settings.default_light, "Default light").on_hover_text(

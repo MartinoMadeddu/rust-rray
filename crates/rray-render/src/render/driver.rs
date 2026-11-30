@@ -2,6 +2,7 @@
 //! spiral buckets, and gathers the ray counters.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use bvh::ray::Ray;
@@ -34,8 +35,9 @@ pub fn warm_up() {
 ///
 /// Interaction previews render by scanline; everything else renders in spiral
 /// buckets into `job.buckets`, which the UI displays as they complete, or with
-/// `job.progressive`, in passes of more samples each over the whole frame
-/// (`progress` counts the passes done; see [`pass_targets`]).
+/// `job.progressive`, in passes of more samples each over the whole frame, each
+/// pass in the same spiral buckets (`progress` counts the passes done; see
+/// [`pass_targets`]).
 /// Per-pixel sums of a progressive render (see `samples` in [`render`]).
 const SUMS: usize = 9;
 type Sums = [f32; SUMS];
@@ -152,36 +154,71 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     let pixel = |x: usize, y: usize, stats: &mut Stats| -> [f32; 4] { resolve(&samples(x, y, 0, spp, stats), spp) };
 
     let linear: Vec<f32> = match &job.buckets {
-        // Progressive: the whole frame in passes of more samples each (1, 1, 2, 4, …),
-        // summed, the image resolved into `img` after each pass
+        // Progressive: the whole frame in passes of more samples each (1, 2, 4, …),
+        // each pass in the spiral buckets from the centre, each bucket's samples
+        // summed and resolved into `img` as it finishes
         Some(img) if job.progressive && img.width == w && img.height == h => {
-            let mut sums = vec![0.0f32; w * h * SUMS];
+            let n = img.order.len();
+            let sums: Vec<Mutex<Vec<f32>>> = (0..n)
+                .map(|k| {
+                    let (x0, y0, x1, y1) = img.rect(k);
+                    Mutex::new(vec![0.0f32; (x1 - x0) * (y1 - y0) * SUMS])
+                })
+                .collect();
+            let workers = rayon::current_num_threads().min(img.active.len()).max(1);
             let mut done = 0u32;
             for to in pass_targets(spp) {
-                let from = done;
-                sums.par_chunks_mut(w * SUMS).enumerate().for_each(|(y, row)| {
-                    if cancelled() {
-                        return;
+                let (from, next) = (done, AtomicUsize::new(0));
+                let (samples, next, flush, cancelled, sums) = (&samples, &next, &flush, &cancelled, &sums);
+                rayon::scope(|scope| {
+                    for wi in 0..workers {
+                        scope.spawn(move |_| {
+                            let mut stats = Stats::default();
+                            let mut lin: Vec<f32> = Vec::new();
+                            loop {
+                                if cancelled() {
+                                    break;
+                                }
+                                let k = next.fetch_add(1, Ordering::Relaxed);
+                                if k >= n {
+                                    break;
+                                }
+                                img.active[wi].store(k as u32 + 1, Ordering::Relaxed);
+                                let (x0, y0, x1, y1) = img.rect(k);
+                                let mut bucket = sums[k].lock().unwrap();
+                                lin.clear();
+                                let mut i = 0;
+                                for y in y0..y1 {
+                                    for x in x0..x1 {
+                                        let add = samples(x, y, from, to, &mut stats);
+                                        let px: &mut Sums = (&mut bucket[i * SUMS..(i + 1) * SUMS]).try_into().unwrap();
+                                        for (s, a) in px.iter_mut().zip(add) {
+                                            *s += a;
+                                        }
+                                        lin.extend_from_slice(&resolve(px, to));
+                                        i += 1;
+                                    }
+                                }
+                                drop(bucket);
+                                let row = (x1 - x0) * 4;
+                                {
+                                    let mut lb = img.linear.lock().unwrap();
+                                    for (r, y) in (y0..y1).enumerate() {
+                                        let d = (y * w + x0) * 4;
+                                        lb[d..d + row].copy_from_slice(&lin[r * row..(r + 1) * row]);
+                                    }
+                                }
+                                img.dirty.store(true, Ordering::Release);
+                            }
+                            img.active[wi].store(0, Ordering::Relaxed);
+                            flush(&stats);
+                        });
                     }
-                    let mut stats = Stats::default();
-                    for x in 0..w {
-                        let add = samples(x, y, from, to, &mut stats);
-                        for (s, a) in row[x * SUMS..(x + 1) * SUMS].iter_mut().zip(add) {
-                            *s += a;
-                        }
-                    }
-                    flush(&stats);
                 });
                 if cancelled() {
                     return None;
                 }
                 done = to;
-                let mut lb = img.linear.lock().unwrap();
-                lb.par_chunks_mut(4).zip(sums.par_chunks(SUMS)).for_each(|(px, s)| {
-                    px.copy_from_slice(&resolve(s.try_into().unwrap(), done));
-                });
-                drop(lb);
-                img.dirty.store(true, Ordering::Release);
                 progress.fetch_add(1, Ordering::Relaxed);
             }
             img.linear.lock().unwrap().clone()

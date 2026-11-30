@@ -259,12 +259,15 @@ unfinished areas show the last preview scaled up. Interaction previews render by
 
 A job with `progressive` set (and a `buckets` image) renders the whole frame in **passes**
 instead: 1 sample per pixel, then up to 2, 4, 8, … and the settings' samples last
-(`render::pass_targets`). Each pass adds its samples to per-pixel sums and resolves the image
-into the shared buffer, so a noisy frame shows at once and clears as it goes; `progress` counts
-the passes done, and moving the generation cancels between rows. The samples are the same as a
+(`render::pass_targets`). Each pass goes through the same spiral buckets from the centre; a
+bucket adds its samples to its pixels' sums and resolves them into the shared buffer as it
+finishes, so a noisy frame fills in from the centre and clears pass by pass; `progress` counts
+the passes done, and moving the generation cancels between buckets. The **Progressive** setting
+(`rray:progressive`, on; the GUI's checkbox) is read by interactive callers: the GUI's final
+renders and XMS | Imago's interactive ones. The samples are the same as a
 bucket render's (Z-Sobol indices 0..spp per pixel, powers of two staying well spread at every
-pass), so the last pass gives the same image, summed in another order. XMS | Imago's
-interactive renders use it; `rray` and the GUI still render in buckets.
+pass), so the last pass gives the same image, summed in another order. `rray` writes a file,
+so renders in buckets.
 
 ## Ray differentials
 

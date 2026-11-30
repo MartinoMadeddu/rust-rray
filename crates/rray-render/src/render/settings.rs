@@ -37,6 +37,10 @@ pub struct RenderSettings {
     pub allow_motion_blur: bool,
     /// Depth of field from the camera's lens (off: every camera a pinhole)
     pub depth_of_field: bool,
+    /// Interactive final renders in passes of more samples (1, 2, 4, …), each
+    /// pass in spiral buckets, instead of each bucket at full samples. Read
+    /// by interactive callers (the GUI, XMS | Imago); `rray` writes a file
+    pub progressive: bool,
     /// The working colour space the scene's colours are in (built-in colours such as
     /// the procedural sky are converted into it)
     pub working_space: rray_color::ColorSpace,
@@ -134,6 +138,7 @@ impl Default for RenderSettings {
             motion_blur: false,
             allow_motion_blur: true,
             depth_of_field: true,
+            progressive: true,
             working_space: rray_color::ColorSpace::AcesCg,
             shadows: true,
             ground: true,

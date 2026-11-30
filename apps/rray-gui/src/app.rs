@@ -640,8 +640,11 @@ impl App {
             Arc::new(ProgressImage::new(width, height, self.settings.bucket_size as usize, underlay, self.threads, raw))
         });
         self.partial = buckets.clone();
+        // Progressive: the final render in passes of more samples, each in buckets
+        let progressive_job = !preview && self.settings.progressive;
+        let passes = render::pass_targets(settings.spp).len();
         let job = RenderJob {
-            progressive: false,
+            progressive: progressive_job,
             generation,
             width,
             height,
@@ -665,7 +668,11 @@ impl App {
         let pool = self.pool.clone();
 
         self.progress.store(0, Ordering::Relaxed);
-        self.render_rows = buckets.as_ref().map_or(height, |b| b.order.len());
+        self.render_rows = match &buckets {
+            Some(_) if progressive_job => passes,
+            Some(b) => b.order.len(),
+            None => height,
+        };
         self.rendering = true;
         self.render_is_preview = preview;
 

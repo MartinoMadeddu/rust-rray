@@ -16,7 +16,7 @@
 | Colour | HDRIs are assumed linear Rec.709. |
 | GUI export | Material edits are written for `open_pbr_surface`, `standard_surface` and `UsdPreviewSurface` shaders only (not `.mtlx`-defined or other renderers' shaders). |
 | Output | Beauty only: no AOVs, no denoising. |
-| Rendering | No adaptive sampling yet. Progressive passes are in the library (`RenderJob::progressive`); `rray` and the GUI render in buckets. |
+| Rendering | No adaptive sampling yet. |
 | GUI | Scene management isn't shared with the headless `Session` yet. |
 
 ## Roadmap
