@@ -90,6 +90,7 @@ Options:
     -diff-image d.exr       With -diff: write the per-pixel absolute difference as an image.
     -info                   Verbose progress and statistics.
     -help, -h               Print this message.
+    -version, -v            Print rray's version (0.3.4 · build 12 (a1b2c3d), or (local)).
 ";
 
 struct Args {
@@ -206,6 +207,10 @@ fn parse_args() -> Result<Option<Args>, String> {
         let flag = flag.replace('_', "-");
         match flag.as_str() {
             "-h" | "-help" => return Ok(None),
+            "-version" | "-v" => {
+                println!("rray {}", rray_render::version());
+                std::process::exit(0);
+            }
             "-in" => a.input = Some(value(&mut it, "-in")?.into()),
             "-o" | "-out" => a.output = Some(value(&mut it, "-out")?.into()),
             "-camera" => a.camera = Some(value(&mut it, "-camera")?),

@@ -1,0 +1,184 @@
+# Builds rray and rray-gui for Linux, macOS and Windows and publishes them:
+# - on every push to main, as a pre-release "Build N" of the version in
+#   Cargo.toml (the version does not change with a push);
+# - on a pushed tag v<version> (v0.3.4), as the release "Rray 0.3.4", marked
+#   latest, with that version's section of CHANGELOG.md as its notes. The tag
+#   has to match the version in Cargo.toml. See docs/src/releases.md.
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The build's number, compiled in: "0.3.4 · build 12 (a1b2c3d)" (the
+  # commit is GitHub's GITHUB_SHA).
+  RRAY_BUILD: ${{ github.run_number }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      # A release's tag is its version: v0.3.4 for version = "0.3.4".
+      - name: The tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "Cargo.toml: $version, tag: $GITHUB_REF_NAME"
+          test "v$version" = "$GITHUB_REF_NAME"
+
+      # rray-0.3.4 for a release, rray-0.3.4-build12 for a build of main.
+      - name: Name
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then name="rray-$version"; else name="rray-$version-build$GITHUB_RUN_NUMBER"; fi
+          echo "RRAY_NAME=$name" >> "$GITHUB_ENV"
+          echo "$name"
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Test
+        if: matrix.name == 'linux-x86_64'
+        timeout-minutes: 60
+        run: cargo test --release --target ${{ matrix.target }}
+
+      - name: Build
+        if: runner.os != 'Linux'
+        run: cargo build --release --target ${{ matrix.target }} -p rray -p rray-gui
+
+      # Linux: linked against glibc 2.28 (Rocky Linux 8, RHEL 8 and newer)
+      # by cargo-zigbuild, so the binaries run on older distributions too.
+      - name: Zig
+        if: runner.os == 'Linux'
+        run: |
+          pip install ziglang==0.17.0
+          cargo install cargo-zigbuild --version 0.24.0 --locked
+
+      - name: Build (Linux, glibc 2.28)
+        if: runner.os == 'Linux'
+        run: |
+          cargo zigbuild --release --target ${{ matrix.target }}.2.28 -p rray -p rray-gui
+          for b in rray rray-gui; do
+            newest=$(objdump -T target/${{ matrix.target }}/release/$b | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+            echo "$b: newest glibc symbol $newest"
+            test "$(printf '%s\nGLIBC_2.28\n' "$newest" | sort -V | tail -1)" = "GLIBC_2.28"
+          done
+
+      - name: Package (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          dir="$RRAY_NAME-${{ matrix.name }}"
+          mkdir "$dir"
+          cp target/${{ matrix.target }}/release/rray target/${{ matrix.target }}/release/rray-gui "$dir/"
+          cp README.md CHANGELOG.md "$dir/"
+          cp -r docs/src "$dir/docs"
+          tar czf "$dir.tar.gz" "$dir"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "$env:RRAY_NAME-${{ matrix.name }}"
+          New-Item -ItemType Directory $dir
+          Copy-Item target/${{ matrix.target }}/release/rray.exe "$dir/"
+          Copy-Item target/${{ matrix.target }}/release/rray-gui.exe "$dir/"
+          Copy-Item README.md, CHANGELOG.md "$dir/"
+          Copy-Item -Recurse docs/src "$dir/docs"
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rray-${{ matrix.name }}
+          path: |
+            ${{ env.RRAY_NAME }}-${{ matrix.name }}.tar.gz
+            ${{ env.RRAY_NAME }}-${{ matrix.name }}.zip
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    # A build of main publishes whatever built, even if one platform failed;
+    # a release only when every platform built.
+    if: ${{ !cancelled() && (github.ref_type != 'tag' || needs.build.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      # For CHANGELOG.md, a release's notes.
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la dist
+          test -n "$(ls dist)"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            awk -v v="$version" '
+              $0 ~ "^## \\[?" v "\\]?([ ]|$)" { on = 1; next }
+              on && /^## / { exit }
+              on' CHANGELOG.md > notes.md || true
+            if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --verify-tag \
+              --title "Rray $version" \
+              "${notes[@]}" \
+              --latest
+          else
+            # A build of main: a pre-release, never "latest".
+            tag="build-${{ github.run_number }}"
+            gh release create "$tag" dist/* \
+              --target "${{ github.sha }}" \
+              --title "Build ${{ github.run_number }}" \
+              --notes "Automatic build of ${{ github.sha }}. ${{ github.event.head_commit.message }}" \
+              --prerelease
+          fi

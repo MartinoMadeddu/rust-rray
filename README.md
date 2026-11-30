@@ -20,6 +20,12 @@ MaterialX, OpenEXR and TIFF support included, no C++ dependencies.
 - **Scale**: two-level BVH with prototypes stored once; renders the Moana island (40M instances).
 - **GUI**: instant visibility toggles, `.usda` override-layer export, RenderSettings round trip.
 
+## Download
+
+Releases and builds of `main` for Linux, macOS and Windows are on the
+[Releases page](https://github.com/MartinoMadeddu/rust-rray/releases); see
+[Builds and releases](docs/src/releases.md) and the [changelog](CHANGELOG.md).
+
 ## Build and run
 
 ```sh

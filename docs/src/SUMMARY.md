@@ -19,3 +19,4 @@
 - [Adding a shader node](adding-a-shader-node.md)
 - [Render regression suite](testing.md)
 - [Known limitations and roadmap](limitations.md)
+- [Builds and releases](releases.md)

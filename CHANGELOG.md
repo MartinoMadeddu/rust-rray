@@ -1,0 +1,42 @@
+# Changelog
+
+What changed in each version of Rray. New work goes under **Unreleased**;
+a release moves it under its version (see
+[Releases](docs/src/releases.md)).
+
+## [Unreleased]
+
+## [0.3.4] - 2026-11-30
+
+The first numbered release. Rray now builds on XMS | Imago's fork of
+openusd and is Imago's built-in renderer.
+
+### Added
+
+- Progressive rendering (`rray:progressive`, on): interactive final renders
+  in passes of 1, 2, 4, … samples, each pass in spiral buckets from the
+  centre over the last image. Used by the GUI and by Imago.
+- Depth of field from the camera's `fStop` and `focusDistance`, and the
+  near clipping plane.
+- Bump maps: MaterialX `bump` and `heighttonormal`.
+- Default light (`rray:defaultLight`, `-default-light`, on): the built-in
+  sun and sky light only a scene with no lights; any light turns them off.
+- Switches for motion blur (`rray:motionBlur`, `-motion-blur 0`) and depth
+  of field (`rray:depthOfField`, `-dof 0`).
+- `rray -version` and the GUI's title show the version and, for a build
+  from GitHub, its build number and commit.
+- Builds and releases on GitHub (Linux, macOS, Windows): a pre-release for
+  every push to `main`, a release for every version tag.
+
+### Changed
+
+- `rray-usd` reads USD with Imago's openusd fork (0.8, branch `xms`).
+- Motion blur's camera: the RenderSettings camera, else the stage's only
+  camera; `disableMotionBlur` is followed.
+
+### Fixed
+
+- An unauthored DistantLight intensity is USD's 50000, not 1.
+- With path regularization off, smooth reflections are dropped only after a
+  diffuse bounce, as Arnold's caustics off: a polished metal's
+  interreflections no longer go black.
