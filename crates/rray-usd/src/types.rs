@@ -34,6 +34,12 @@ pub struct UsdCamera {
     pub v_offset: f32,
     /// Clipping range (near, far)
     pub clipping: [f32; 2],
+    /// Thin lens, in world units: radius of the lens (focal length / f-stop / 2;
+    /// 0 = pinhole) and distance to the plane in focus
+    pub lens_radius: f32,
+    pub focus_world: f32,
+    /// Near clipping distance in world units
+    pub near_world: f32,
 }
 
 /// The stage's render settings prim (UsdRender), if any.

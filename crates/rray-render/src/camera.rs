@@ -65,7 +65,7 @@ impl Camera {
         let (fwd, right, up) = self.basis();
         let tan_y = (self.fov_deg.to_radians() * 0.5).tan();
         let tan_x = tan_y * width as f32 / height.max(1) as f32;
-        View { eye: self.eye(), fwd, right, up, tan_x, tan_y, offset: [0.0, 0.0] }
+        View { eye: self.eye(), fwd, right, up, tan_x, tan_y, offset: [0.0, 0.0], ..View::PINHOLE }
     }
 }
 
@@ -83,9 +83,61 @@ pub struct View {
     pub tan_y: f32,
     /// Film offset in tangent units (USD aperture offsets / focal length)
     pub offset: [f32; 2],
+    /// Depth of field (thin lens): lens radius and the distance in focus along
+    /// `fwd`, in world units. Radius 0 = a pinhole
+    pub lens_radius: f32,
+    pub focus: f32,
+    /// Near clipping distance along `fwd` (camera rays start there)
+    pub near: f32,
 }
 
 impl View {
+    /// A pinhole at the origin looking down -Z: fill in what differs
+    pub const PINHOLE: View = View {
+        eye: P3::new(0.0, 0.0, 0.0),
+        fwd: V3::new(0.0, 0.0, -1.0),
+        right: V3::new(1.0, 0.0, 0.0),
+        up: V3::new(0.0, 1.0, 0.0),
+        tan_x: 1.0,
+        tan_y: 1.0,
+        offset: [0.0, 0.0],
+        lens_radius: 0.0,
+        focus: 0.0,
+        near: 0.0,
+    };
+
+    /// The camera ray through film coordinates (sx, sy): from a point on the
+    /// lens (`lens`, in [0, 1)², only read with depth of field) through the
+    /// point in focus, starting at the near clipping plane.
+    #[inline]
+    pub fn ray(&self, sx: f32, sy: f32, lens: [f32; 2]) -> (P3, V3) {
+        let d = self.direction(sx, sy);
+        let (mut origin, mut dir) = (self.eye, d);
+        if self.lens_radius > 0.0 && self.focus > 0.0 {
+            // Concentric disk sample (Shirley-Chiu)
+            let (a, b) = (2.0 * lens[0] - 1.0, 2.0 * lens[1] - 1.0);
+            let (r, phi) = if a == 0.0 && b == 0.0 {
+                (0.0, 0.0)
+            } else if a.abs() > b.abs() {
+                (a, std::f32::consts::FRAC_PI_4 * (b / a))
+            } else {
+                (b, std::f32::consts::FRAC_PI_2 - std::f32::consts::FRAC_PI_4 * (a / b))
+            };
+            let (s, c) = phi.sin_cos();
+            // `d` has unit length along `fwd`: the point in focus is eye + d·focus
+            let focus = self.eye + d * self.focus;
+            origin = self.eye + (self.right * c + self.up * s) * (r * self.lens_radius);
+            dir = focus - origin;
+        }
+        if self.near > 0.0 {
+            // Along `dir`, the near plane is near / (its component along fwd)
+            let along = dir.dot(&self.fwd);
+            if along > 1e-6 {
+                origin += dir * (self.near / along);
+            }
+        }
+        (origin, dir)
+    }
     /// The camera between two poses (motion blur): eye and basis interpolated
     /// linearly at `t` in [0, 1]; projection (field of view, offsets) from `self`.
     pub fn lerp(&self, other: &View, t: f32) -> View {
@@ -116,5 +168,28 @@ impl View {
         let dd = d.dot(&d);
         let unit = |dd_: V3| (dd_ * dd - d * d.dot(&dd_)) / (dd * dd.sqrt());
         crate::shading::RayDiff { dodx: V3::zeros(), dddx: unit(ddx), dody: V3::zeros(), dddy: unit(ddy) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lens_rays_meet_at_the_focus_distance() {
+        let v = View { lens_radius: 0.1, focus: 5.0, ..View::PINHOLE };
+        let (sx, sy) = (0.3, -0.2);
+        let target = v.eye + v.direction(sx, sy) * 5.0;
+        for lens in [[0.1, 0.9], [0.5, 0.5], [0.95, 0.2]] {
+            let (o, d) = v.ray(sx, sy, lens);
+            // On the plane z = -5 the ray reaches the pinhole ray's point
+            let t = (-5.0 - o.z) / d.z;
+            assert!(((o + d * t) - target).norm() < 1e-4, "{lens:?}");
+            assert!((o - v.eye).norm() <= 0.1 + 1e-6);
+        }
+        // Near clip: the ray starts on the plane z = -near
+        let v = View { near: 2.0, ..View::PINHOLE };
+        let (o, _) = v.ray(0.5, 0.5, [0.0, 0.0]);
+        assert!((o.z + 2.0).abs() < 1e-5, "{o:?}");
     }
 }

@@ -49,6 +49,8 @@ const CAMERA_DIMS: u32 = 2;
 /// The shutter-time dimension (motion blur): far beyond every bounce block, so
 /// drawing it moves no other dimension and static renders stay bit-identical
 const TIME_DIM: u32 = 0xFFFF_FF00;
+/// The lens dimensions (depth of field, 2D), likewise apart
+const LENS_DIM: u32 = 0xFFFF_FF02;
 
 /// Offsets within a bounce's block.
 pub mod dim {
@@ -126,6 +128,11 @@ impl<'a> PathSampler<'a> {
             SamplerKind::Random => hash_f32(self.setup.seed, self.x, self.y, self.index, TIME_DIM),
             SamplerKind::ZSobol | SamplerKind::ZSobol4D => self.setup.zsobol.get1(self.morton, TIME_DIM),
         }
+    }
+
+    /// The point on the lens, in [0, 1)² (depth of field only).
+    pub fn lens(&mut self) -> [f32; 2] {
+        self.get_abs2(LENS_DIM)
     }
 
     #[inline]

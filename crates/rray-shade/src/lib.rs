@@ -89,6 +89,9 @@ pub struct Context {
     pub dudy: f32,
     pub dvdx: f32,
     pub dvdy: f32,
+    /// World-space position derivatives along u and v (bump mapping)
+    pub dpdu: [f32; 3],
+    pub dpdv: [f32; 3],
     /// Instance (flag bit cleared), geometry, part and primitive ids
     pub instance_id: u32,
     pub geometry_id: u32,
@@ -262,6 +265,50 @@ pub fn normal_map(texel: [f32; 3], scale: f32, t: [f32; 3], b: [f32; 3], n: [f32
     }
 }
 
+/// The u and v steps of bump mapping's finite differences: half a pixel's
+/// footprint, so the gradient is that of the texture as it is filtered there.
+fn bump_steps(ctx: &Context) -> (f32, f32) {
+    let du = 0.5 * (ctx.dudx.abs() + ctx.dudy.abs());
+    let dv = 0.5 * (ctx.dvdx.abs() + ctx.dvdy.abs());
+    let fallback = ctx.footprint.abs() * 0.5;
+    let pick = |d: f32| if d.is_finite() && d > 0.0 { d } else { fallback }.clamp(1e-5, 0.05);
+    (pick(du), pick(dv))
+}
+
+/// The normal of the surface moved by a height field along `n`: with the
+/// height's gradient (dh/du, dh/dv) and the surface's (dP/du, dP/dv),
+/// N' = normalize(N − ∇h), ∇h the surface gradient of h.
+pub fn bump_normal(n: [f32; 3], dpdu: [f32; 3], dpdv: [f32; 3], dhdu: f32, dhdv: f32) -> [f32; 3] {
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let unit = |v: [f32; 3], or: [f32; 3]| {
+        let l = dot(v, v).sqrt();
+        if l > 1e-12 && l.is_finite() {
+            [v[0] / l, v[1] / l, v[2] / l]
+        } else {
+            or
+        }
+    };
+    // The surface derivatives in N's tangent plane
+    let flat = |d: [f32; 3]| {
+        let k = dot(d, n);
+        [d[0] - n[0] * k, d[1] - n[1] * k, d[2] - n[2] * k]
+    };
+    let (pu, pv) = (flat(dpdu), flat(dpdv));
+    // Surface gradient: ∇h = (dh/du · (Pv × N) + dh/dv · (N × Pu)) / (N · (Pu × Pv))
+    let det = dot(n, cross(pu, pv));
+    if det.abs() < 1e-20 || !det.is_finite() {
+        return n;
+    }
+    let (ru, rv) = (cross(pv, n), cross(n, pu));
+    let g = [
+        (dhdu * ru[0] + dhdv * rv[0]) / det,
+        (dhdu * ru[1] + dhdv * rv[1]) / det,
+        (dhdu * ru[2] + dhdv * rv[2]) / det,
+    ];
+    unit([n[0] - g[0], n[1] - g[1], n[2] - g[2]], n)
+}
+
 /// Texture access, implemented by the renderer.
 pub trait TextureSampler {
     /// Sample texture `slot`; `None` if it isn't loaded or `uv` falls outside a
@@ -337,6 +384,12 @@ pub enum Op {
     ArtisticIor { dst_ior: Reg, dst_ext: Reg, reflectivity: Reg, edge: Reg },
     /// dst = named primvar `slot` at the hit, or `default` if it doesn't exist
     Primvar { dst: Reg, slot: u32, default: Reg },
+    /// Bump mapping: the surface moved along `normal` by `height`.x · `scale`.x
+    /// (world units), its gradient from the program run again a step along u
+    /// and v. `tangent_space` false: dst = the bumped world normal (MaterialX
+    /// `bump`); true: dst = the tangent-space normal encoded in [0, 1], for a
+    /// `normalmap` (MaterialX `heighttonormal`)
+    Bump { dst: Reg, height: Reg, scale: Reg, normal: Reg, tangent_space: bool },
 }
 
 /// Index of a program output (a closure parameter's value at the hit).
@@ -477,22 +530,46 @@ impl Program {
     /// Run the program and report every output as `(output index, value)`.
     pub fn run(&self, ctx: &Context, textures: &dyn TextureSampler, mut out: impl FnMut(usize, V4)) {
         let n = self.registers as usize;
-        if n <= STACK_REGS {
+        if self.ops.iter().any(|o| matches!(o, Op::Bump { .. })) {
+            // Bump: the program a step along u and along v first, for the
+            // height's gradient (three runs, only for such materials)
+            let (du, dv) = bump_steps(ctx);
+            let shifted = |su: f32, sv: f32| {
+                let mut c = ctx.clone();
+                c.uv = [ctx.uv[0] + su, ctx.uv[1] + sv];
+                for k in 0..3 {
+                    c.position[k] += ctx.dpdu[k] * su + ctx.dpdv[k] * sv;
+                }
+                c
+            };
+            let (cu, cv) = (shifted(du, 0.0), shifted(0.0, dv));
+            let mut ru = vec![[0.0f32; 4]; n.max(1)];
+            let mut rv = vec![[0.0f32; 4]; n.max(1)];
+            self.exec(&mut ru, &cu, textures, None);
+            self.exec(&mut rv, &cv, textures, None);
+            let mut regs = vec![[0.0f32; 4]; n.max(1)];
+            self.exec(&mut regs, ctx, textures, Some((&ru, &rv, du, dv)));
+            for (i, (_, r)) in self.outputs.iter().enumerate() {
+                out(i, regs[*r as usize]);
+            }
+        } else if n <= STACK_REGS {
             let mut regs = [[0.0f32; 4]; STACK_REGS];
-            self.exec(&mut regs[..n.max(1)], ctx, textures);
+            self.exec(&mut regs[..n.max(1)], ctx, textures, None);
             for (i, (_, r)) in self.outputs.iter().enumerate() {
                 out(i, regs[*r as usize]);
             }
         } else {
             let mut regs = vec![[0.0f32; 4]; n];
-            self.exec(&mut regs, ctx, textures);
+            self.exec(&mut regs, ctx, textures, None);
             for (i, (_, r)) in self.outputs.iter().enumerate() {
                 out(i, regs[*r as usize]);
             }
         }
     }
 
-    fn exec(&self, r: &mut [V4], ctx: &Context, textures: &dyn TextureSampler) {
+    /// `bump`: the registers of the runs a step along u and v, and the steps
+    /// (None: a `Bump` op leaves the normal as it is).
+    fn exec(&self, r: &mut [V4], ctx: &Context, textures: &dyn TextureSampler, bump: Option<(&[V4], &[V4], f32, f32)>) {
         for &(reg, v) in &self.consts {
             r[reg as usize] = v;
         }
@@ -589,6 +666,29 @@ impl Program {
                 Op::Primvar { dst, slot, default } => {
                     r[dst as usize] = textures.primvar(slot).unwrap_or(r[default as usize]);
                 }
+                Op::Bump { dst, height, scale, normal, tangent_space } => {
+                    let nr = r[normal as usize];
+                    let n = [nr[0], nr[1], nr[2]];
+                    let flat = if tangent_space { [0.5, 0.5, 1.0] } else { n };
+                    let v = match bump {
+                        None => flat,
+                        Some((ru, rv, du, dv)) => {
+                            let s = r[scale as usize][0];
+                            let h = r[height as usize][0] * s;
+                            let dhdu = (ru[height as usize][0] * s - h) / du;
+                            let dhdv = (rv[height as usize][0] * s - h) / dv;
+                            let b = bump_normal(n, ctx.dpdu, ctx.dpdv, dhdu, dhdv);
+                            if tangent_space {
+                                // In the frame `normalmap` decodes with, encoded in [0, 1]
+                                let d = |a: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                                [d(ctx.tangent) * 0.5 + 0.5, d(ctx.bitangent) * 0.5 + 0.5, d(n) * 0.5 + 0.5]
+                            } else {
+                                b
+                            }
+                        }
+                    };
+                    r[dst as usize] = [v[0], v[1], v[2], 0.0];
+                }
                 Op::ArtisticIor { dst_ior, dst_ext, reflectivity, edge } => {
                     let (a, b) = (r[reflectivity as usize], r[edge as usize]);
                     let mut ior = [0.0f32; 4];
@@ -640,6 +740,7 @@ impl Program {
                 Op::Combine { dst, x, y, z, w } => (dst, union(&deps, &[x, y, z, w])),
                 Op::Geom { dst, .. } => (dst, Vec::new()),
                 Op::Primvar { dst, default, .. } => (dst, union(&deps, &[default])),
+                Op::Bump { dst, height, scale, normal, .. } => (dst, union(&deps, &[height, scale, normal])),
                 Op::NormalMap { dst, texel, scale, normal, tangent, bitangent } => {
                     (dst, union(&deps, &[texel, scale, normal, tangent, bitangent]))
                 }

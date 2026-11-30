@@ -112,6 +112,10 @@ pub(crate) struct Tracer<'a> {
     s: &'a RenderSettings,
     env: &'a Environment,
     env_is_hdri: bool,
+    /// The environment lights the scene: a map, or the default sky
+    env_on: bool,
+    /// The default sun lights the scene
+    sun: bool,
     /// Radiance scale of the environment when used as a light
     env_scale: f32,
     lights: &'a LightSet,
@@ -145,10 +149,14 @@ impl<'a> Tracer<'a> {
             Some((min, max)) => (((max - min).norm() * 0.5).max(1e-3), min.y),
             None => (1.0, 0.0),
         };
+        // Default light (sun, sky) only for a scene with no light and no map
+        let default_on = s.default_light && env.is_none() && lights.is_empty();
         let (env, env_is_hdri, env_scale) = match env {
             Some(e) => (e, true, s.env_intensity),
-            None => (procedural_sky(s.working_space), false, s.ambient),
+            None => (procedural_sky(s.working_space), false, if default_on { s.ambient } else { 0.0 }),
         };
+        let env_on = env_is_hdri || default_on;
+        let sun = s.sun_enabled && s.default_light && lights.is_empty();
         // Materials light can pass through: transmission, cutout opacity, or a network
         // driving either; closure materials with transmissive lobes
         let slot_transmits: Vec<bool> = (0..materials.len().max(networks.len()))
@@ -175,6 +183,8 @@ impl<'a> Tracer<'a> {
             s,
             env,
             env_is_hdri,
+            env_on,
+            sun,
             env_scale,
             lights,
             fast,
@@ -792,12 +802,17 @@ impl<'a> Tracer<'a> {
 
     /// Environment radiance as a light (consistent with its sampling density).
     fn env_light(&self, d: &V3) -> V3 {
+        if !self.env_on {
+            return V3::zeros();
+        }
         self.env.radiance(&self.to_env(d)) * self.env_scale
     }
 
     /// What camera rays see when they miss everything.
     fn camera_background(&self, d: &V3) -> V3 {
-        if self.env_is_hdri {
+        if !self.env_on {
+            V3::zeros()
+        } else if self.env_is_hdri {
             if self.s.env_background {
                 self.env_light(d)
             } else {
@@ -805,7 +820,7 @@ impl<'a> Tracer<'a> {
             }
         } else {
             let mut c = mul3(rec709_to(self.s.working_space), sky_color(d));
-            if self.s.sun_enabled {
+            if self.sun {
                 c += V3::repeat(d.dot(&self.light_dir).max(0.0).powf(800.0) * 6.0);
             }
             c

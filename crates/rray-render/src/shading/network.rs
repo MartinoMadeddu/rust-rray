@@ -34,6 +34,8 @@ fn program_context(sp: &ShadingPoint, needs: Needs) -> Context {
         dudy: sp.dudy,
         dvdx: sp.dvdx,
         dvdy: sp.dvdy,
+        dpdu: v(&sp.dPdu),
+        dpdv: v(&sp.dPdv),
         ..Context::default()
     };
     if needs.object_space {

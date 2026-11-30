@@ -97,7 +97,7 @@ impl<'a> Tracer<'a> {
                 let d = ray.direction;
                 if path.depth == 0 {
                     radiance += throughput.component_mul(&self.camera_background(&d));
-                } else if !through_transmission {
+                } else if !through_transmission && self.env_on {
                     // MIS against environment sampling (power or balance heuristic, per map)
                     let env_pdf = self.env.pdf(&self.to_env(&d)) * n_env as f32;
                     let w = if last_pdf > 0.0 && !prev_skipped_nee { 1.0 - self.env.mis_light_weight(env_pdf, last_pdf) } else { 1.0 };
@@ -261,7 +261,7 @@ impl<'a> Tracer<'a> {
     fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, n_env: u32, ps: &mut PathSampler, stats: &mut Stats) -> V3 {
         let mut sum = V3::zeros();
 
-        if self.s.sun_enabled && Self::consistent(h, &self.light_dir) {
+        if self.sun && Self::consistent(h, &self.light_dir) {
             let l = self.light_dir;
             let f = bsdf.eval(&l);
             if f.max() > 0.0 {
@@ -326,7 +326,7 @@ impl<'a> Tracer<'a> {
 
         // Environment: importance-sampled (compensated), MIS against BSDF sampling
         // (power heuristic for peaky maps, balance for broad ones)
-        for k in 0..n_env {
+        for k in 0..if self.env_on { n_env } else { 0 } {
             let [e1, e2] = ps.get2(dim::ENV + 2 * k);
             let Some((d_env, env_pdf)) = self.env.sample(e1, e2) else { continue };
             let wi = self.from_env(&d_env);

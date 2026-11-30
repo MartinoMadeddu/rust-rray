@@ -153,6 +153,7 @@ impl OverrideLayer {
         self.set(path, "custom uniform float rray:filterWidth", &fmt_f(s.filter_width as f64));
         self.set(path, "custom uniform int rray:lightSamples", &s.light_samples.to_string());
         self.set(path, "custom uniform int rray:envLightSamples", &s.ibl_samples.to_string());
+        self.set(path, "custom uniform bool rray:defaultLight", b(s.default_light));
         self.render_settings = Some(path.to_string());
     }
 

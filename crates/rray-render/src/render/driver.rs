@@ -97,7 +97,9 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                 (Some(close), true) => view.lerp(close, stats.time),
                 _ => view,
             };
-            let ray = Ray::new(v.eye, v.direction(sx, sy));
+            let lens = if v.lens_radius > 0.0 { ps.lens() } else { [0.0, 0.0] };
+            let (origin, dir) = v.ray(sx, sy, lens);
+            let ray = Ray::new(origin, dir);
             // Ray differential: one texture-footprint step (see `diff_scale`)
             let diff = v.differential(sx, sy, w, h, diff_scale);
             let (mut c, hit) = tracer.radiance(&ray, Some(&diff), &mut ps, stats);

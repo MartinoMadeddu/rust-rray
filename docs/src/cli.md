@@ -46,6 +46,7 @@ cargo install --path apps/rray
 | `-sampler name` | `zsobol4d` (joint 4D stratification per bounce and light sample), `zsobol` (Z-ordered Sobol, 2D pairs) or `random`. See [Sampling](rendering.md#sampling). | `zsobol4d` |
 | `-legacy-rr` | Previous Russian roulette, for comparisons. | off |
 | `-transmit-shadow 0\|1` | Transmissive shadows: shadow rays pass through glass and cut-outs, tinted, refraction ignored. `0` = they stop at every surface. See [Transmissive shadows](rendering.md#transmissive-shadows). | `1` |
+| `-default-light 0\|1` | Default light: a sun and sky for a scene with no lights and no environment map. `0` = never (black without lights). See [Lights](lights.md). | `1` |
 | `-filter name` | Pixel filter: `box` or `mitchell` (see [Pixel filtering](rendering.md#pixel-filtering)). | `box` |
 | `-filter-width w` | Filter width in pixels. | box 1, mitchell 4 |
 | `-texture-cache MB` | Texture tile cache budget; tiled EXRs are read on demand (see [Texture cache](textures.md#texture-cache)). | `2048` |

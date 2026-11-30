@@ -45,6 +45,10 @@ pub struct RenderSettings {
     pub light_elevation: f32,
     /// Procedural-sky ambient (only used without an HDRI)
     pub ambient: f32,
+    /// Default light: the sun and procedural sky above light a scene with no
+    /// lights and no environment map. A scene with any light never gets them,
+    /// as default ("headlight") lighting in other renderers. Off = never
+    pub default_light: bool,
 
     // Environment / IBL
     pub env_intensity: f32,
@@ -131,6 +135,7 @@ impl Default for RenderSettings {
             light_azimuth: 35.0,
             light_elevation: 50.0,
             ambient: 0.35,
+            default_light: true,
             env_intensity: 1.0,
             env_rotation: 0.0,
             env_orient: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],

@@ -26,6 +26,9 @@ pub fn view_from_usd(cam: &UsdCamera, width: usize, height: usize) -> View {
         tan_x,
         tan_y,
         offset: [cam.h_offset / f, cam.v_offset / f],
+        lens_radius: cam.lens_radius,
+        focus: cam.focus_world,
+        near: cam.near_world,
     }
 }
 
@@ -52,6 +55,11 @@ impl<'s> Ctx<'s> {
             V3::new(v.x as f32, v.y as f32, v.z as f32).normalize()
         };
         let focus = c.focus_distance.at(t).unwrap_or(0.0);
+        // World units per camera unit (a scaled camera, a stage in other units)
+        let unit = (m3.determinant().abs().cbrt() as f32).max(1e-12);
+        // USD: focal length in tenths of a scene unit, f-stop 0 = no depth of field
+        let f_stop = c.f_stop.at(t).unwrap_or(0.0);
+        let lens_radius = if f_stop > 0.0 && focus > 0.0 { focal as f32 * 0.1 / f_stop * 0.5 * unit } else { 0.0 };
         UsdCamera {
             name: name.to_string(),
             at_close: None,
@@ -67,6 +75,9 @@ impl<'s> Ctx<'s> {
             h_offset: hoff as f32,
             v_offset: voff as f32,
             clipping: c.clipping_range,
+            lens_radius,
+            focus_world: focus * unit,
+            near_world: c.clipping_range[0].max(0.0) * unit,
         }
     }
 
@@ -98,6 +109,7 @@ pub const RRAY_SETTINGS: &[(&str, &str)] = &[
     ("rray:filterWidth", "-filter-width"),
     ("rray:lightSamples", "-light-samples"),
     ("rray:envLightSamples", "-env-samples"),
+    ("rray:defaultLight", "-default-light"),
 ];
 
 /// Sampler token as written in RenderSettings.
@@ -148,6 +160,7 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
             "rray:filterWidth" => num(v).map(|x| s.filter_width = x.max(0.0) as f32).is_some(),
             "rray:lightSamples" => num(v).map(|x| s.light_samples = (x as u32).max(1)).is_some(),
             "rray:envLightSamples" => num(v).map(|x| s.ibl_samples = (x as u32).max(1)).is_some(),
+            "rray:defaultLight" => num(v).map(|x| s.default_light = x != 0.0).is_some(),
             "rray:sampler" => match text(v).as_deref() {
                 Some("random") => (s.sampler = rray_render::sampling::SamplerKind::Random, true).1,
                 Some("zsobol") => (s.sampler = rray_render::sampling::SamplerKind::ZSobol, true).1,

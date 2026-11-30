@@ -17,7 +17,8 @@
 //! conditionals (`ifgreater`, `ifgreatereq`, `ifequal`); geometry (`position`,
 //! `normal`, `tangent`, `bitangent` in object or world `space`, `viewdirection`,
 //! and `geompropvalue` built-ins `rray:Ng`, `rray:Ns`, `rray:barycentric`, `rray:instance_id`,
-//! `rray:geometry_id`, `rray:part_id`, `rray:primitive_id`); `normalmap`;
+//! `rray:geometry_id`, `rray:part_id`, `rray:primitive_id`); `normalmap`, `bump`,
+//! `heighttonormal`;
 //! `artistic_ior`. Closure nodes are compiled by [`compile_surface`].
 
 use std::collections::{BTreeMap, HashMap};
@@ -832,6 +833,9 @@ impl<'a> Compiler<'a> {
             "viewdirection" => Some(self.geom(scope, Geom::View)),
             // ---- normal mapping (tangent space) ----
             "normalmap" => self.normalmap_node(scope, node),
+            // ---- bump mapping (height → normal) ----
+            "bump" => self.bump_node(scope, node, false),
+            "heighttonormal" => self.bump_node(scope, node, true),
             // ---- conductor IOR from artist colours (two outputs) ----
             "artistic_ior" => self.artistic_ior_node(scope, node, output),
             _ => return None,
@@ -943,6 +947,25 @@ impl<'a> Compiler<'a> {
             (self.reg(texel), self.reg(scale), self.reg(normal), self.reg(tangent), self.reg(bitangent));
         let dst = self.alloc();
         self.prog.ops.push(Op::NormalMap { dst, texel, scale, normal, tangent, bitangent });
+        Some(Val::Reg(dst))
+    }
+
+    /// MaterialX `bump` (height, scale, normal → world normal) and
+    /// `heighttonormal` (in, scale → tangent-space normal for `normalmap`).
+    fn bump_node(&mut self, scope: &Scope, node: &Node, tangent_space: bool) -> Option<Val> {
+        let height = self.get(scope, node, if tangent_space { "in" } else { "height" }, [0.0; 4])?;
+        let scale = self.get(scope, node, "scale", [1.0; 4])?;
+        let normal = match node.inputs.get("normal").filter(|_| !tangent_space) {
+            Some(i) => self.input(scope, i)?,
+            None => self.geom(scope, Geom::Normal),
+        };
+        // A constant height has no gradient: the normal as it is
+        if matches!(height, Val::Const(_)) {
+            return Some(if tangent_space { Val::Const([0.5, 0.5, 1.0, 0.0]) } else { normal });
+        }
+        let (height, scale, normal) = (self.reg(height), self.reg(scale), self.reg(normal));
+        let dst = self.alloc();
+        self.prog.ops.push(Op::Bump { dst, height, scale, normal, tangent_space });
         Some(Val::Reg(dst))
     }
 
@@ -1309,6 +1332,60 @@ mod tests {
         assert!(!n.object_space);
         let n = needs(r#"<materialx version="1.39"><geompropvalue name="out" type="float"><input name="geomprop" type="string" value="rray:instance_id"/></geompropvalue></materialx>"#);
         assert!(n.ids && !n.object_space);
+    }
+
+    #[test]
+    fn bump_tilts_the_normal_against_the_slope() {
+        use rray_shade::{Context, TextureSampler};
+        struct NoTex;
+        impl TextureSampler for NoTex {
+            fn sample(&self, _: u32, _: [f32; 2], _: rray_shade::Footprint) -> Option<V4> {
+                None
+            }
+        }
+        // A height rising along u (h = u · 0.5), on a plane with dP/du = x, dP/dv = y
+        let run = |xml: &str| {
+            let doc = Document::parse(xml).expect("parses");
+            let out = Input::Node { node: "out".into(), output: None };
+            let c = compile(&doc.root, &[("value".into(), out)], None, &|f: &str| f.to_string());
+            let ctx = Context {
+                uv: [0.25, 0.5],
+                normal: [0.0, 0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0],
+                bitangent: [0.0, 1.0, 0.0],
+                dpdu: [1.0, 0.0, 0.0],
+                dpdv: [0.0, 1.0, 0.0],
+                dudx: 0.01,
+                dvdy: 0.01,
+                ..Context::default()
+            };
+            let mut v = [0.0; 4];
+            c.program.run(&ctx, &NoTex, |_, x| v = x);
+            v
+        };
+        let height = r#"<texcoord name="tc" type="vector2"/>
+            <extract name="u" type="float"><input name="in" type="vector2" nodename="tc"/><input name="index" type="integer" value="0"/></extract>"#;
+        let want = [-0.5 / 1.25f32.sqrt(), 0.0, 1.0 / 1.25f32.sqrt()];
+        let close = |v: V4| (0..3).all(|i| (v[i] - want[i]).abs() < 1e-3);
+        let v = run(&format!(
+            r#"<materialx version="1.39">{height}
+            <bump name="out" type="vector3"><input name="height" type="float" nodename="u"/><input name="scale" type="float" value="0.5"/></bump>
+            </materialx>"#
+        ));
+        assert!(close(v), "bump: {v:?}, want {want:?}");
+        // heighttonormal into normalmap: the same normal
+        let v = run(&format!(
+            r#"<materialx version="1.39">{height}
+            <heighttonormal name="h" type="vector3"><input name="in" type="float" nodename="u"/><input name="scale" type="float" value="0.5"/></heighttonormal>
+            <normalmap name="out" type="vector3"><input name="in" type="vector3" nodename="h"/></normalmap>
+            </materialx>"#
+        ));
+        assert!(close(v), "heighttonormal + normalmap: {v:?}, want {want:?}");
+        // A constant height: the normal as it is, no extra runs
+        let v = run(r#"<materialx version="1.39">
+            <bump name="out" type="vector3"><input name="height" type="float" value="0.3"/></bump>
+            </materialx>"#);
+        assert!((v[2] - 1.0).abs() < 1e-6, "{v:?}");
     }
 
     #[test]

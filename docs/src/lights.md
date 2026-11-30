@@ -16,8 +16,15 @@ Following UsdLux:
 - **ShapingAPI**: `shaping:cone:angle`, `shaping:cone:softness` and `shaping:focus` shape the
   emission around the light's −Z axis (spotlights).
 
-**DistantLight** intensity is treated as irradiance. **USD light scale** in the GUI scales all
-stage lights, useful when a DCC's units differ.
+**DistantLight** intensity is treated as irradiance; unauthored, it is USD's fallback, 50000
+(the others' is 1). **USD light scale** in the GUI scales all stage lights, useful when a DCC's
+units differ.
+
+**Default light.** A scene with no lights and no environment map is lit by a built-in sun and
+procedural sky, so it renders at all. Any light (a USD light, a DomeLight, a loaded map) turns
+both off: they aren't sampled, and the background is black, as default lighting in other
+renderers. **Default light** off (`-default-light 0`, `rray:defaultLight`, the GUI's checkbox)
+never uses them.
 
 ## Light types
 
@@ -99,7 +106,7 @@ stratification is preserved.
 | Orientation | The UsdLux / OpenEXR latlong convention: +Y at the top row, the image centre facing +Z, a quarter from the left facing +X. The dome's full transform rotation is applied. |
 | Pole axis | See below. |
 | No texture | The dome's constant colour. |
-| No DomeLight | A procedural sky (**Sky intensity** in the GUI). |
+| No DomeLight | A procedural sky (**Sky intensity** in the GUI), only as the default light (below). |
 
 ### Dome pole
 

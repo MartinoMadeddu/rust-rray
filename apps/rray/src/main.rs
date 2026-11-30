@@ -36,6 +36,8 @@ Options:
     -transmit-shadow 0|1    Transmissive shadows (default 1): shadow rays pass through glass
                             and cut-outs, tinted, refraction ignored, caustics off. 0 = shadow
                             rays stop at every surface. Per object: primvars:rray:opaque.
+    -default-light 0|1      Default light (default 1): a sun and sky light a scene with no
+                            lights and no environment map. 0 = never (black without lights).
     -legacy-rr              Previous Russian roulette (survival capped at 95 %, no refraction
                             correction), for comparisons.
     -filter name            Pixel filter: box (default) or mitchell.
@@ -123,6 +125,7 @@ struct Args {
     regularize: bool,
     legacy_rr: bool,
     transmit_shadows: bool,
+    default_light: bool,
     clamp: Option<f32>,
     compare: Option<PathBuf>,
     diff: Option<(PathBuf, PathBuf)>,
@@ -165,6 +168,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         regularize: false,
         legacy_rr: false,
         transmit_shadows: true,
+        default_light: true,
         clamp: None,
         compare: None,
         diff: None,
@@ -261,6 +265,13 @@ fn parse_args() -> Result<Option<Args>, String> {
                     "1" | "on" | "true" | "yes" => true,
                     "0" | "off" | "false" | "no" => false,
                     other => return Err(format!("-transmit-shadow: expected 0 or 1, got `{other}`")),
+                }
+            }
+            "-default-light" => {
+                a.default_light = match value(&mut it, "-default-light")?.to_ascii_lowercase().as_str() {
+                    "1" | "on" | "true" | "yes" => true,
+                    "0" | "off" | "false" | "no" => false,
+                    other => return Err(format!("-default-light: expected 0 or 1, got `{other}`")),
                 }
             }
             "-clamp" => a.clamp = Some(num(value(&mut it, "-clamp")?, "-clamp")?),
@@ -457,6 +468,7 @@ fn main() -> ExitCode {
     settings.regularize = args.regularize;
     settings.legacy_roulette = args.legacy_rr;
     settings.transmissive_shadows = args.transmit_shadows;
+    settings.default_light = args.default_light;
     if let Some(c) = args.clamp {
         settings.clamp = c.max(0.0);
     }

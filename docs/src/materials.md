@@ -189,6 +189,11 @@ and path regularization applies to their microfacet lobes like it does for OpenP
 `open_pbr_surface`, `standard_surface` and `UsdPreviewSurface` keep using the OpenPBR model
 above.
 
+**Bump maps:** MaterialX `bump` (a height, its `scale`, the `normal` to bump) gives a world
+normal for `normal` inputs; `heighttonormal` gives a tangent-space normal for a `normalmap`. The
+height is in scene units along the normal; its gradient comes from running the material again
+half a pixel's footprint along u and along v (three runs, only for materials with a bump).
+
 **Per-lobe normals:** a lobe whose `normal` input is connected (typically a `normalmap`) gets its
 own shading frame. It's evaluated and sampled in that frame, bent just enough toward the
 surface normal that the view direction stays above it, so glaze, metal and dust can each carry

@@ -303,6 +303,10 @@ impl App {
             ui.add(egui::Slider::new(&mut self.settings.ambient, 0.0..=2.0).text("Sky intensity"));
         }
 
+        ui.checkbox(&mut self.settings.default_light, "Default light").on_hover_text(
+            "The sun and sky light a scene with no lights (a USD light, or a loaded HDRI \
+             for the sky). Off: never, the scene is black without lights",
+        );
         ui.checkbox(&mut self.settings.sun_enabled, "Sun (directional light)");
         if self.settings.sun_enabled {
             ui.add(egui::Slider::new(&mut self.settings.sun_intensity, 0.0..=20.0).text("Sun intensity"));

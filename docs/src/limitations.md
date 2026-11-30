@@ -7,10 +7,10 @@
 | USD | `.mtlx` references are found in `.usda` root layers only (not binary or nested layers). Most MaterialX standard-library nodes aren't implemented yet. Collection-based material bindings, UsdSkel skinning, NURBS, volumes and RenderProduct/RenderVar aren't supported. Textures inside `.usdz` archives aren't extracted. |
 | Geometry | Subdivision is uniform (no adaptive refinement), UVs refine linearly, no displacement. |
 | Curves | Shaded with OpenPBR; no hair BSDF yet. No round-tube mode for thick curves. Curve leaves use axis-aligned boxes (split into up to 3 pieces). Oriented bounding boxes, as Embree uses for hair, would traverse faster but build slower; they're planned once load times match other renderers. |
-| Materials | Generalized-Schlick transmission isn't supported; subsurface renders as diffuse; transmission scattering is ignored; no bump / height maps yet (normal maps are supported); anisotropy direction doesn't follow UV tangents yet. |
+| Materials | Generalized-Schlick transmission isn't supported; subsurface renders as diffuse; transmission scattering is ignored; anisotropy direction doesn't follow UV tangents yet. |
 | Ray offsets | Secondary rays start a fixed, scene-scaled distance off the surface. The robust offset of Wächter & Binder 2019 needs hit points reconstructed from barycentrics, planned together. |
 | Lights | No mesh or portal lights, RectLight textures, IES profiles or light linking. Transmissive shadows ignore refraction; sharp refractive caustics need a dedicated technique (manifold next-event estimation, planned). |
-| Camera | No depth of field; clipping range isn't applied. |
+| Camera | Far clipping isn't applied (near is). No lens shapes (bokeh blades) or tilt-shift. |
 | Motion blur | Camera, transforms and deforming meshes only: not yet `velocities`, animated PointInstancer arrays or deforming curves. Transforms interpolate linearly (large rotations between samples shear slightly). Motion blur is in `rray`; the GUI renders instants. |
 | Scene layer | Prims under `over` (undefined) prims are traversed, unlike USD's default. Ptex textures aren't supported. |
 | Colour | HDRIs are assumed linear Rec.709. |
@@ -28,7 +28,7 @@ Roughly in the order planned:
 2. **AOVs and render outputs**: albedo, normal, depth, diffuse/specular, light groups;
    multi-layer EXR; USD RenderProduct / RenderVar; `rray` frame ranges.
 3. **Denoising** with Intel Open Image Denoise, using the albedo and normal AOVs.
-4. **Bump and height maps**, and anisotropy along UV tangents.
+4. **Anisotropy along UV tangents** (bump maps and depth of field are done).
 5. **Progressive and adaptive rendering**, with Z++ temporal sample ordering across passes.
 6. **Motion blur, remaining**: `velocities`, animated PointInstancer arrays, deforming curves.
 7. **Displacement** on top of subdivision.

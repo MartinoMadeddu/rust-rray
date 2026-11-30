@@ -34,7 +34,7 @@ impl<'a> Tracer<'a> {
             };
             let mut c = bsdf.emission;
 
-            if self.s.sun_enabled {
+            if self.sun {
                 let l = self.light_dir;
                 let f = bsdf.eval(&l);
                 if f.max() > 0.0 && !(shadows && self.occluded(self.offset(&h, &l), l, stats)) {
