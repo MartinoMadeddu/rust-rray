@@ -6,7 +6,9 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
-## [0.3.5] - 2026-11-30
+## [0.3.6] - 2026-11-30
+
+(0.3.5 was skipped: its tag went out on 0.3.4's commit.)
 
 ### Added
 
