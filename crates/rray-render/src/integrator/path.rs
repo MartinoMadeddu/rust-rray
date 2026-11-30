@@ -152,10 +152,12 @@ impl<'a> Tracer<'a> {
             }
             channel = bsdf.selected_channel;
 
-            // Caustics off (path regularization off): after a diffuse / rough bounce,
-            // smooth reflections aren't followed. Otherwise a path occasionally finds a
-            // bright light through a mirror-like reflection: reflective caustic fireflies
-            if !self.s.regularize && path.non_specular {
+            // Caustics off (path regularization off): after a diffuse bounce, smooth
+            // reflections aren't followed. Otherwise a path occasionally finds a bright
+            // light through a mirror-like reflection: reflective caustic fireflies. Only
+            // after a diffuse bounce, as Arnold's caustics off: after a glossy one (a
+            // polished metal seeing itself) they are kept, or interreflections go black
+            if !self.s.regularize && path.diffuse_depth > 0 {
                 bsdf.drop_smooth_reflection(CAUSTIC_ALPHA);
             }
             // Emissive surfaces are not light-sampled, so no MIS weight here
