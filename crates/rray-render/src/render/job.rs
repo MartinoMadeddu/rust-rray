@@ -33,6 +33,9 @@ pub struct RenderJob {
     pub fast: bool,
     /// Render in spiral buckets into this shared image (None = scanlines)
     pub buckets: Option<Arc<ProgressImage>>,
+    /// With `buckets`: render the whole frame in passes of more samples each
+    /// instead, the image in `buckets` resolved after each pass
+    pub progressive: bool,
 }
 
 pub struct RenderOutput {

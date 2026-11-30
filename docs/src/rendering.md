@@ -255,6 +255,17 @@ Full renders are split into buckets (16–128 px, default 32) rendered in a **sq
 the centre**. Finished buckets appear immediately; active ones are outlined in orange;
 unfinished areas show the last preview scaled up. Interaction previews render by scanline.
 
+## Progressive passes
+
+A job with `progressive` set (and a `buckets` image) renders the whole frame in **passes**
+instead: 1 sample per pixel, then up to 2, 4, 8, … and the settings' samples last
+(`render::pass_targets`). Each pass adds its samples to per-pixel sums and resolves the image
+into the shared buffer, so a noisy frame shows at once and clears as it goes; `progress` counts
+the passes done, and moving the generation cancels between rows. The samples are the same as a
+bucket render's (Z-Sobol indices 0..spp per pixel, powers of two staying well spread at every
+pass), so the last pass gives the same image, summed in another order. XMS | Imago's
+interactive renders use it; `rray` and the GUI still render in buckets.
+
 ## Ray differentials
 
 Each camera ray carries a **ray differential** (Igehy 1999): how its origin and direction change
@@ -374,7 +385,9 @@ First pixel 17.9 s after Open: import 15.4 s → apply on UI thread 0.3 s → sc
 
 Motion blur is on when the render has a **shutter interval**: the render camera's
 `shutter:open` / `shutter:close` (offsets from the frame, e.g. 0 and 0.5, or −0.25 and 0.25), or
-`rray -shutter OPEN CLOSE`. Each camera path then gets its own time within the shutter (a
+`rray -shutter OPEN CLOSE`. The render camera is the one `-camera` names, else the RenderSettings
+camera, else the stage's camera when it has only one. RenderSettings' `disableMotionBlur` or
+`rray:motionBlur` 0 turn it off (no time samples read). Each camera path then gets its own time within the shutter (a
 dedicated sampler dimension), and everything it hits is seen at that time. `-no-motion-blur`
 renders an instant.
 

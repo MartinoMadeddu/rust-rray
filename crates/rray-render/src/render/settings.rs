@@ -32,6 +32,11 @@ pub struct RenderSettings {
     /// Motion blur: each camera path gets a time within the shutter (camera and,
     /// later, objects move during it). Off = an instant, bit-identical to before
     pub motion_blur: bool,
+    /// The user's switch: motion blur off even when the shutter is open
+    /// (`rray:motionBlur`; `motion_blur` is whether the scene has it)
+    pub allow_motion_blur: bool,
+    /// Depth of field from the camera's lens (off: every camera a pinhole)
+    pub depth_of_field: bool,
     /// The working colour space the scene's colours are in (built-in colours such as
     /// the procedural sky are converted into it)
     pub working_space: rray_color::ColorSpace,
@@ -127,6 +132,8 @@ impl Default for RenderSettings {
             spp: 16,
             max_bounces: 4,
             motion_blur: false,
+            allow_motion_blur: true,
+            depth_of_field: true,
             working_space: rray_color::ColorSpace::AcesCg,
             shadows: true,
             ground: true,

@@ -154,6 +154,8 @@ impl OverrideLayer {
         self.set(path, "custom uniform int rray:lightSamples", &s.light_samples.to_string());
         self.set(path, "custom uniform int rray:envLightSamples", &s.ibl_samples.to_string());
         self.set(path, "custom uniform bool rray:defaultLight", b(s.default_light));
+        self.set(path, "custom uniform bool rray:motionBlur", b(s.allow_motion_blur));
+        self.set(path, "custom uniform bool rray:depthOfField", b(s.depth_of_field));
         self.render_settings = Some(path.to_string());
     }
 

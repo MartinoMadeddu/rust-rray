@@ -110,6 +110,8 @@ pub const RRAY_SETTINGS: &[(&str, &str)] = &[
     ("rray:lightSamples", "-light-samples"),
     ("rray:envLightSamples", "-env-samples"),
     ("rray:defaultLight", "-default-light"),
+    ("rray:motionBlur", "-motion-blur"),
+    ("rray:depthOfField", "-dof"),
 ];
 
 /// Sampler token as written in RenderSettings.
@@ -161,6 +163,8 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
             "rray:lightSamples" => num(v).map(|x| s.light_samples = (x as u32).max(1)).is_some(),
             "rray:envLightSamples" => num(v).map(|x| s.ibl_samples = (x as u32).max(1)).is_some(),
             "rray:defaultLight" => num(v).map(|x| s.default_light = x != 0.0).is_some(),
+            "rray:motionBlur" => num(v).map(|x| s.allow_motion_blur = x != 0.0).is_some(),
+            "rray:depthOfField" => num(v).map(|x| s.depth_of_field = x != 0.0).is_some(),
             "rray:sampler" => match text(v).as_deref() {
                 Some("random") => (s.sampler = rray_render::sampling::SamplerKind::Random, true).1,
                 Some("zsobol") => (s.sampler = rray_render::sampling::SamplerKind::ZSobol, true).1,

@@ -78,7 +78,10 @@ Options:
                             exit without rendering. Honours -frame, -no-curves.
     -shutter OPEN CLOSE     Motion-blur shutter, in frames relative to the current one (e.g.
                             -0.25 0.25). Default: the render camera's shutter:open / close.
-    -no-motion-blur         Render an instant even when the camera has a shutter.
+    -no-motion-blur         Render an instant even when the camera has a shutter
+                            (also -motion-blur 0).
+    -dof 0|1                Depth of field from the camera's fStop and focusDistance
+                            (default 1). 0 = every camera a pinhole.
     -compare ref.exr        After rendering, print the error (RMSE, relMSE) against a reference.
                             Use EXR references for noise (linear light); a PNG / JPEG reference
                             is compared in display space, against the render encoded as PNG.
@@ -126,6 +129,7 @@ struct Args {
     legacy_rr: bool,
     transmit_shadows: bool,
     default_light: bool,
+    dof: bool,
     clamp: Option<f32>,
     compare: Option<PathBuf>,
     diff: Option<(PathBuf, PathBuf)>,
@@ -169,6 +173,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         legacy_rr: false,
         transmit_shadows: true,
         default_light: true,
+        dof: true,
         clamp: None,
         compare: None,
         diff: None,
@@ -176,6 +181,13 @@ fn parse_args() -> Result<Option<Args>, String> {
     };
     let mut it = std::env::args().skip(1);
     let value = |it: &mut dyn Iterator<Item = String>, flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
+    fn on_off(s: String, flag: &str) -> Result<bool, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "1" | "on" | "true" | "yes" => Ok(true),
+            "0" | "off" | "false" | "no" => Ok(false),
+            other => Err(format!("{flag}: expected 0 or 1, got `{other}`")),
+        }
+    }
     fn num<T: std::str::FromStr>(s: String, flag: &str) -> Result<T, String> {
         s.parse().map_err(|_| format!("{flag}: invalid value `{s}`"))
     }
@@ -228,6 +240,8 @@ fn parse_args() -> Result<Option<Args>, String> {
                 a.shutter = Some((open, close));
             }
             "-no-motion-blur" => a.no_motion_blur = true,
+            "-motion-blur" => a.no_motion_blur = !on_off(value(&mut it, "-motion-blur")?, "-motion-blur")?,
+            "-dof" => a.dof = on_off(value(&mut it, "-dof")?, "-dof")?,
             "-texture-footprint" => a.texture_footprint = num(value(&mut it, "-texture-footprint")?, "-texture-footprint")?,
             "-texture-aniso" => a.texture_max_aniso = num::<u32>(value(&mut it, "-texture-aniso")?, "-texture-aniso")?.clamp(1, 64),
             "-texture-cache" => a.texture_cache_mb = num::<f32>(value(&mut it, "-texture-cache")?, "-texture-cache")?.max(16.0) as usize,
@@ -469,6 +483,7 @@ fn main() -> ExitCode {
     settings.legacy_roulette = args.legacy_rr;
     settings.transmissive_shadows = args.transmit_shadows;
     settings.default_light = args.default_light;
+    settings.depth_of_field = args.dof;
     if let Some(c) = args.clamp {
         settings.clamp = c.max(0.0);
     }

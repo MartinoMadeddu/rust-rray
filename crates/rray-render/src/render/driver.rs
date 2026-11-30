@@ -33,7 +33,39 @@ pub fn warm_up() {
 /// (i.e. `current_gen` moved on while rendering).
 ///
 /// Interaction previews render by scanline; everything else renders in spiral
-/// buckets into `job.buckets`, which the UI displays as they complete.
+/// buckets into `job.buckets`, which the UI displays as they complete, or with
+/// `job.progressive`, in passes of more samples each over the whole frame
+/// (`progress` counts the passes done; see [`pass_targets`]).
+/// Per-pixel sums of a progressive render (see `samples` in [`render`]).
+const SUMS: usize = 9;
+type Sums = [f32; SUMS];
+
+/// A pixel from its sums over `n` samples: the filter-weighted mean, or the
+/// plain mean where negative filter lobes cancelled the weights out (rare).
+fn resolve(s: &Sums, n: u32) -> [f32; 4] {
+    if s[4] > 1e-3 * n as f32 {
+        [s[0] / s[4], s[1] / s[4], s[2] / s[4], (s[3] / s[4]).clamp(0.0, 1.0)]
+    } else {
+        let k = 1.0 / n.max(1) as f32;
+        [s[5] * k, s[6] * k, s[7] * k, s[8] * k]
+    }
+}
+
+/// The samples per pixel reached after each pass of a progressive render of
+/// `spp` samples: 1, 2, 4, 8, … then `spp` (each pass doubles the samples so
+/// far; powers of two keep Z-Sobol's samples well spread at every pass).
+pub fn pass_targets(spp: u32) -> Vec<u32> {
+    let spp = spp.max(1);
+    let mut out = vec![];
+    let mut n = 1;
+    while n < spp {
+        out.push(n);
+        n *= 2;
+    }
+    out.push(spp);
+    out
+}
+
 pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -> Option<RenderOutput> {
     // Texture tile cache: this render's budget; statistics restart (tiles stay cached)
     crate::texturing::set_budget_mb(job.settings.texture_cache_mb);
@@ -47,7 +79,11 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     let no_lights = LightSet::default();
     let lights: &LightSet = if s.usd_lights { &job.lights } else { &no_lights };
     // Ray-cone spread per pixel (radians), for texture mip selection
-    let view = job.view;
+    // Depth of field off: pinholes. Motion blur off: an instant
+    let lens = |v: crate::camera::View| if s.depth_of_field { v } else { crate::camera::View { lens_radius: 0.0, ..v } };
+    let view = lens(job.view);
+    let view_close = job.view_close.map(lens);
+    let motion_blur = s.motion_blur && s.allow_motion_blur;
     let pixel_spread = 2.0 * view.tan_y / h as f32;
     let tracer = Tracer::new(&job.scene, &job.materials, &job.networks, s, job.env.as_deref(), lights, job.fast, pixel_spread);
 
@@ -81,19 +117,19 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     // follow the filter's shape (possibly beyond the pixel) and carry its sign; the
     // pixel is the weighted mean of its own samples. Diagnostic modes use a 1-px box.
     let filter = if shaded { FilterSampler::new(s.filter, s.filter_width) } else { FilterSampler::new(PixelFilter::Box, 1.0) };
-    let pixel = |x: usize, y: usize, stats: &mut Stats| -> [f32; 4] {
-        let (mut acc, mut coverage, mut wsum) = (V3::zeros(), 0.0f32, 0.0f32);
-        // Unweighted sums, in case negative lobes cancel the weights out (rare)
-        let (mut acc_u, mut cov_u) = (V3::zeros(), 0.0f32);
-        for si in 0..spp {
+    // Samples [from, to) of one pixel, summed: (filter-weighted colour, coverage,
+    // weight sum, unweighted colour, unweighted coverage), resolved by `resolve`
+    let samples = |x: usize, y: usize, from: u32, to: u32, stats: &mut Stats| -> Sums {
+        let mut sums = [0.0f32; SUMS];
+        for si in from..to {
             let mut ps = PathSampler::new(&sampler, x as u32, y as u32, si);
             let (off, wt) = if spp == 1 { ([0.0, 0.0], 1.0) } else { filter.sample(ps.camera()) };
             let sx = 2.0 * (x as f32 + 0.5 + off[0]) / w as f32 - 1.0;
             let sy = 1.0 - 2.0 * (y as f32 + 0.5 + off[1]) / h as f32;
             // Motion blur: this path's time within the shutter, and the camera then
             // (only drawn when on, so static renders keep their sample sequence)
-            stats.time = if s.motion_blur { ps.time() } else { 0.0 };
-            let v = match (&job.view_close, s.motion_blur) {
+            stats.time = if motion_blur { ps.time() } else { 0.0 };
+            let v = match (&view_close, motion_blur) {
                 (Some(close), true) => view.lerp(close, stats.time),
                 _ => view,
             };
@@ -106,22 +142,50 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
             if !c.iter().all(|v| v.is_finite()) {
                 c = V3::zeros();
             }
-            acc += c * wt;
-            coverage += hit * wt;
-            wsum += wt;
-            acc_u += c;
-            cov_u += hit;
+            let add = [c.x * wt, c.y * wt, c.z * wt, hit * wt, wt, c.x, c.y, c.z, hit];
+            for (s, a) in sums.iter_mut().zip(add) {
+                *s += a;
+            }
         }
-        if wsum > 1e-3 * spp as f32 {
-            let c = acc / wsum;
-            [c.x, c.y, c.z, (coverage / wsum).clamp(0.0, 1.0)]
-        } else {
-            let c = acc_u / spp as f32;
-            [c.x, c.y, c.z, cov_u / spp as f32]
-        }
+        sums
     };
+    let pixel = |x: usize, y: usize, stats: &mut Stats| -> [f32; 4] { resolve(&samples(x, y, 0, spp, stats), spp) };
 
     let linear: Vec<f32> = match &job.buckets {
+        // Progressive: the whole frame in passes of more samples each (1, 1, 2, 4, …),
+        // summed, the image resolved into `img` after each pass
+        Some(img) if job.progressive && img.width == w && img.height == h => {
+            let mut sums = vec![0.0f32; w * h * SUMS];
+            let mut done = 0u32;
+            for to in pass_targets(spp) {
+                let from = done;
+                sums.par_chunks_mut(w * SUMS).enumerate().for_each(|(y, row)| {
+                    if cancelled() {
+                        return;
+                    }
+                    let mut stats = Stats::default();
+                    for x in 0..w {
+                        let add = samples(x, y, from, to, &mut stats);
+                        for (s, a) in row[x * SUMS..(x + 1) * SUMS].iter_mut().zip(add) {
+                            *s += a;
+                        }
+                    }
+                    flush(&stats);
+                });
+                if cancelled() {
+                    return None;
+                }
+                done = to;
+                let mut lb = img.linear.lock().unwrap();
+                lb.par_chunks_mut(4).zip(sums.par_chunks(SUMS)).for_each(|(px, s)| {
+                    px.copy_from_slice(&resolve(s.try_into().unwrap(), done));
+                });
+                drop(lb);
+                img.dirty.store(true, Ordering::Release);
+                progress.fetch_add(1, Ordering::Relaxed);
+            }
+            img.linear.lock().unwrap().clone()
+        }
         // Spiral buckets: workers pull buckets in order from a shared counter
         Some(img) if img.width == w && img.height == h => {
             let next = AtomicUsize::new(0);

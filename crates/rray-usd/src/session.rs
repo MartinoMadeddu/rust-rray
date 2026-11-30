@@ -280,6 +280,7 @@ impl Session {
             preview: false,
             fast: false,
             buckets: Some(buckets),
+            progressive: false,
         };
         let generation = AtomicU64::new(1);
         let progress = AtomicUsize::new(0);

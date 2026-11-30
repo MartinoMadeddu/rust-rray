@@ -641,6 +641,7 @@ impl App {
         });
         self.partial = buckets.clone();
         let job = RenderJob {
+            progressive: false,
             generation,
             width,
             height,

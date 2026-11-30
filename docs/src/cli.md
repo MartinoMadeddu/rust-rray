@@ -68,7 +68,8 @@ cargo install --path apps/rray
 | Option | Meaning | Default |
 |---|---|---|
 | `-shutter OPEN CLOSE` | Shutter in frames relative to the current one (e.g. `-0.25 0.25`) | the render camera's `shutter:open` / `close` |
-| `-no-motion-blur` | Render an instant | off |
+| `-no-motion-blur`, `-motion-blur 0` | Render an instant (RenderSettings: `disableMotionBlur`, or `rray:motionBlur` 0) | off |
+| `-dof 0\|1` | Depth of field from the camera's `fStop` and `focusDistance` (RenderSettings: `rray:depthOfField`). `0` = a pinhole. | `1` |
 
 ### Scene translation
 

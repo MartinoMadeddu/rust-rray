@@ -584,16 +584,46 @@ impl<'s> Ctx<'s> {
 
 /// The render camera's shutter (`shutter:open` / `shutter:close`, offsets from the
 /// frame): the camera named by `hint` (a prim path), else the one the stage's
-/// RenderSettings point at. (0, 0) when none is set.
+/// RenderSettings point at, else the stage's camera when it has only one. (0, 0)
+/// when none is set, or the RenderSettings turn motion blur off
+/// (`disableMotionBlur`, or rray's own `rray:motionBlur` = 0).
 fn shutter_from_stage(stage: &Stage, hint: Option<&str>) -> (f64, f64) {
-    let from_settings = || -> Option<String> {
-        let rs_path = stage.stage_metadata("renderSettingsPrimPath").ok().flatten().and_then(|v| tok(&v))?;
-        let rs = stage.prim(rs_path.as_str()).ok()?;
-        rs.relationship("camera").targets().ok()?.first().map(|p| p.to_string())
-    };
-    let Some(cam_path) = hint.map(str::to_string).or_else(from_settings) else { return (0.0, 0.0) };
+    let settings = stage
+        .stage_metadata("renderSettingsPrimPath")
+        .ok()
+        .flatten()
+        .and_then(|v| tok(&v))
+        .and_then(|p| stage.prim(p.as_str()).ok());
+    if let Some(rs) = &settings {
+        let flag = |n: &str| rs.attribute(n).get::<Value>().ok().flatten().and_then(scalar);
+        if flag("disableMotionBlur").is_some_and(|v| v != 0.0) || flag("rray:motionBlur").is_some_and(|v| v == 0.0) {
+            return (0.0, 0.0);
+        }
+    }
+    let from_settings = || -> Option<String> { settings.as_ref()?.relationship("camera").targets().ok()?.first().map(|p| p.to_string()) };
+    let cam_path = hint.map(str::to_string).or_else(from_settings).or_else(|| only_camera(stage));
+    let Some(cam_path) = cam_path else { return (0.0, 0.0) };
     let Ok(cam) = stage.prim(cam_path.as_str()) else { return (0.0, 0.0) };
     let read = |n: &str| cam.attribute(n).get::<Value>().ok().flatten().and_then(scalar).unwrap_or(0.0);
     let (open, close) = (read("shutter:open"), read("shutter:close"));
     if close > open { (open, close) } else { (0.0, 0.0) }
+}
+
+/// The stage's camera, when it has exactly one (as a renderer picks it without
+/// RenderSettings naming one).
+fn only_camera(stage: &Stage) -> Option<String> {
+    let mut found: Option<String> = None;
+    // Root prims come back as names
+    let mut stack: Vec<_> = stage.root_prims().ok()?.iter().filter_map(|n| stage.prim(format!("/{}", n.as_str()).as_str()).ok()).collect();
+    while let Some(p) = stack.pop() {
+        if crate::values::type_of(&p) == "Camera" {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(p.path().to_string());
+            continue;
+        }
+        stack.extend(p.children().unwrap_or_default());
+    }
+    found
 }

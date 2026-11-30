@@ -16,7 +16,7 @@
 | Colour | HDRIs are assumed linear Rec.709. |
 | GUI export | Material edits are written for `open_pbr_surface`, `standard_surface` and `UsdPreviewSurface` shaders only (not `.mtlx`-defined or other renderers' shaders). |
 | Output | Beauty only: no AOVs, no denoising. |
-| Rendering | Single-pass: no progressive or adaptive sampling yet. |
+| Rendering | No adaptive sampling yet. Progressive passes are in the library (`RenderJob::progressive`); `rray` and the GUI render in buckets. |
 | GUI | Scene management isn't shared with the headless `Session` yet. |
 
 ## Roadmap
@@ -29,7 +29,7 @@ Roughly in the order planned:
    multi-layer EXR; USD RenderProduct / RenderVar; `rray` frame ranges.
 3. **Denoising** with Intel Open Image Denoise, using the albedo and normal AOVs.
 4. **Anisotropy along UV tangents** (bump maps and depth of field are done).
-5. **Progressive and adaptive rendering**, with Z++ temporal sample ordering across passes.
+5. **Adaptive rendering** (progressive passes are done), with Z++ temporal sample ordering across passes.
 6. **Motion blur, remaining**: `velocities`, animated PointInstancer arrays, deforming curves.
 7. **Displacement** on top of subdivision.
 8. **Incremental edits through the scene layer**: material edits recompiling one network
