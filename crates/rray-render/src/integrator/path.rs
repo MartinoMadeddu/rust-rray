@@ -21,7 +21,12 @@ impl<'a> Tracer<'a> {
     /// * firefly clamp on indirect light only (contributions after ≥ 1 bounce)
     /// * path regularization: near-specular lobes are roughened once the path has
     ///   bounced off a non-specular surface (PBRT-v4 §13.4.1)
-    pub(super) fn trace_path(&self, primary: &Ray<f32, 3>, diff: Option<RayDiff>, ps: &mut PathSampler, stats: &mut Stats) -> (V3, f32) {
+    ///
+    /// With `aov`, what the path adds is also split into AOVs there (see
+    /// [`crate::film::aov`]): `parts` is how the first surface's BSDF sample
+    /// splits by shading AOV, set once the path leaves it.
+    pub(super) fn trace_path(&self, primary: &Ray<f32, 3>, diff: Option<RayDiff>, ps: &mut PathSampler, stats: &mut Stats, mut aov: Option<&mut AovSample>) -> (V3, f32) {
+        let mut parts: Option<[V3; 6]> = None;
         let max_depth = self.s.max_bounces;
         let n_env = self.s.ibl_samples.max(1);
         let mut ray = Ray::new(primary.origin, primary.direction);
@@ -61,15 +66,14 @@ impl<'a> Tracer<'a> {
         // Light sampling at vertex k passes k; light found by the ray leaving vertex k
         // (environment, area lights, emission) also belongs to vertex k, i.e. path.depth − 1.
         let clamp = self.s.clamp;
-        let add = |radiance: &mut V3, c: V3, vertex: u32| {
-            if vertex >= 1 && clamp > 0.0 {
-                let m = c.max();
-                if m > clamp {
-                    *radiance += c * (clamp / m);
-                    return;
-                }
-            }
+        // Returns what it added (clamped), for the AOVs
+        let add = |radiance: &mut V3, c: V3, vertex: u32| -> V3 {
+            let c = match c.max() {
+                m if vertex >= 1 && clamp > 0.0 && m > clamp => c * (clamp / m),
+                _ => c,
+            };
             *radiance += c;
+            c
         };
         loop {
             let hit = self.closest_hit(&ray, stats);
@@ -80,7 +84,11 @@ impl<'a> Tracer<'a> {
                     let le = self.lights.hit_radiance(&lh, &ray.direction) * self.s.usd_light_scale;
                     if path.depth == 0 && cutouts == 0 {
                         if lh.camera_visible || self.s.lights_camera_visible {
-                            radiance += throughput.component_mul(&le);
+                            let c = throughput.component_mul(&le);
+                            radiance += c;
+                            if let Some(a) = aov.as_deref_mut() {
+                                a.add(Aov::Emission, c);
+                            }
                         }
                     } else if le.max() > 0.0 && !through_transmission && lh.light_link & self.scene.link_mask(prev_link).unlit == 0 {
                         // MIS against light sampling (power heuristic)
@@ -92,19 +100,32 @@ impl<'a> Tracer<'a> {
                             }
                             _ => 1.0,
                         };
-                        add(&mut radiance, throughput.component_mul(&le) * w, path.depth.saturating_sub(1));
+                        let c = add(&mut radiance, throughput.component_mul(&le) * w, path.depth.saturating_sub(1));
+                        if let Some(a) = aov.as_deref_mut() {
+                            match path.depth {
+                                0 => a.add(Aov::Emission, c),
+                                d => a.light(c, d - 1, parts.as_ref()),
+                            }
+                        }
                     }
                 }
             }
             let Some(mut h) = hit else {
                 let d = ray.direction;
                 if path.depth == 0 {
-                    radiance += throughput.component_mul(&self.camera_background(&d));
+                    let c = throughput.component_mul(&self.camera_background(&d));
+                    radiance += c;
+                    if let Some(a) = aov.as_deref_mut() {
+                        a.add(Aov::Background, c);
+                    }
                 } else if !through_transmission && self.env_on && self.lights.env_light_link & self.scene.link_mask(prev_link).unlit == 0 {
                     // MIS against environment sampling (power or balance heuristic, per map)
                     let env_pdf = self.env.pdf(&self.to_env(&d)) * n_env as f32;
                     let w = if last_pdf > 0.0 && !prev_skipped_nee { 1.0 - self.env.mis_light_weight(env_pdf, last_pdf) } else { 1.0 };
-                    add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, path.depth.saturating_sub(1));
+                    let c = add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, path.depth - 1);
+                    if let Some(a) = aov.as_deref_mut() {
+                        a.light(c, path.depth - 1, parts.as_ref());
+                    }
                 }
                 break;
             };
@@ -138,6 +159,15 @@ impl<'a> Tracer<'a> {
 
             if path.depth == 0 {
                 covered = true;
+                if let Some(a) = aov.as_deref_mut() {
+                    // What the camera sees first: P, N (after bump), restP
+                    a.hit = true;
+                    a.set(Aov::P, h.P.coords);
+                    a.set(Aov::N, h.N);
+                    if self.rest_p {
+                        a.set(Aov::RestP, self.rest_of(&h));
+                    }
+                }
             }
             // Keep the shading normal consistent with the view and the real surface
             Self::adapt_normal(&mut h, &-ray.direction);
@@ -163,8 +193,19 @@ impl<'a> Tracer<'a> {
             if !self.s.regularize && path.diffuse_depth > 0 {
                 bsdf.drop_smooth_reflection(CAUSTIC_ALPHA);
             }
+            if path.depth == 0 {
+                if let Some(a) = aov.as_deref_mut() {
+                    a.set(Aov::DiffuseAlbedo, bsdf.diffuse_albedo());
+                }
+            }
             // Emissive surfaces are not light-sampled, so no MIS weight here
-            add(&mut radiance, throughput.component_mul(&bsdf.emission), path.depth.saturating_sub(1));
+            let c = add(&mut radiance, throughput.component_mul(&bsdf.emission), path.depth.saturating_sub(1));
+            if let Some(a) = aov.as_deref_mut() {
+                match path.depth {
+                    0 => a.add(Aov::Emission, c),
+                    d => a.light(c, d - 1, parts.as_ref()),
+                }
+            }
             if terminal {
                 break;
             }
@@ -181,7 +222,21 @@ impl<'a> Tracer<'a> {
                 };
             let skip_nee = self.transmissive_shadows && path.non_specular && hit_transmits && self.shadow_transmits(&h);
             if !skip_nee {
-                add(&mut radiance, throughput.component_mul(&self.direct_light(&bsdf, &h, n_env, ps, stats)), path.depth);
+                // The first surface's light sampling, split by lobe exactly
+                let split = path.depth == 0 && aov.is_some();
+                let mut by = [V3::zeros(); 6];
+                let lit = self.direct_light(&bsdf, &h, n_env, ps, stats, split.then_some(&mut by));
+                let c = add(&mut radiance, throughput.component_mul(&lit), path.depth);
+                if let Some(a) = aov.as_deref_mut() {
+                    if split {
+                        a.add(Aov::Direct, c);
+                        for (k, b) in crate::film::aov::SHADING.iter().zip(&by) {
+                            a.add(*k, throughput.component_mul(b));
+                        }
+                    } else {
+                        a.light(c, path.depth, parts.as_ref());
+                    }
+                }
             }
             prev_skipped_nee = skip_nee;
             // Last vertex: still sample the BSDF and trace that ray, so light sampling's
@@ -198,6 +253,12 @@ impl<'a> Tracer<'a> {
             // normals would pass through the surface: end the path
             if !Self::consistent(&h, &sample.wi) {
                 break;
+            }
+            // Leaving the first surface: how this direction splits by lobe
+            if path.depth == 0 && aov.is_some() {
+                let by = bsdf.eval_parts(&sample.wi);
+                let total = by.iter().fold(V3::zeros(), |t, b| t + b);
+                parts = Some(by.map(|b| V3::from_fn(|i, _| if total[i] > 0.0 { b[i] / total[i] } else { 0.0 })));
             }
             prev = Some((h.P, h.N));
             prev_link = h.link;
@@ -264,15 +325,25 @@ impl<'a> Tracer<'a> {
     }
 
     /// Next-event estimation: sun, USD lights and the environment.
-    fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, n_env: u32, ps: &mut PathSampler, stats: &mut Stats) -> V3 {
+    /// With `by`, also split by shading AOV there (adding up to the sum).
+    fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, n_env: u32, ps: &mut PathSampler, stats: &mut Stats, mut by: Option<&mut [V3; 6]>) -> V3 {
         let mut sum = V3::zeros();
+        // f·k into the sum, and its parts into `by`
+        let mut put = |sum: &mut V3, f: V3, k: V3, wi: &V3| {
+            *sum += f.component_mul(&k);
+            if let Some(by) = by.as_deref_mut() {
+                for (b, p) in by.iter_mut().zip(bsdf.eval_parts(wi)) {
+                    *b += p.component_mul(&k);
+                }
+            }
+        };
 
         if self.sun && Self::consistent(h, &self.light_dir) {
             let l = self.light_dir;
             let f = bsdf.eval(&l);
             if f.max() > 0.0 {
                 let vis = if self.s.shadows { self.visibility(self.offset(h, &l), l, f32::INFINITY, stats, 0).0 } else { V3::repeat(1.0) };
-                sum += f.component_mul(&vis) * self.s.sun_intensity;
+                put(&mut sum, f, vis * self.s.sun_intensity, &l);
             }
         }
 
@@ -297,7 +368,7 @@ impl<'a> Tracer<'a> {
             if vis.max() <= 0.0 {
                 continue;
             }
-            sum += f.component_mul(&dl.irradiance).component_mul(&vis) * self.s.usd_light_scale;
+            put(&mut sum, f, dl.irradiance.component_mul(&vis) * self.s.usd_light_scale, &l);
         }
 
         // Local lights: picked through the light BVH by importance at this point,
@@ -332,7 +403,7 @@ impl<'a> Tracer<'a> {
                     let pb = bsdf.pdf(&ls.wi);
                     pl * pl / (pl * pl + pb * pb)
                 };
-                sum += f.component_mul(&ls.radiance).component_mul(&vis) * (self.s.usd_light_scale * w / pl);
+                put(&mut sum, f, ls.radiance.component_mul(&vis) * (self.s.usd_light_scale * w / pl), &ls.wi);
             }
         }
 
@@ -357,7 +428,7 @@ impl<'a> Tracer<'a> {
             let light_pdf = env_pdf * n_env as f32;
             // Full weight through transmissive surfaces (BSDF sampling is suppressed there)
             let w = if crossed { 1.0 } else { self.env.mis_light_weight(light_pdf, bsdf.pdf(&wi)) };
-            sum += self.env.radiance(&d_env).component_mul(&f).component_mul(&vis) * (self.env_scale * w / light_pdf);
+            put(&mut sum, f, self.env.radiance(&d_env).component_mul(&vis) * (self.env_scale * w / light_pdf), &wi);
         }
         sum
     }

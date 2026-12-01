@@ -1,6 +1,8 @@
 //! Writing rendered images to disk.
 //!
-//! * `.exr`: linear, scene-referred RGBA, half float (what a production pipeline wants)
+//! * `.exr`: linear, scene-referred RGBA, half float (what a production pipeline wants);
+//!   with AOVs, in the same file as channels `diffuse.R`, …, `Z` (one part, as
+//!   Arnold and Nuke name them)
 //! * `.png` / `.tif`: display-transformed 8-bit RGBA
 //! * `.jpg`: display-transformed 8-bit RGB
 
@@ -38,6 +40,57 @@ pub fn write_image_in(path: &Path, width: usize, height: usize, linear: &[f32], 
         return image.write().to_file(path).map_err(|e| format!("{}: {e}", path.display()));
     }
     write_untagged(path, width, height, linear, display)
+}
+
+/// [`write_image_in`] with AOVs: an EXR holds them beside the beauty, in one
+/// part: `R G B A`, then `<aov>.R/G/B`, and `Z`. Light AOVs in half float,
+/// positions, normals and depth in full float. Other formats: the beauty alone.
+pub fn write_image_aovs(
+    path: &Path,
+    width: usize,
+    height: usize,
+    linear: &[f32],
+    display: &[u8],
+    space: rray_color::ColorSpace,
+    aovs: &[crate::film::AovImage],
+) -> Result<(), String> {
+    let is_exr = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("exr"));
+    if !is_exr || aovs.is_empty() {
+        return write_image_in(path, width, height, linear, display, space);
+    }
+    let n = width * height;
+    if linear.len() != n * 4 || aovs.iter().any(|a| a.data.len() != n * a.channels) {
+        return Err("no linear image data to write".into());
+    }
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
+    }
+    use exr::prelude::*;
+    let half = |name: String, f: &dyn Fn(usize) -> f32| AnyChannel::new(name.as_str(), FlatSamples::F16((0..n).map(|i| f16::from_f32(f(i))).collect()));
+    let full = |name: String, f: &dyn Fn(usize) -> f32| AnyChannel::new(name.as_str(), FlatSamples::F32((0..n).map(f).collect()));
+    let mut channels = vec![];
+    for (k, c) in ["R", "G", "B", "A"].iter().enumerate() {
+        channels.push(half(c.to_string(), &|i| linear[i * 4 + k]));
+    }
+    for a in aovs {
+        if a.channels == 1 {
+            channels.push(full(a.aov.name().to_string(), &|i| a.data[i]));
+            continue;
+        }
+        for (k, c) in ["R", "G", "B"].iter().enumerate() {
+            let name = format!("{}.{c}", a.aov.name());
+            let f = |i: usize| a.data[i * 3 + k];
+            channels.push(if a.aov.is_light() || a.aov == crate::film::Aov::DiffuseAlbedo { half(name, &f) } else { full(name, &f) });
+        }
+    }
+    let layer = Layer::new((width, height), LayerAttributes::default(), Encoding::FAST_LOSSLESS, AnyChannels::sort(channels.into()));
+    let mut image = Image::from_layer(layer);
+    if space != rray_color::ColorSpace::LinRec709 {
+        let (p, w) = space.chromaticities();
+        let v = |c: [f64; 2]| Vec2(c[0] as f32, c[1] as f32);
+        image.attributes.chromaticities = Some(exr::meta::attribute::Chromaticities { red: v(p[0]), green: v(p[1]), blue: v(p[2]), white: v(w) });
+    }
+    image.write().to_file(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn write_untagged(path: &Path, width: usize, height: usize, linear: &[f32], display: &[u8]) -> Result<(), String> {

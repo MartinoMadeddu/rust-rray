@@ -269,6 +269,39 @@ bucket render's (Z-Sobol indices 0..spp per pixel, powers of two staying well sp
 pass), so the last pass gives the same image, summed in another order. `rray` writes a file,
 so renders in buckets.
 
+## AOVs
+
+Asked for by `-aov`, the stage's RenderVars, or `RenderSettings::aovs`;
+none asked, the render is as before, bit for bit.
+
+A path is classified at the **first surface** the camera sees, as Arnold
+does. The lobe it leaves through picks its shading AOV; light reaching that
+surface with no bounce between is **direct**, the rest **indirect**.
+
+| AOV | What |
+|---|---|
+| `diffuse` | Diffuse and diffuse-translucent lobes |
+| `specular` | Metal, dielectric and Schlick reflection |
+| `transmission` | Refraction |
+| `sss` | Subsurface (a diffuse lobe until random walk exists) |
+| `coat` | The coat: OpenPBR's, or a MaterialX layer over other layers |
+| `sheen` | OpenPBR fuzz, MaterialX sheen |
+| `direct`, `indirect` | All lobes, by bounce |
+| `emission` | Emissive surfaces and lights the camera sees |
+| `background` | The dome or sky the camera sees |
+| `diffuse_albedo` | The diffuse lobe's colour, unlit |
+| `P`, `N` | World position, shading normal (after bump) |
+| `restP` | The `rest`, `restP` or `Pref` primvar |
+| `Z` | Depth along the camera's axis, the nearest sample; 1e30 where nothing |
+
+The shading AOVs add up to `direct` + `indirect`; those plus `emission` and
+`background` add up to the beauty (`tests/aovs.rs` checks it). Light
+sampling at the first surface is split by lobe exactly; a bounce off it by
+how each lobe shares the BSDF in that direction. Light AOVs are filtered as
+the beauty is; with a filter whose weights cancel out (Mitchell at very few
+samples) a pixel may be off by a little. Progressive renders resolve AOVs at
+the last pass only.
+
 ## Ray differentials
 
 Each camera ray carries a **ray differential** (Igehy 1999): how its origin and direction change

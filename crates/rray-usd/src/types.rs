@@ -52,6 +52,8 @@ pub struct UsdRenderSettings {
     /// rray's own settings authored on the prim (`rray:samplesPerPixel`, …): see
     /// [`crate::apply_render_settings`]
     pub rray: Vec<(String, rray_scene::ShaderValue)>,
+    /// The AOVs its RenderVars ask for (by `sourceName`; the beauty's too)
+    pub aovs: Vec<String>,
 }
 
 #[derive(Clone, Debug)]

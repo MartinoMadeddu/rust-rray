@@ -6,7 +6,7 @@ members = ["crates/rray-color", "crates/rray-scene", "crates/rray-shade", "crate
 # Rray's version, every crate's (`version.workspace = true`). Changed by hand
 # for a release, then tagged (v0.3.4); see docs/src/releases.md. Pushes to
 # main are builds of this version, numbered.
-version = "0.3.6"
+version = "0.3.7"
 edition = "2021"
 
 [workspace.dependencies]

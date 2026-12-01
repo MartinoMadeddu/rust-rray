@@ -15,7 +15,7 @@
 | Scene layer | Prims under `over` (undefined) prims are traversed, unlike USD's default. Ptex textures aren't supported. |
 | Colour | HDRIs are assumed linear Rec.709. |
 | GUI export | Material edits are written for `open_pbr_surface`, `standard_surface` and `UsdPreviewSurface` shaders only (not `.mtlx`-defined or other renderers' shaders). |
-| Output | Beauty only: no AOVs, no denoising. |
+| Output | AOVs: no per-lobe direct/indirect split yet, no light groups, no Cryptomatte. No denoising. |
 | Rendering | No adaptive sampling yet. |
 | GUI | Scene management isn't shared with the headless `Session` yet. |
 
@@ -25,8 +25,8 @@ Roughly in the order planned:
 
 1. **Hair BSDF**: Chiang et al. 2016 (R, TT, TRT lobes), mapped from MaterialX
    `chiang_hair_bsdf`.
-2. **AOVs and render outputs**: albedo, normal, depth, diffuse/specular, light groups;
-   multi-layer EXR; USD RenderProduct / RenderVar; `rray` frame ranges.
+2. **More AOVs** (the standard set is done): direct/indirect per lobe, light
+   groups, Cryptomatte, motion vectors; `rray` frame ranges.
 3. **Denoising** with Intel Open Image Denoise, using the albedo and normal AOVs.
 4. **Anisotropy along UV tangents** (bump maps and depth of field are done).
 5. **Adaptive rendering** (progressive passes are done), with Z++ temporal sample ordering across passes.

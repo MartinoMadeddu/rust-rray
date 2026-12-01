@@ -6,7 +6,16 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-11-30
+
 ### Added
+
+- AOVs: `diffuse`, `specular`, `transmission`, `sss`, `coat`, `sheen`,
+  `direct`, `indirect`, `emission`, `background`, `diffuse_albedo`, `P`, `N`,
+  `restP`, `Z`. Split at the first surface, by lobe and by bounce; they add
+  up to the beauty. Asked for by `rray -aov` or the stage's RenderVars,
+  written as channels of the beauty's EXR. None asked: the render is as
+  before, bit for bit.
 
 - Live edits (`SessionOptions::live`, `Session::apply`): an interactive
   session keeps its scene and takes transforms, visibility, lights'

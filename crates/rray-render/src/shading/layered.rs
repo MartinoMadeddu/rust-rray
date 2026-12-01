@@ -63,7 +63,17 @@ struct Lobe {
     frame: Option<Frame>,
     /// View direction in the lobe's frame
     wo: V3,
+    /// Its shading AOV (`TAG_*`)
+    tag: u8,
 }
+
+/// Shading AOV tags, as [`crate::film::aov::SHADING`] orders them; a
+/// dielectric's refraction goes to transmission (2) whatever its tag.
+const TAG_DIFFUSE: u8 = 0;
+const TAG_SPECULAR: u8 = 1;
+const TAG_SSS: u8 = 3;
+const TAG_COAT: u8 = 4;
+const TAG_SHEEN: u8 = 5;
 
 impl Lobe {
     #[inline]
@@ -91,6 +101,8 @@ pub struct Layered {
     wo: V3,
     /// Lobes dropped because the list was full
     pub overflow: u32,
+    /// While flattening: inside the top of a layer over other layers (a coat)
+    in_coat: u8,
 }
 
 #[inline]
@@ -162,8 +174,8 @@ impl Layered {
     /// `main` is the shading frame (world ↔ local), used to bring per-lobe
     /// world-space normals into the local frame.
     pub fn build(surface: &Surface, outs: &[V4], wo: V3, front: bool, regularize: bool, main: &Frame) -> Layered {
-        let empty = Lobe { kind: Kind::Translucent { color: V3::zeros() }, weight: V3::zeros(), prob: 0.0, frame: None, wo };
-        let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0 };
+        let empty = Lobe { kind: Kind::Translucent { color: V3::zeros() }, weight: V3::zeros(), prob: 0.0, frame: None, wo, tag: TAG_DIFFUSE };
+        let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0, in_coat: 0 };
         if let Some(c) = &surface.bsdf {
             l.flatten(c, outs, V3::repeat(1.0), front, regularize, main);
         }
@@ -193,7 +205,7 @@ impl Layered {
         outs.get(i as usize).copied().unwrap_or([0.0; 4])
     }
 
-    fn push(&mut self, kind: Kind, weight: V3, normal: Option<V3>) {
+    fn push(&mut self, kind: Kind, weight: V3, normal: Option<V3>, tag: u8) {
         if weight.max() <= MIN_WEIGHT {
             return;
         }
@@ -220,7 +232,7 @@ impl Layered {
             Some(f) => f.to_local(&self.wo),
             None => self.wo,
         };
-        self.lobes[self.n] = Lobe { kind, weight, prob: 0.0, frame, wo };
+        self.lobes[self.n] = Lobe { kind, weight, prob: 0.0, frame, wo, tag };
         self.n += 1;
     }
 
@@ -236,14 +248,15 @@ impl Layered {
         let scalar = |i: u16| g(i)[0].max(0.0);
         // A lobe's world-space normal output → local (main-frame) coordinates
         let lobe_n = |n: &Option<u16>| n.map(|i| main.to_local(&v3(g(i))));
+        let shiny = if self.in_coat > 0 { TAG_COAT } else { TAG_SPECULAR };
         match c {
             Closure::Diffuse { weight, color, roughness, normal } => {
                 let sigma = g(*roughness)[0].clamp(0.0, 1.0);
-                self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma }, w * scalar(*weight), lobe_n(normal));
+                self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma }, w * scalar(*weight), lobe_n(normal), TAG_DIFFUSE);
             }
             // Subsurface: a diffuse lobe with its color until random-walk SSS exists
             Closure::Subsurface { weight, color, normal } => {
-                self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma: 0.0 }, w * scalar(*weight), lobe_n(normal));
+                self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma: 0.0 }, w * scalar(*weight), lobe_n(normal), TAG_SSS);
             }
             Closure::Dielectric { weight, tint, ior, roughness, scatter, film_thickness, film_ior, normal } => {
                 let n = g(*ior)[0].max(1e-3);
@@ -255,7 +268,7 @@ impl Layered {
                     scatter: *scatter,
                     film: film(*film_thickness, *film_ior),
                 };
-                self.push(kind, w * scalar(*weight), lobe_n(normal));
+                self.push(kind, w * scalar(*weight), lobe_n(normal), shiny);
             }
             Closure::Conductor { weight, ior, extinction, roughness, film_thickness, film_ior, normal } => {
                 let kind = Kind::Conductor {
@@ -264,7 +277,7 @@ impl Layered {
                     ggx: ggx_alpha(g(*roughness), regularize),
                     film: film(*film_thickness, *film_ior),
                 };
-                self.push(kind, w * scalar(*weight), lobe_n(normal));
+                self.push(kind, w * scalar(*weight), lobe_n(normal), shiny);
             }
             Closure::Schlick { weight, color0, color90, exponent, roughness, normal, .. } => {
                 let kind = Kind::Schlick {
@@ -273,14 +286,14 @@ impl Layered {
                     exponent: g(*exponent)[0].max(0.0),
                     ggx: ggx_alpha(g(*roughness), regularize),
                 };
-                self.push(kind, w * scalar(*weight), lobe_n(normal));
+                self.push(kind, w * scalar(*weight), lobe_n(normal), shiny);
             }
             Closure::Sheen { weight, color, roughness, normal } => {
                 let kind = Kind::Sheen { color: v3(g(*color)).map(|x| x.max(0.0)), roughness: g(*roughness)[0].clamp(0.0, 1.0) };
-                self.push(kind, w * scalar(*weight), lobe_n(normal));
+                self.push(kind, w * scalar(*weight), lobe_n(normal), TAG_SHEEN);
             }
             Closure::Translucent { weight, color, normal } => {
-                self.push(Kind::Translucent { color: v3(g(*color)).map(|x| x.max(0.0)) }, w * scalar(*weight), lobe_n(normal));
+                self.push(Kind::Translucent { color: v3(g(*color)).map(|x| x.max(0.0)) }, w * scalar(*weight), lobe_n(normal), TAG_DIFFUSE);
             }
             Closure::Mix { fg, bg, mix } => {
                 let t = g(*mix)[0].clamp(0.0, 1.0);
@@ -298,7 +311,12 @@ impl Layered {
             Closure::Layer { top, base } => {
                 // Top's reflectance relative to its incoming weight → base attenuation
                 let start = self.n;
+                // A layer over other layers: its top is a coat (a standard or
+                // OpenPBR surface's coat over its specular layer)
+                let coat = has_layer(base);
+                self.in_coat += coat as u8;
                 self.flatten(top, outs, w, front, regularize, main);
+                self.in_coat -= coat as u8;
                 let mut refl = V3::zeros();
                 for i in start..self.n {
                     refl += self.lobes[i].weight.component_mul(&Self::albedo(&self.lobes[i].kind, &self.lobes[i].wo, false));
@@ -364,6 +382,32 @@ impl Layered {
             f += l.weight.component_mul(&Self::lobe_eval(&l.kind, &l.wo, &l.to_lobe(wi)));
         }
         f
+    }
+
+    /// [`eval`](Self::eval) split by shading AOV; they add up to it.
+    pub fn eval_parts(&self, wi: &V3) -> [V3; 6] {
+        let mut out = [V3::zeros(); 6];
+        for l in &self.lobes[..self.n] {
+            let c = l.weight.component_mul(&Self::lobe_eval(&l.kind, &l.wo, &l.to_lobe(wi)));
+            let at = match l.kind {
+                Kind::Dielectric { .. } if wi.z < 0.0 => 2,
+                _ => l.tag as usize,
+            };
+            out[at] += c;
+        }
+        out
+    }
+
+    /// Its diffuse and translucent lobes' colours, unlit.
+    pub fn diffuse_albedo(&self) -> V3 {
+        let mut a = V3::zeros();
+        for l in &self.lobes[..self.n] {
+            match l.kind {
+                Kind::Diffuse { color, .. } | Kind::Translucent { color } if l.tag == TAG_DIFFUSE => a += l.weight.component_mul(&color),
+                _ => {}
+            }
+        }
+        a
     }
 
     pub fn pdf(&self, wi: &V3) -> f32 {
@@ -602,4 +646,15 @@ fn refraction_half(wo: &V3, wi: &V3, eta: f32) -> Option<(V3, f32)> {
     }
     let denom = (wi.dot(&wm) + wo.dot(&wm) / eta).powi(2);
     (denom > 1e-12).then_some((wm, denom))
+}
+
+/// `c` holds a layer, anywhere in it.
+fn has_layer(c: &Closure) -> bool {
+    match c {
+        Closure::Layer { .. } => true,
+        Closure::Mix { fg, bg, .. } => has_layer(fg) || has_layer(bg),
+        Closure::Add { a, b } => has_layer(a) || has_layer(b),
+        Closure::Scale { bsdf, .. } => has_layer(bsdf),
+        _ => false,
+    }
 }

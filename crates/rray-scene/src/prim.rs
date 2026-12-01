@@ -359,6 +359,9 @@ pub struct RenderSettings {
     pub pixel_aspect_ratio: Option<f32>,
     /// Other settings (`rray:spp`, …) as typed values
     pub attributes: Vec<(String, ShaderValue)>,
+    /// What its products' RenderVars ask for (`sourceName`, else the var's
+    /// name), raw ones only, in order
+    pub aovs: Vec<String>,
 }
 
 /// What a prim is.

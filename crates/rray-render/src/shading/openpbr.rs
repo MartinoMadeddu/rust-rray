@@ -125,6 +125,9 @@ pub struct OpenPbrBsdf {
     metal_scale: V3,
     film: Option<Film>,
     rho: V3,
+    /// Of the diffuse lobe, the part that is subsurface (per channel; the
+    /// `sss` AOV)
+    sss_frac: V3,
     sigma: f32,
     fuzz_roughness: f32,
     coat_weight: f32,
@@ -235,6 +238,7 @@ impl OpenPbrBsdf {
         let e_gloss_rgb = spec_tint * t.spec(eta, r_rough, mu_o);
         // Subsurface approximated as diffuse with the subsurface color
         let rho = lerp_v(base_color, v3(m.subsurface_color), sss);
+        let sss_frac = V3::from_fn(|i, _| if rho[i] > 0.0 { (sss * m.subsurface_color[i].max(0.0) / rho[i]).clamp(0.0, 1.0) } else { 0.0 });
         let e_ggx = t.ggx(r_rough, mu_o).max(1e-3);
         let spec_w = m.specular_weight.max(0.0);
         let metal_scale = V3::from_fn(|i, _| spec_w * (1.0 + base_color[i] * (1.0 - e_ggx) / e_ggx));
@@ -281,6 +285,7 @@ impl OpenPbrBsdf {
             metal_scale,
             film,
             rho,
+            sss_frac,
             sigma: c01(m.base_diffuse_roughness),
             fuzz_roughness: m.fuzz_roughness,
             coat_weight: c_w,
@@ -379,6 +384,7 @@ impl OpenPbrBsdf {
             metal_scale: V3::zeros(),
             film: None,
             rho: V3::zeros(),
+            sss_frac: V3::zeros(),
             sigma: 0.0,
             fuzz_roughness: 0.5,
             coat_weight: 0.0,
@@ -484,6 +490,52 @@ impl OpenPbrBsdf {
     /// f(ωo, ωi)·|cosθi| for a world-space light direction.
     pub fn eval(&self, wi: &V3) -> V3 {
         self.eval_local(&self.frame.to_local(wi))
+    }
+
+    /// [`eval`](Self::eval) split by shading AOV ([`crate::film::aov::SHADING`]:
+    /// diffuse, specular, transmission, sss, coat, sheen); they add up to it.
+    pub fn eval_parts(&self, wi: &V3) -> [V3; 6] {
+        let wi = self.frame.to_local(wi);
+        if let Some(l) = &self.layered {
+            return l.eval_parts(&wi);
+        }
+        let atten = self.coat_atten(wi.z.abs());
+        let mut out = [V3::zeros(); 6];
+        for l in &self.lobes[..self.n_lobes] {
+            let v = self.lobe_eval(l.kind, &wi);
+            if v.max() <= 0.0 {
+                continue;
+            }
+            let w = if l.under_coat { l.weight.component_mul(&atten) } else { l.weight };
+            let c = w.component_mul(&v);
+            match l.kind {
+                Kind::Diffuse => {
+                    let s = c.component_mul(&self.sss_frac);
+                    out[3] += s;
+                    out[0] += c - s;
+                }
+                Kind::Metal | Kind::Gloss => out[1] += c,
+                Kind::Translucent if wi.z < 0.0 => out[2] += c,
+                Kind::Translucent => out[1] += c,
+                Kind::Coat => out[4] += c,
+                Kind::Fuzz => out[5] += c,
+            }
+        }
+        out
+    }
+
+    /// The diffuse lobe's colour, unlit (the `diffuse_albedo` AOV).
+    pub fn diffuse_albedo(&self) -> V3 {
+        if let Some(l) = &self.layered {
+            return l.diffuse_albedo();
+        }
+        let mut a = V3::zeros();
+        for l in &self.lobes[..self.n_lobes] {
+            if l.kind == Kind::Diffuse {
+                a += l.weight.component_mul(&self.rho).component_mul(&(V3::repeat(1.0) - self.sss_frac));
+            }
+        }
+        a
     }
 
     /// Sampling density of `sample` for a world-space direction.

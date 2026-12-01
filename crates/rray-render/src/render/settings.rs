@@ -106,6 +106,9 @@ pub struct RenderSettings {
     pub texture_max_aniso: u32,
     /// Primvar shown by the Primvar display mode
     pub display_primvar: String,
+    /// AOVs to render beside the beauty (Shaded mode, path tracer only); none:
+    /// the beauty alone, as fast as before
+    pub aovs: Vec<crate::film::Aov>,
     pub clamp: f32,
     /// Path regularization: roughen near-specular lobes after a non-specular bounce
     /// (soft, slightly blurred caustics from objects whose shadows aren't
@@ -166,6 +169,7 @@ impl Default for RenderSettings {
             texture_cache_mb: 2048,
             texture_max_aniso: 8,
             display_primvar: String::new(),
+            aovs: Vec::new(),
             clamp: 20.0,
             regularize: false,
             legacy_roulette: false,

@@ -28,6 +28,7 @@ cargo install --path apps/rray
 | `-in scene.usd` | Input stage (`.usd`, `.usda`, `.usdc`, `.usdz`). May also be given positionally. | — |
 | `-out`, `-o image.exr` | Output image; the format follows the extension (see [Output formats](#output-formats)). | `<scene>.exr` |
 | `-frame n` | USD time code to render. | frame number in the output name, else the stage start |
+| `-aov a,b,…` | AOVs written beside the beauty in the EXR (see [AOVs](rendering.md#aovs)), or `all`. | the stage's RenderVars |
 
 ### Camera and resolution
 
@@ -112,7 +113,7 @@ See [Rendering › Noise reduction](rendering.md#noise-reduction).
 
 | Extension | Contents |
 |---|---|
-| `.exr` | **Linear**, scene-referred half-float RGBA. Alpha is camera-ray coverage. Use this for compositing. |
+| `.exr` | **Linear**, scene-referred half-float RGBA. Alpha is camera-ray coverage. Use this for compositing. AOVs go in the same file (one part): `diffuse.R`, …, `P.R`, …, `Z`; positions, normals and depth in full float. |
 | `.png`, `.tif` | 8-bit RGBA through the standard sRGB display transform. |
 | `.jpg` | 8-bit RGB through the standard sRGB display transform. |
 

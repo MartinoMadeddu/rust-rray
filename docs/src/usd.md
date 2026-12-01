@@ -200,7 +200,7 @@ first camera on the stage.
 | `resolution` | Yes. Default image size (`rray` and the GUI). |
 | `camera` relationship | Yes. Default camera (`rray` and the GUI). |
 | Stage metadata `renderSettingsPrimPath` | Yes. Picks which RenderSettings prim to use. |
-| RenderProduct / RenderVar (AOVs) | No. Planned with AOV output. |
+| RenderProduct / RenderVar (AOVs) | Yes: the `products`' `orderedVars`, raw ones, by `sourceName` (else the var's name). Rray's [AOVs](rendering.md#aovs) only; one file. |
 
 RenderSettings can also carry rray's own settings as `rray:*` attributes (`samplesPerPixel`,
 `maxBounces`, `sampler`, `pixelFilter`, …), as written by the GUI's *Export layer…*; both the

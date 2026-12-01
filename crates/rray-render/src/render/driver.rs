@@ -8,7 +8,8 @@ use std::time::Instant;
 use bvh::ray::Ray;
 use rayon::prelude::*;
 
-use crate::film::{FilterSampler, PixelFilter};
+use crate::film::aov::FAR;
+use crate::film::{Aov, AovImage, AovSample, FilterSampler, PixelFilter};
 use crate::geom::V3;
 use crate::integrator::{Stats, Tracer};
 use crate::lights::LightSet;
@@ -40,11 +41,53 @@ pub fn warm_up() {
 /// [`pass_targets`]).
 /// Per-pixel sums of a progressive render (see `samples` in [`render`]).
 const SUMS: usize = 9;
-type Sums = [f32; SUMS];
+/// The beauty's sums, then the AOVs' (each AOV's weighted sum, `Z`'s nearest)
+const MAX_SUMS: usize = SUMS + 3 * crate::film::aov::COUNT;
+type Sums = [f32; MAX_SUMS];
+
+/// An AOV's place in a pixel's sums.
+#[derive(Clone, Copy)]
+struct Slot {
+    aov: Aov,
+    at: usize,
+}
+
+/// A pixel's sums before any sample (`Z` at its farthest).
+fn fresh(slots: &[Slot]) -> Sums {
+    let mut s = [0.0; MAX_SUMS];
+    for sl in slots.iter().filter(|sl| sl.aov == Aov::Z) {
+        s[sl.at] = FAR;
+    }
+    s
+}
+
+/// `add` (sums of more samples) into `px`: added, `Z` the nearer.
+fn merge(px: &mut [f32], add: &Sums, slots: &[Slot]) {
+    let z = slots.iter().find(|sl| sl.aov == Aov::Z).map(|sl| sl.at);
+    for (i, (p, a)) in px.iter_mut().zip(add).enumerate() {
+        if Some(i) == z {
+            *p = p.min(*a);
+        } else {
+            *p += a;
+        }
+    }
+}
+
+/// A pixel's AOVs from its sums over `n` samples, onto `out`: weighted as the
+/// beauty is, so the light AOVs add up to it; `Z` the nearest.
+fn resolve_aovs(s: &[f32], n: u32, slots: &[Slot], out: &mut Vec<f32>) {
+    let k = if s[4] > 1e-3 * n as f32 { 1.0 / s[4] } else { 1.0 / n.max(1) as f32 };
+    for sl in slots {
+        match sl.aov {
+            Aov::Z => out.push(s[sl.at]),
+            _ => out.extend(s[sl.at..sl.at + 3].iter().map(|v| v * k)),
+        }
+    }
+}
 
 /// A pixel from its sums over `n` samples: the filter-weighted mean, or the
 /// plain mean where negative filter lobes cancelled the weights out (rare).
-fn resolve(s: &Sums, n: u32) -> [f32; 4] {
+fn resolve(s: &[f32], n: u32) -> [f32; 4] {
     if s[4] > 1e-3 * n as f32 {
         [s[0] / s[4], s[1] / s[4], s[2] / s[4], (s[3] / s[4]).clamp(0.0, 1.0)]
     } else {
@@ -119,10 +162,40 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     // follow the filter's shape (possibly beyond the pixel) and carry its sign; the
     // pixel is the weighted mean of its own samples. Diagnostic modes use a 1-px box.
     let filter = if shaded { FilterSampler::new(s.filter, s.filter_width) } else { FilterSampler::new(PixelFilter::Box, 1.0) };
+    // AOVs: the path tracer's only, each AOV once
+    let mut slots: Vec<Slot> = vec![];
+    if shaded && !job.fast {
+        let mut at = SUMS;
+        for &aov in &s.aovs {
+            if !slots.iter().any(|sl| sl.aov == aov) {
+                slots.push(Slot { aov, at });
+                at += aov.channels();
+            }
+        }
+    }
+    let ns = slots.last().map_or(SUMS, |sl| sl.at + sl.aov.channels());
+    // Each pixel's AOVs, resolved
+    let na = ns - SUMS;
+    let slots = &slots[..];
+    let aov_px = Mutex::new(if na > 0 { vec![0.0f32; w * h * na] } else { vec![] });
+    // A bucket's AOV rows into `aov_px`
+    let put_aovs = |x0: usize, x1: usize, y0: usize, y1: usize, rows: &[f32]| {
+        if na == 0 {
+            return;
+        }
+        let row = (x1 - x0) * na;
+        let mut px = aov_px.lock().unwrap();
+        for (r, y) in (y0..y1).enumerate() {
+            let d = (y * w + x0) * na;
+            px[d..d + row].copy_from_slice(&rows[r * row..(r + 1) * row]);
+        }
+    };
+
     // Samples [from, to) of one pixel, summed: (filter-weighted colour, coverage,
-    // weight sum, unweighted colour, unweighted coverage), resolved by `resolve`
+    // weight sum, unweighted colour, unweighted coverage), resolved by `resolve`;
+    // then the AOVs' (see `Slot`)
     let samples = |x: usize, y: usize, from: u32, to: u32, stats: &mut Stats| -> Sums {
-        let mut sums = [0.0f32; SUMS];
+        let mut sums = fresh(slots);
         for si in from..to {
             let mut ps = PathSampler::new(&sampler, x as u32, y as u32, si);
             let (off, wt) = if spp == 1 { ([0.0, 0.0], 1.0) } else { filter.sample(ps.camera()) };
@@ -140,18 +213,36 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
             let ray = Ray::new(origin, dir);
             // Ray differential: one texture-footprint step (see `diff_scale`)
             let diff = v.differential(sx, sy, w, h, diff_scale);
-            let (mut c, hit) = tracer.radiance(&ray, Some(&diff), &mut ps, stats);
+            let mut aov = AovSample::default();
+            let (mut c, hit) = tracer.radiance(&ray, Some(&diff), &mut ps, stats, (na > 0).then_some(&mut aov));
             if !c.iter().all(|v| v.is_finite()) {
                 c = V3::zeros();
+                aov = AovSample::default();
             }
             let add = [c.x * wt, c.y * wt, c.z * wt, hit * wt, wt, c.x, c.y, c.z, hit];
             for (s, a) in sums.iter_mut().zip(add) {
                 *s += a;
             }
+            for sl in slots {
+                match sl.aov {
+                    // Depth along the camera's axis, the nearest
+                    Aov::Z => {
+                        let z = if aov.hit { (aov.get(Aov::P) - v.eye.coords).dot(&v.fwd) } else { FAR };
+                        sums[sl.at] = sums[sl.at].min(z);
+                    }
+                    a => {
+                        let c = aov.get(a);
+                        if c.iter().all(|v| v.is_finite()) {
+                            for k in 0..3 {
+                                sums[sl.at + k] += c[k] * wt;
+                            }
+                        }
+                    }
+                }
+            }
         }
         sums
     };
-    let pixel = |x: usize, y: usize, stats: &mut Stats| -> [f32; 4] { resolve(&samples(x, y, 0, spp, stats), spp) };
 
     let linear: Vec<f32> = match &job.buckets {
         // Progressive: the whole frame in passes of more samples each (1, 2, 4, …),
@@ -159,22 +250,25 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
         // summed and resolved into `img` as it finishes
         Some(img) if job.progressive && img.width == w && img.height == h => {
             let n = img.order.len();
+            let start = fresh(slots);
             let sums: Vec<Mutex<Vec<f32>>> = (0..n)
                 .map(|k| {
                     let (x0, y0, x1, y1) = img.rect(k);
-                    Mutex::new(vec![0.0f32; (x1 - x0) * (y1 - y0) * SUMS])
+                    Mutex::new(start[..ns].repeat((x1 - x0) * (y1 - y0)))
                 })
                 .collect();
             let workers = rayon::current_num_threads().min(img.active.len()).max(1);
             let mut done = 0u32;
-            for to in pass_targets(spp) {
+            let targets = pass_targets(spp);
+            let last = *targets.last().unwrap_or(&spp);
+            for to in targets {
                 let (from, next) = (done, AtomicUsize::new(0));
-                let (samples, next, flush, cancelled, sums) = (&samples, &next, &flush, &cancelled, &sums);
+                let (samples, next, flush, cancelled, sums, put_aovs) = (&samples, &next, &flush, &cancelled, &sums, &put_aovs);
                 rayon::scope(|scope| {
                     for wi in 0..workers {
                         scope.spawn(move |_| {
                             let mut stats = Stats::default();
-                            let mut lin: Vec<f32> = Vec::new();
+                            let (mut lin, mut aovs): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
                             loop {
                                 if cancelled() {
                                     break;
@@ -187,15 +281,18 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                                 let (x0, y0, x1, y1) = img.rect(k);
                                 let mut bucket = sums[k].lock().unwrap();
                                 lin.clear();
+                                aovs.clear();
                                 let mut i = 0;
                                 for y in y0..y1 {
                                     for x in x0..x1 {
                                         let add = samples(x, y, from, to, &mut stats);
-                                        let px: &mut Sums = (&mut bucket[i * SUMS..(i + 1) * SUMS]).try_into().unwrap();
-                                        for (s, a) in px.iter_mut().zip(add) {
-                                            *s += a;
-                                        }
+                                        let px = &mut bucket[i * ns..(i + 1) * ns];
+                                        merge(px, &add, slots);
                                         lin.extend_from_slice(&resolve(px, to));
+                                        // The AOVs at the last pass only
+                                        if to == last {
+                                            resolve_aovs(px, to, slots, &mut aovs);
+                                        }
                                         i += 1;
                                     }
                                 }
@@ -207,6 +304,9 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                                         let d = (y * w + x0) * 4;
                                         lb[d..d + row].copy_from_slice(&lin[r * row..(r + 1) * row]);
                                     }
+                                }
+                                if to == last {
+                                    put_aovs(x0, x1, y0, y1, &aovs);
                                 }
                                 img.dirty.store(true, Ordering::Release);
                             }
@@ -228,12 +328,12 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
             let next = AtomicUsize::new(0);
             let n = img.order.len();
             let workers = rayon::current_num_threads().min(img.active.len()).max(1);
-            let (pixel, next, flush, cancelled) = (&pixel, &next, &flush, &cancelled);
+            let (samples, next, flush, cancelled, put_aovs) = (&samples, &next, &flush, &cancelled, &put_aovs);
             rayon::scope(|scope| {
                 for wi in 0..workers {
                     scope.spawn(move |_| {
                         let mut stats = Stats::default();
-                        let mut lin: Vec<f32> = Vec::new();
+                        let (mut lin, mut aovs): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
                         loop {
                             if cancelled() {
                                 break;
@@ -245,9 +345,12 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                             img.active[wi].store(k as u32 + 1, Ordering::Relaxed);
                             let (x0, y0, x1, y1) = img.rect(k);
                             lin.clear();
+                            aovs.clear();
                             for y in y0..y1 {
                                 for x in x0..x1 {
-                                    lin.extend_from_slice(&pixel(x, y, &mut stats));
+                                    let px = samples(x, y, 0, spp, &mut stats);
+                                    lin.extend_from_slice(&resolve(&px, spp));
+                                    resolve_aovs(&px, spp, slots, &mut aovs);
                                 }
                             }
                             let row = (x1 - x0) * 4;
@@ -258,6 +361,7 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                                     lb[d..d + row].copy_from_slice(&lin[r * row..(r + 1) * row]);
                                 }
                             }
+                            put_aovs(x0, x1, y0, y1, &aovs);
                             img.dirty.store(true, Ordering::Release);
                             progress.fetch_add(1, Ordering::Relaxed);
                         }
@@ -280,9 +384,13 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                     return;
                 }
                 let mut stats = Stats::default();
+                let mut aovs = vec![];
                 for x in 0..w {
-                    row[x * 4..x * 4 + 4].copy_from_slice(&pixel(x, y, &mut stats));
+                    let px = samples(x, y, 0, spp, &mut stats);
+                    row[x * 4..x * 4 + 4].copy_from_slice(&resolve(&px, spp));
+                    resolve_aovs(&px, spp, slots, &mut aovs);
                 }
+                put_aovs(0, w, y, y + 1, &aovs);
                 flush(&stats);
                 progress.fetch_add(1, Ordering::Relaxed);
             });
@@ -314,5 +422,20 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
         counters,
         preview: job.preview,
         fast: job.fast,
+        aovs: split_aovs(aov_px.into_inner().unwrap(), slots, na),
     })
+}
+
+/// The AOVs, interleaved per pixel (`na` floats), as one image each.
+fn split_aovs(px: Vec<f32>, slots: &[Slot], na: usize) -> Vec<AovImage> {
+    let mut off = 0;
+    slots
+        .iter()
+        .map(|sl| {
+            let ch = sl.aov.channels();
+            let data = px.chunks_exact(na.max(1)).flat_map(|p| p[off..off + ch].iter().copied()).collect();
+            off += ch;
+            AovImage { aov: sl.aov, channels: ch, data }
+        })
+        .collect()
 }

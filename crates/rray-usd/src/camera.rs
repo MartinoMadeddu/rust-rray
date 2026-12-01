@@ -92,6 +92,7 @@ impl<'s> Ctx<'s> {
             resolution: r.resolution.filter(|r| r[0] > 0 && r[1] > 0),
             camera: r.camera.as_ref().map(|p| p.as_str().to_string()),
             rray: r.attributes.iter().filter(|(n, _)| n.starts_with("rray:")).cloned().collect(),
+            aovs: r.aovs.clone(),
         });
     }
 }
@@ -183,6 +184,15 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
         if ok {
             applied.push(name.clone());
         }
+    }
+    // The RenderVars: the AOVs rray knows (the beauty, `RGBA` or `color`,
+    // is always there); `keep("aovs")` keeps the caller's
+    if !keep("aovs") {
+        let (aovs, _) = rray_render::film::aov::parse(&rs.aovs.join(","));
+        if !aovs.is_empty() {
+            applied.push(format!("AOVs {}", aovs.iter().map(|a| a.name()).collect::<Vec<_>>().join(" ")));
+        }
+        s.aovs = aovs;
     }
     applied
 }

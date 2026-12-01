@@ -1077,11 +1077,30 @@ impl<'s> Translator<'s> {
                 }
             }
         }
+        // Its products' RenderVars, in order: what each asks the renderer for
+        let targets = |p: &Prim, rel: &str| -> Vec<String> {
+            p.relationship(rel).targets().ok().map(|t| t.iter().map(|q| q.to_string()).collect()).unwrap_or_default()
+        };
+        let mut aovs: Vec<String> = vec![];
+        for product in targets(prim, "products") {
+            let Ok(pr) = self.stage.prim(product.as_str()) else { continue };
+            for var in targets(&pr, "orderedVars") {
+                let Ok(v) = self.stage.prim(var.as_str()) else { continue };
+                if !matches!(self.token_of(&v, "sourceType").as_deref(), None | Some("raw") | Some("")) {
+                    continue;
+                }
+                let name = self.token_of(&v, "sourceName").filter(|n| !n.is_empty()).unwrap_or_else(|| var.rsplit('/').next().unwrap_or("").to_string());
+                if !aovs.contains(&name) {
+                    aovs.push(name);
+                }
+            }
+        }
         rs::RenderSettings {
             camera,
             resolution,
             pixel_aspect_ratio: self.value(prim, "pixelAspectRatio").and_then(scalar).map(|v| v as f32),
             attributes,
+            aovs,
         }
     }
 }

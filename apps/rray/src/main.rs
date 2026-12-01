@@ -82,6 +82,10 @@ Options:
                             (also -motion-blur 0).
     -dof 0|1                Depth of field from the camera's fStop and focusDistance
                             (default 1). 0 = every camera a pinhole.
+    -aov a,b,…              AOVs written beside the beauty in the EXR (diffuse.R, …, Z):
+                            diffuse specular transmission sss coat sheen diffuse_albedo
+                            direct indirect emission background P N restP Z, or all.
+                            Default: the stage's RenderVars (sourceName).
     -compare ref.exr        After rendering, print the error (RMSE, relMSE) against a reference.
                             Use EXR references for noise (linear light); a PNG / JPEG reference
                             is compared in display space, against the render encoded as PNG.
@@ -131,6 +135,7 @@ struct Args {
     transmit_shadows: bool,
     default_light: bool,
     dof: bool,
+    aovs: Vec<rray_render::film::Aov>,
     clamp: Option<f32>,
     compare: Option<PathBuf>,
     diff: Option<(PathBuf, PathBuf)>,
@@ -175,6 +180,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         transmit_shadows: true,
         default_light: true,
         dof: true,
+        aovs: vec![],
         clamp: None,
         compare: None,
         diff: None,
@@ -247,6 +253,14 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-no-motion-blur" => a.no_motion_blur = true,
             "-motion-blur" => a.no_motion_blur = !on_off(value(&mut it, "-motion-blur")?, "-motion-blur")?,
             "-dof" => a.dof = on_off(value(&mut it, "-dof")?, "-dof")?,
+            "-aov" => {
+                let v = value(&mut it, "-aov")?;
+                let (aovs, unknown) = if v == "all" { (rray_render::film::Aov::ALL.to_vec(), vec![]) } else { rray_render::film::aov::parse(&v) };
+                if !unknown.is_empty() {
+                    return Err(format!("-aov: unknown AOV {} (see -help)", unknown.join(", ")));
+                }
+                a.aovs = aovs;
+            }
             "-texture-footprint" => a.texture_footprint = num(value(&mut it, "-texture-footprint")?, "-texture-footprint")?,
             "-texture-aniso" => a.texture_max_aniso = num::<u32>(value(&mut it, "-texture-aniso")?, "-texture-aniso")?.clamp(1, 64),
             "-texture-cache" => a.texture_cache_mb = num::<f32>(value(&mut it, "-texture-cache")?, "-texture-cache")?.max(16.0) as usize,
@@ -491,13 +505,14 @@ fn main() -> ExitCode {
     settings.transmissive_shadows = args.transmit_shadows;
     settings.default_light = args.default_light;
     settings.depth_of_field = args.dof;
+    settings.aovs = args.aovs.clone();
     if let Some(c) = args.clamp {
         settings.clamp = c.max(0.0);
     }
     // The stage's RenderSettings (rray:* attributes), unless the flag was given
     if let Some(rs) = &session.render_settings {
         let given = &args.given;
-        let keep = |attr: &str| rray_usd::RRAY_SETTINGS.iter().any(|(a, flag)| *a == attr && given.contains(*flag));
+        let keep = |attr: &str| (attr == "aovs" && given.contains("-aov")) || rray_usd::RRAY_SETTINGS.iter().any(|(a, flag)| *a == attr && given.contains(*flag));
         let applied = rray_usd::apply_render_settings(rs, &mut settings, &keep);
         if !applied.is_empty() {
             log(&format!("Render settings from {}: {}", rs.path, applied.join(", ")));
@@ -569,7 +584,10 @@ fn main() -> ExitCode {
         log(&format!("Display view: {}", view.view.name));
     }
     let display = view.image(&out.linear, out.raw);
-    if let Err(e) = output::write_image_in(&output_path, out.width, out.height, &out.linear, &display, session.working_space) {
+    if !out.aovs.is_empty() && !output_path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exr")) {
+        eprintln!("rray: AOVs need an .exr output; only the beauty is written");
+    }
+    if let Err(e) = output::write_image_aovs(&output_path, out.width, out.height, &out.linear, &display, session.working_space, &out.aovs) {
         eprintln!("rray: {e}");
         return ExitCode::FAILURE;
     }

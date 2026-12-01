@@ -51,6 +51,8 @@ pub struct RenderOutput {
     pub counters: RayCounters,
     pub preview: bool,
     pub fast: bool,
+    /// The AOVs asked for (`RenderSettings::aovs`), in that order
+    pub aovs: Vec<crate::film::AovImage>,
 }
 
 /// What one render traced (Phase 0 instrumentation).

@@ -12,6 +12,7 @@ use bvh::ray::Ray;
 use nalgebra::Matrix3;
 
 use crate::accel::{Counters, RtRay};
+use crate::film::{Aov, AovSample};
 use crate::geom::{Affine, Instance, Scene, HIDDEN, NO_MOTION, P3, V3};
 use crate::lights::environment::Environment;
 use crate::lights::LightSet;
@@ -130,6 +131,8 @@ pub(crate) struct Tracer<'a> {
     eps: f32,
     ground_y: f32,
     checker: f32,
+    /// The `restP` AOV is asked for
+    rest_p: bool,
 }
 
 impl<'a> Tracer<'a> {
@@ -194,6 +197,7 @@ impl<'a> Tracer<'a> {
             eps: radius * 1e-4,
             ground_y,
             checker: radius * 0.15,
+            rest_p: s.aovs.contains(&Aov::RestP),
         }
     }
 
@@ -212,10 +216,11 @@ impl<'a> Tracer<'a> {
     /// Linear radiance along a camera ray, plus coverage (1 if it hit geometry).
     /// Radiance along a camera ray. `diff` is its ray differential (texture
     /// filtering); without one, footprints come from the ray cone.
-    pub(crate) fn radiance(&self, ray: &Ray<f32, 3>, diff: Option<&RayDiff>, ps: &mut PathSampler, stats: &mut Stats) -> (V3, f32) {
+    /// With `aov` (path tracer only), its AOVs there.
+    pub(crate) fn radiance(&self, ray: &Ray<f32, 3>, diff: Option<&RayDiff>, ps: &mut PathSampler, stats: &mut Stats, aov: Option<&mut AovSample>) -> (V3, f32) {
         match self.s.mode {
             RenderMode::Shaded if self.fast => self.shade_viewport(ray, stats),
-            RenderMode::Shaded => self.trace_path(ray, diff.copied(), ps, stats),
+            RenderMode::Shaded => self.trace_path(ray, diff.copied(), ps, stats, aov),
             RenderMode::Normals => match self.closest_hit(ray, stats) {
                 Some(h) => ((h.N + V3::repeat(1.0)) * 0.5, 1.0),
                 None => (V3::repeat(0.05), 0.0),
@@ -251,6 +256,16 @@ impl<'a> Tracer<'a> {
                 (heat((stats.rt.nodes - before) as f32 / self.s.heatmap_max.max(1) as f32), hit as u8 as f32)
             }
         }
+    }
+
+    /// The rest position at a hit: the `rest`, `restP` or `Pref` primvar
+    /// (black without one).
+    fn rest_of(&self, h: &Hit) -> V3 {
+        let Some(b) = self.scene.blas.get(h.geometry as usize) else { return V3::zeros() };
+        ["rest", "restP", "Pref"]
+            .iter()
+            .find_map(|n| b.primvar(n, h.primitive, h.bu, h.bv))
+            .map_or(V3::zeros(), |v| V3::new(v[0], v[1], v[2]))
     }
 
     /// Ray in an instance's BLAS space: (local ray, length scale).
