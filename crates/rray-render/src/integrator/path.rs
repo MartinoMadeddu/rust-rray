@@ -26,7 +26,7 @@ impl<'a> Tracer<'a> {
     /// [`crate::film::aov`]): `parts` is how the first surface's BSDF sample
     /// splits by shading AOV, set once the path leaves it.
     pub(super) fn trace_path(&self, primary: &Ray<f32, 3>, diff: Option<RayDiff>, ps: &mut PathSampler, stats: &mut Stats, mut aov: Option<&mut AovSample>) -> (V3, f32) {
-        let mut parts: Option<[V3; 6]> = None;
+        let mut parts: Option<[V3; 7]> = None;
         let max_depth = self.s.max_bounces;
         let n_env = self.s.ibl_samples.max(1);
         let mut ray = Ray::new(primary.origin, primary.direction);
@@ -171,7 +171,11 @@ impl<'a> Tracer<'a> {
             }
             // Keep the shading normal consistent with the view and the real surface
             Self::adapt_normal(&mut h, &-ray.direction);
-            let state = State::new(h.P, h.N, -ray.direction, h.front);
+            let mut state = State::new(h.P, h.N, -ray.direction, h.front);
+            if h.curve {
+                // A hair lobe's frame: the fibre, its ribbon's facing normal, h
+                state.fibre = Some((h.tangent, h.Ng, 2.0 * h.bv - 1.0));
+            }
             let mut bsdf = match &closure {
                 // Closure material: the closure tree flattened into a layered lobe list
                 Some((net, outs)) => match net.surface() {
@@ -224,7 +228,7 @@ impl<'a> Tracer<'a> {
             if !skip_nee {
                 // The first surface's light sampling, split by lobe exactly
                 let split = path.depth == 0 && aov.is_some();
-                let mut by = [V3::zeros(); 6];
+                let mut by = [V3::zeros(); 7];
                 let lit = self.direct_light(&bsdf, &h, n_env, ps, stats, split.then_some(&mut by));
                 let c = add(&mut radiance, throughput.component_mul(&lit), path.depth);
                 if let Some(a) = aov.as_deref_mut() {
@@ -233,6 +237,7 @@ impl<'a> Tracer<'a> {
                         for (k, b) in crate::film::aov::SHADING.iter().zip(&by) {
                             a.add(*k, throughput.component_mul(b));
                         }
+                        a.add(Aov::HairCombined, throughput.component_mul(&by[6]));
                     } else {
                         a.light(c, path.depth, parts.as_ref());
                     }
@@ -257,7 +262,8 @@ impl<'a> Tracer<'a> {
             // Leaving the first surface: how this direction splits by lobe
             if path.depth == 0 && aov.is_some() {
                 let by = bsdf.eval_parts(&sample.wi);
-                let total = by.iter().fold(V3::zeros(), |t, b| t + b);
+                // The shading six add up to it (the 7th, hair's, is within them)
+                let total = by[..6].iter().fold(V3::zeros(), |t, b| t + b);
                 parts = Some(by.map(|b| V3::from_fn(|i, _| if total[i] > 0.0 { b[i] / total[i] } else { 0.0 })));
             }
             prev = Some((h.P, h.N));
@@ -326,7 +332,7 @@ impl<'a> Tracer<'a> {
 
     /// Next-event estimation: sun, USD lights and the environment.
     /// With `by`, also split by shading AOV there (adding up to the sum).
-    fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, n_env: u32, ps: &mut PathSampler, stats: &mut Stats, mut by: Option<&mut [V3; 6]>) -> V3 {
+    fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, n_env: u32, ps: &mut PathSampler, stats: &mut Stats, mut by: Option<&mut [V3; 7]>) -> V3 {
         let mut sum = V3::zeros();
         // f·k into the sum, and its parts into `by`
         let mut put = |sum: &mut V3, f: V3, k: V3, wi: &V3| {

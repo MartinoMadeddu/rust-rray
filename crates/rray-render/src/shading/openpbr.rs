@@ -360,7 +360,7 @@ impl OpenPbrBsdf {
             wo.z = 1e-4;
             wo = wo.normalize();
         }
-        let layered = Layered::build(surface, outs, wo, s.front, regularize, &frame);
+        let layered = Layered::build(surface, outs, wo, s.front, regularize, &frame, s.fibre);
         let emission = surface
             .emission
             .and_then(|e| outs.get(e as usize))
@@ -494,13 +494,14 @@ impl OpenPbrBsdf {
 
     /// [`eval`](Self::eval) split by shading AOV ([`crate::film::aov::SHADING`]:
     /// diffuse, specular, transmission, sss, coat, sheen); they add up to it.
-    pub fn eval_parts(&self, wi: &V3) -> [V3; 6] {
+    /// The 7th: hair's (`hair_combined`), also in the first six.
+    pub fn eval_parts(&self, wi: &V3) -> [V3; 7] {
         let wi = self.frame.to_local(wi);
         if let Some(l) = &self.layered {
             return l.eval_parts(&wi);
         }
         let atten = self.coat_atten(wi.z.abs());
-        let mut out = [V3::zeros(); 6];
+        let mut out = [V3::zeros(); 7];
         for l in &self.lobes[..self.n_lobes] {
             let v = self.lobe_eval(l.kind, &wi);
             if v.max() <= 0.0 {

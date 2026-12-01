@@ -583,6 +583,18 @@ impl<'a> Compiler<'a> {
                 color: self.param(scope, name, node, "color", one),
                 normal: self.lobe_normal(scope, name, node),
             }),
+            "chiang_hair_bsdf" => Some(Closure::ChiangHair {
+                weight: self.param(scope, name, node, "weight", one),
+                tint_r: self.param(scope, name, node, "tint_R", one),
+                tint_tt: self.param(scope, name, node, "tint_TT", one),
+                tint_trt: self.param(scope, name, node, "tint_TRT", one),
+                ior: self.param(scope, name, node, "ior", [1.55; 4]),
+                roughness_r: self.param(scope, name, node, "roughness_R", [0.1, 0.1, 0.0, 0.0]),
+                roughness_tt: self.param(scope, name, node, "roughness_TT", [0.05, 0.05, 0.0, 0.0]),
+                roughness_trt: self.param(scope, name, node, "roughness_TRT", [0.2, 0.2, 0.0, 0.0]),
+                cuticle_angle: self.param(scope, name, node, "cuticle_angle", [0.5; 4]),
+                absorption: self.param(scope, name, node, "absorption_coefficient", [0.0; 4]),
+            }),
             "subsurface_bsdf" => Some(Closure::Subsurface {
                 weight: self.param(scope, name, node, "weight", one),
                 color: self.param(scope, name, node, "color", grey),
@@ -838,6 +850,10 @@ impl<'a> Compiler<'a> {
             "heighttonormal" => self.bump_node(scope, node, true),
             // ---- conductor IOR from artist colours (two outputs) ----
             "artistic_ior" => self.artistic_ior_node(scope, node, output),
+            // ---- hair (MaterialX pbrlib's Chiang helpers) ----
+            "chiang_hair_roughness" => self.hair_roughness_node(scope, node, output),
+            "chiang_hair_absorption_from_color" => self.hair_absorption_node(scope, node),
+            "deon_hair_absorption_from_melanin" => self.melanin_node(scope, node),
             _ => return None,
         };
         Some(r)
@@ -967,6 +983,97 @@ impl<'a> Compiler<'a> {
         let dst = self.alloc();
         self.prog.ops.push(Op::Bump { dst, height, scale, normal, tangent_space });
         Some(Val::Reg(dst))
+    }
+
+    /// `chiang_hair_roughness`: (longitudinal variance, azimuthal scale) for
+    /// R, TT, TRT, as `rray_render::shading::hair::roughness`.
+    fn hair_roughness_node(&mut self, scope: &Scope, node: &Node, output: Option<&str>) -> Option<Val> {
+        let k = |x: f32| Val::Const([x; 4]);
+        let lr = self.get(scope, node, "longitudinal", [0.1; 4])?;
+        let ar = self.get(scope, node, "azimuthal", [0.2; 4])?;
+        let scale = match output.unwrap_or("roughness_R") {
+            "roughness_TT" => self.get(scope, node, "scale_TT", [0.5; 4])?,
+            "roughness_TRT" => self.get(scope, node, "scale_TRT", [2.0; 4])?,
+            _ => k(1.0),
+        };
+        let lr = self.extract(lr, 0);
+        let lr = self.bin(Bin::Max, lr, k(0.001));
+        let lr = self.bin(Bin::Min, lr, k(1.0));
+        let ar = self.extract(ar, 0);
+        let ar = self.bin(Bin::Max, ar, k(0.001));
+        let ar = self.bin(Bin::Min, ar, k(1.0));
+        // v = (0.726 l + 0.812 l² + 3.7 l²⁰)², × scale²
+        let l2 = self.bin(Bin::Mul, lr, lr);
+        let l20 = self.binary(Binary::Pow, lr, k(20.0));
+        let a = self.bin(Bin::Mul, lr, k(0.726));
+        let b = self.bin(Bin::Mul, l2, k(0.812));
+        let c = self.bin(Bin::Mul, l20, k(3.7));
+        let v = self.bin(Bin::Add, a, b);
+        let v = self.bin(Bin::Add, v, c);
+        let v = self.bin(Bin::Mul, v, v);
+        let scale = self.extract(scale, 0);
+        let s2 = self.bin(Bin::Mul, scale, scale);
+        let v = self.bin(Bin::Mul, v, s2);
+        // s = √(π/8) (0.265 a + 1.194 a² + 5.372 a²²)
+        let a2 = self.bin(Bin::Mul, ar, ar);
+        let a22 = self.binary(Binary::Pow, ar, k(22.0));
+        let a = self.bin(Bin::Mul, ar, k(0.265));
+        let b = self.bin(Bin::Mul, a2, k(1.194));
+        let c = self.bin(Bin::Mul, a22, k(5.372));
+        let s = self.bin(Bin::Add, a, b);
+        let s = self.bin(Bin::Add, s, c);
+        let s = self.bin(Bin::Mul, s, k(0.626_657));
+        Some(self.combine([v, s, k(0.0), k(0.0)]))
+    }
+
+    /// `chiang_hair_absorption_from_color`: σa giving roughly `color` after
+    /// many bounces (Chiang 2016, eq. 9).
+    fn hair_absorption_node(&mut self, scope: &Scope, node: &Node) -> Option<Val> {
+        let k = |x: f32| Val::Const([x; 4]);
+        let c = self.get(scope, node, "color", [1.0; 4])?;
+        let b = self.get(scope, node, "azimuthal_roughness", [0.2; 4])?;
+        let b = self.extract(b, 0);
+        let mut d = k(0.245);
+        for coef in [5.574, -10.73, 2.532, -0.215, 5.969] {
+            d = self.bin(Bin::Mul, d, b);
+            d = self.bin(Bin::Add, d, k(coef));
+        }
+        let c = self.bin(Bin::Max, c, k(1e-4));
+        let c = self.bin(Bin::Min, c, k(1.0));
+        let l = self.unary(Unary::Ln, c);
+        let q = self.bin(Bin::Div, l, d);
+        let q = self.bin(Bin::Mul, q, q);
+        let (x, y, z) = (self.extract(q, 0), self.extract(q, 1), self.extract(q, 2));
+        Some(self.combine([x, y, z, k(0.0)]))
+    }
+
+    /// `deon_hair_absorption_from_melanin`: σa from melanin's amount and
+    /// redness (d'Eon 2011).
+    fn melanin_node(&mut self, scope: &Scope, node: &Node) -> Option<Val> {
+        let k = |x: f32| Val::Const([x; 4]);
+        let conc = self.get(scope, node, "melanin_concentration", [0.25; 4])?;
+        let red = self.get(scope, node, "melanin_redness", [0.5; 4])?;
+        let eu_c = self.get(scope, node, "eumelanin_color", [0.657704, 0.498077, 0.254107, 1.0])?;
+        let ph_c = self.get(scope, node, "pheomelanin_color", [0.829444, 0.67032, 0.349938, 1.0])?;
+        let (conc, red) = (self.extract(conc, 0), self.extract(red, 0));
+        let one_minus = self.bin(Bin::Sub, k(1.0), conc);
+        let one_minus = self.bin(Bin::Max, one_minus, k(1e-4));
+        let m = self.unary(Unary::Ln, one_minus);
+        let m = self.bin(Bin::Mul, m, k(-1.0));
+        let not_red = self.bin(Bin::Sub, k(1.0), red);
+        let eu = self.bin(Bin::Mul, m, not_red);
+        let ph = self.bin(Bin::Mul, m, red);
+        let eu_c = self.bin(Bin::Max, eu_c, k(1e-4));
+        let ph_c = self.bin(Bin::Max, ph_c, k(1e-4));
+        let le = self.unary(Unary::Ln, eu_c);
+        let lp = self.unary(Unary::Ln, ph_c);
+        let a = self.bin(Bin::Mul, le, eu);
+        let b = self.bin(Bin::Mul, lp, ph);
+        let s = self.bin(Bin::Add, a, b);
+        let s = self.bin(Bin::Mul, s, k(-1.0));
+        let s = self.bin(Bin::Max, s, k(0.0));
+        let (x, y, z) = (self.extract(s, 0), self.extract(s, 1), self.extract(s, 2));
+        Some(self.combine([x, y, z, k(0.0)]))
     }
 
     fn artistic_ior_node(&mut self, scope: &Scope, node: &Node, output: Option<&str>) -> Option<Val> {

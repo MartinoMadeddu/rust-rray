@@ -439,6 +439,20 @@ pub enum Closure {
     Sheen { weight: Out, color: Out, roughness: Out, normal: Option<Out> },
     /// `translucent_bsdf`
     Translucent { weight: Out, color: Out, normal: Option<Out> },
+    /// `chiang_hair_bsdf` (curves): tints R, TT, TRT; roughness per lobe as
+    /// (longitudinal variance, azimuthal scale), `chiang_hair_roughness`'s
+    ChiangHair {
+        weight: Out,
+        tint_r: Out,
+        tint_tt: Out,
+        tint_trt: Out,
+        ior: Out,
+        roughness_r: Out,
+        roughness_tt: Out,
+        roughness_trt: Out,
+        cuticle_angle: Out,
+        absorption: Out,
+    },
     /// `subsurface_bsdf` (rendered as diffuse for now)
     Subsurface { weight: Out, color: Out, normal: Option<Out> },
     /// `layer`: base attenuated by what the top reflects

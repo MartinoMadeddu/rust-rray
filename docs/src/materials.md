@@ -176,6 +176,8 @@ evaluated and sampled.
 | `sheen_bsdf` | Charlie sheen |
 | `translucent_bsdf` | Diffuse transmission |
 | `subsurface_bsdf` | Diffuse lobe with its colour (no random walk yet) |
+| `chiang_hair_bsdf` | Hair (Chiang 2016, as pbrt): R, TT, TRT and a residual lobe, cuticle tilt, absorption; on curves the fibre's frame and offset across it come from the hit. Roughness per lobe is (longitudinal variance, azimuthal scale), as `chiang_hair_roughness` gives |
+| `chiang_hair_roughness`, `chiang_hair_absorption_from_color`, `deon_hair_absorption_from_melanin` | Their formulas (Chiang 2016, d'Eon 2011) |
 | `layer(top, base)` | The base is attenuated by the top's directional albedo at the view direction (albedo scaling) |
 | `mix(fg, bg, mix)`, `add`, `multiply` | Weighted combinations of whole BSDFs |
 | `surface` | `bsdf`, `edf` (`uniform_edf`) as emission, `opacity` as cutout |

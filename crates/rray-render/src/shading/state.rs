@@ -12,10 +12,13 @@ pub struct State {
     pub wo: V3,
     /// True when the ray hit the outside of the surface (geometric normal faced the ray)
     pub front: bool,
+    /// On a curve: its tangent, its ribbon's facing normal, and `h` across
+    /// it in [-1, 1] (a hair lobe's frame)
+    pub fibre: Option<(V3, V3, f32)>,
 }
 
 impl State {
     pub fn new(p: P3, n: V3, wo: V3, front: bool) -> Self {
-        Self { p, n, wo, front }
+        Self { p, n, wo, front, fibre: None }
     }
 }

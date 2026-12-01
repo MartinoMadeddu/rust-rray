@@ -22,6 +22,9 @@ pub enum Aov {
     Indirect,
     Emission,
     Background,
+    /// Hair's light, all its lobes (also in the shading AOVs): the beauty
+    /// minus it is the beauty without the hair's shading
+    HairCombined,
     P,
     N,
     RestP,
@@ -29,7 +32,7 @@ pub enum Aov {
 }
 
 /// How many AOVs there are.
-pub const COUNT: usize = 15;
+pub const COUNT: usize = 16;
 
 /// The shading AOVs, in the order [`crate::shading::OpenPbrBsdf::eval_parts`]
 /// gives them.
@@ -48,6 +51,7 @@ impl Aov {
         Aov::Indirect,
         Aov::Emission,
         Aov::Background,
+        Aov::HairCombined,
         Aov::P,
         Aov::N,
         Aov::RestP,
@@ -68,6 +72,7 @@ impl Aov {
             Aov::Indirect => "indirect",
             Aov::Emission => "emission",
             Aov::Background => "background",
+            Aov::HairCombined => "hair_combined",
             Aov::P => "P",
             Aov::N => "N",
             Aov::RestP => "restP",
@@ -138,12 +143,14 @@ impl AovSample {
     /// Light `c` arriving at shading vertex `vertex` (0: the first surface),
     /// split by `parts` (per shading AOV, adding up to 1 per channel) when the
     /// path left the first surface.
-    pub fn light(&mut self, c: V3, vertex: u32, parts: Option<&[V3; 6]>) {
+    /// `parts[6]`: hair's share (`hair_combined`).
+    pub fn light(&mut self, c: V3, vertex: u32, parts: Option<&[V3; 7]>) {
         self.add(if vertex == 0 { Aov::Direct } else { Aov::Indirect }, c);
         if let Some(p) = parts {
             for (a, f) in SHADING.iter().zip(p) {
                 self.add(*a, c.component_mul(f));
             }
+            self.add(Aov::HairCombined, c.component_mul(&p[6]));
         }
     }
 }

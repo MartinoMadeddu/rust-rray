@@ -51,6 +51,8 @@ enum Kind {
     Schlick { c0: V3, c90: V3, exponent: f32, ggx: Ggx },
     Sheen { color: V3, roughness: f32 },
     Translucent { color: V3 },
+    /// The hair lobe: its parameters are `Layered::hair` (one per point)
+    Hair,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -103,6 +105,10 @@ pub struct Layered {
     pub overflow: u32,
     /// While flattening: inside the top of a layer over other layers (a coat)
     in_coat: u8,
+    /// The hair lobe's fibre, if any (`Kind::Hair`)
+    pub hair: Option<super::hair::Hair>,
+    /// The curve's fibre (tangent, facing normal, h) in this frame
+    fibre: Option<(V3, V3, f32)>,
 }
 
 #[inline]
@@ -173,16 +179,21 @@ impl Layered {
     /// lobes (path regularization).
     /// `main` is the shading frame (world ↔ local), used to bring per-lobe
     /// world-space normals into the local frame.
-    pub fn build(surface: &Surface, outs: &[V4], wo: V3, front: bool, regularize: bool, main: &Frame) -> Layered {
+    /// `fibre`: on a curve, its tangent, facing normal (world) and h.
+    pub fn build(surface: &Surface, outs: &[V4], wo: V3, front: bool, regularize: bool, main: &Frame, fibre: Option<(V3, V3, f32)>) -> Layered {
         let empty = Lobe { kind: Kind::Translucent { color: V3::zeros() }, weight: V3::zeros(), prob: 0.0, frame: None, wo, tag: TAG_DIFFUSE };
-        let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0, in_coat: 0 };
+        let fibre = fibre.map(|(t, n, h)| (main.to_local(&t), main.to_local(&n), h));
+        let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0, in_coat: 0, hair: None, fibre };
         if let Some(c) = &surface.bsdf {
             l.flatten(c, outs, V3::repeat(1.0), front, regularize, main);
         }
         // Sampling probabilities from estimated reflectance at the view direction
         let mut total = 0.0;
         for i in 0..l.n {
-            let a = lum(&l.lobes[i].weight.component_mul(&Self::albedo(&l.lobes[i].kind, &l.lobes[i].wo, true))).max(0.0);
+            let a = match (&l.lobes[i].kind, &l.hair) {
+                (Kind::Hair, Some(h)) => lum(&l.lobes[i].weight) * h.albedo(),
+                (k, _) => lum(&l.lobes[i].weight.component_mul(&Self::albedo(k, &l.lobes[i].wo, true))).max(0.0),
+            };
             l.lobes[i].prob = a;
             total += a;
         }
@@ -255,6 +266,24 @@ impl Layered {
                 self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma }, w * scalar(*weight), lobe_n(normal), TAG_DIFFUSE);
             }
             // Subsurface: a diffuse lobe with its color until random-walk SSS exists
+            Closure::ChiangHair { weight, tint_r, tint_tt, tint_trt, ior, roughness_r, roughness_tt, roughness_trt, cuticle_angle, absorption } => {
+                // On a surface (no fibre): along the frame's x, across the middle
+                let (t, n, h) = self.fibre.unwrap_or((V3::x(), V3::z(), 0.0));
+                let r2 = |i: u16| [g(i)[0], g(i)[1]];
+                let p = super::hair::HairParams {
+                    tint: [v3(g(*tint_r)), v3(g(*tint_tt)), v3(g(*tint_trt))].map(|c| c.map(|x| x.max(0.0))),
+                    ior: g(*ior)[0],
+                    roughness: [r2(*roughness_r), r2(*roughness_tt), r2(*roughness_trt)],
+                    cuticle_angle: g(*cuticle_angle)[0],
+                    absorption: v3(g(*absorption)),
+                };
+                if self.hair.is_none() {
+                    self.hair = super::hair::Hair::new(&p, t, n, h);
+                }
+                if self.hair.is_some() {
+                    self.push(Kind::Hair, w * scalar(*weight), None, TAG_SPECULAR);
+                }
+            }
             Closure::Subsurface { weight, color, normal } => {
                 self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma: 0.0 }, w * scalar(*weight), lobe_n(normal), TAG_SSS);
             }
@@ -339,6 +368,7 @@ impl Layered {
         let t = tables();
         let mu = wo.z.clamp(1e-4, 1.0);
         match *kind {
+            Kind::Hair => V3::repeat(0.5),
             Kind::Diffuse { color, .. } => color,
             Kind::Dielectric { eta, tint, ggx, scatter, film } => {
                 let r = table_roughness(&ggx);
@@ -379,15 +409,34 @@ impl Layered {
     pub fn eval(&self, wi: &V3) -> V3 {
         let mut f = V3::zeros();
         for l in &self.lobes[..self.n] {
-            f += l.weight.component_mul(&Self::lobe_eval(&l.kind, &l.wo, &l.to_lobe(wi)));
+            f += l.weight.component_mul(&self.lobe_value(l, wi));
         }
         f
     }
 
+    /// A lobe's f·|cosθi| (the hair lobe from `hair`).
+    fn lobe_value(&self, l: &Lobe, wi: &V3) -> V3 {
+        match (&l.kind, &self.hair) {
+            (Kind::Hair, Some(h)) => h.eval(&l.wo, wi),
+            (Kind::Hair, None) => V3::zeros(),
+            (k, _) => Self::lobe_eval(k, &l.wo, &l.to_lobe(wi)),
+        }
+    }
+
     /// [`eval`](Self::eval) split by shading AOV; they add up to it.
-    pub fn eval_parts(&self, wi: &V3) -> [V3; 6] {
-        let mut out = [V3::zeros(); 6];
+    /// The 7th: hair's, all its lobes (`hair_combined`; also in the first six).
+    pub fn eval_parts(&self, wi: &V3) -> [V3; 7] {
+        let mut out = [V3::zeros(); 7];
         for l in &self.lobes[..self.n] {
+            if let (Kind::Hair, Some(h)) = (&l.kind, &self.hair) {
+                // R specular, TT transmission, TRT and the rest diffuse
+                let [r, tt, trt, rest] = h.eval_lobes(&l.wo, wi).map(|c| l.weight.component_mul(&c));
+                out[1] += r;
+                out[2] += tt;
+                out[0] += trt + rest;
+                out[6] += r + tt + trt + rest;
+                continue;
+            }
             let c = l.weight.component_mul(&Self::lobe_eval(&l.kind, &l.wo, &l.to_lobe(wi)));
             let at = match l.kind {
                 Kind::Dielectric { .. } if wi.z < 0.0 => 2,
@@ -411,7 +460,17 @@ impl Layered {
     }
 
     pub fn pdf(&self, wi: &V3) -> f32 {
-        self.lobes[..self.n].iter().map(|l| l.prob * Self::lobe_pdf(&l.kind, &l.wo, &l.to_lobe(wi))).sum()
+        self.lobes[..self.n]
+            .iter()
+            .map(|l| {
+                l.prob
+                    * match (&l.kind, &self.hair) {
+                        (Kind::Hair, Some(h)) => h.pdf(&l.wo, wi),
+                        (Kind::Hair, None) => 0.0,
+                        (k, _) => Self::lobe_pdf(k, &l.wo, &l.to_lobe(wi)),
+                    }
+            })
+            .sum()
     }
 
     /// Sample a lobe by probability, then a direction from it. Returns the local
@@ -432,7 +491,11 @@ impl Layered {
         }
         let lobe = &self.lobes[chosen];
         let kind = &lobe.kind;
-        let wi = lobe.from_lobe(&Self::lobe_sample(kind, &lobe.wo, u[1], u[2], u[3])?);
+        let wi = match (kind, &self.hair) {
+            (Kind::Hair, Some(h)) => h.sample(&lobe.wo, u[1], u[2], u[3])?,
+            (Kind::Hair, None) => return None,
+            _ => lobe.from_lobe(&Self::lobe_sample(kind, &lobe.wo, u[1], u[2], u[3])?),
+        };
         let specular = match kind {
             Kind::Dielectric { ggx, .. } | Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => ggx.ax.max(ggx.ay) < 0.01,
             _ => false,
@@ -452,6 +515,7 @@ impl Layered {
 
     fn lobe_eval(kind: &Kind, wo: &V3, wi: &V3) -> V3 {
         match *kind {
+            Kind::Hair => V3::zeros(),
             Kind::Diffuse { color, sigma } => {
                 if wi.z > 0.0 {
                     diffuse::eon(wo, wi, color, sigma) * wi.z
@@ -499,6 +563,7 @@ impl Layered {
 
     fn lobe_pdf(kind: &Kind, wo: &V3, wi: &V3) -> f32 {
         match *kind {
+            Kind::Hair => 0.0,
             Kind::Diffuse { .. } | Kind::Sheen { .. } => {
                 if wi.z > 0.0 {
                     wi.z / PI
@@ -545,6 +610,7 @@ impl Layered {
         // Pure reflection lobes: bounded VNDF sampling (fewer samples below the surface)
         let reflect_with = |ggx: &Ggx| ggx.sample_reflection_bounded(wo, u1, u2);
         match kind {
+            Kind::Hair => None,
             Kind::Diffuse { .. } | Kind::Sheen { .. } => Some(microfacet::cosine_hemisphere(u1, u2)),
             Kind::Translucent { .. } => {
                 let d = microfacet::cosine_hemisphere(u1, u2);
@@ -616,6 +682,7 @@ impl Layered {
                 Kind::Diffuse { color, .. } => d += l.weight.component_mul(&color),
                 Kind::Sheen { .. } => d += l.weight.component_mul(&Self::albedo(&l.kind, &l.wo, false)),
                 Kind::Translucent { color } => t += l.weight.component_mul(&color),
+                Kind::Hair => d += l.weight * self.hair.map_or(0.0, |h| h.albedo()),
                 Kind::Dielectric { ggx, .. } | Kind::Conductor { ggx, .. } | Kind::Schlick { ggx, .. } => {
                     let refl = l.weight.component_mul(&Self::albedo(&l.kind, &l.wo, false));
                     let all = l.weight.component_mul(&Self::albedo(&l.kind, &l.wo, true));

@@ -27,6 +27,7 @@ pub mod diffuse;
 pub mod frame;
 pub mod fresnel;
 pub mod fuzz;
+pub mod hair;
 pub mod layered;
 pub mod maps;
 pub mod material;

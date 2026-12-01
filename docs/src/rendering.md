@@ -301,6 +301,7 @@ surface with no bounce between is **direct**, the rest **indirect**.
 | `emission` | Emissive surfaces and lights the camera sees |
 | `background` | The dome or sky the camera sees |
 | `diffuse_albedo` | The diffuse lobe's colour, unlit |
+| `hair_combined` | Hair's light, all its lobes (R in `specular`, TT in `transmission`, TRT and the rest in `diffuse` too): the beauty minus it, the hair's shading gone |
 | `P`, `N` | World position, shading normal (after bump) |
 | `restP` | The `rest`, `restP` or `Pref` primvar |
 | `Z` | Depth along the camera's axis, the nearest sample; 1e30 where nothing |

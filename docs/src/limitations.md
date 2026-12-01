@@ -6,7 +6,7 @@
 |---|---|
 | USD | `.mtlx` references are found in `.usda` root layers only (not binary or nested layers). Most MaterialX standard-library nodes aren't implemented yet. Collection-based material bindings, UsdSkel skinning, NURBS, volumes and RenderProduct/RenderVar aren't supported. Textures inside `.usdz` archives aren't extracted. |
 | Geometry | Subdivision is uniform (no adaptive refinement), UVs refine linearly, no displacement. |
-| Curves | Shaded with OpenPBR; no hair BSDF yet. No round-tube mode for thick curves. Curve leaves use axis-aligned boxes (split into up to 3 pieces). Oriented bounding boxes, as Embree uses for hair, would traverse faster but build slower; they're planned once load times match other renderers. |
+| Curves | Hair: MaterialX `chiang_hair_bsdf` (Chiang 2016); other materials shade them as surfaces. No round-tube mode for thick curves. Curve leaves use axis-aligned boxes (split into up to 3 pieces). Oriented bounding boxes, as Embree uses for hair, would traverse faster but build slower; they're planned once load times match other renderers. |
 | Materials | Generalized-Schlick transmission isn't supported; subsurface renders as diffuse; transmission scattering is ignored; anisotropy direction doesn't follow UV tangents yet. |
 | Ray offsets | Secondary rays start a fixed, scene-scaled distance off the surface (on smooth-shaded meshes, from the smooth surface: see [Rendering](rendering.md#shadow-terminator)). The robust offset of Wächter & Binder 2019 needs hit points reconstructed from barycentrics, planned together. |
 | Lights | No mesh or portal lights, RectLight textures or IES profiles. Transmissive shadows ignore refraction; sharp refractive caustics need a dedicated technique (manifold next-event estimation, planned). |
@@ -23,13 +23,15 @@
 
 Roughly in the order planned:
 
-1. **Hair BSDF**: Chiang et al. 2016 (R, TT, TRT lobes), mapped from MaterialX
-   `chiang_hair_bsdf`.
-2. **More AOVs** (the standard set is done): direct/indirect per lobe, light
+1. **Subsurface**: random walk (OpenPBR and `subsurface_bsdf`), then
+   Dwivedi-guided walks.
+2. **Hair**: the microfacet hair model (Huang et al. 2022, elliptical
+   fibres) beside Chiang's.
+3. **More AOVs** (the standard set is done): direct/indirect per lobe, light
    groups, Cryptomatte, motion vectors; `rray` frame ranges.
-3. **Denoising** with Intel Open Image Denoise, using the albedo and normal AOVs.
-4. **Anisotropy along UV tangents** (bump maps and depth of field are done).
-5. **Adaptive rendering** (progressive passes are done), with Z++ temporal sample ordering across passes.
+4. **Denoising** with Intel Open Image Denoise, using the albedo and normal AOVs.
+5. **Anisotropy along UV tangents** (bump maps and depth of field are done).
+6. **Adaptive rendering** (progressive passes are done), with Z++ temporal sample ordering across passes.
 6. **Motion blur, remaining**: `velocities`, animated PointInstancer arrays, deforming curves.
 7. **Displacement** on top of subdivision.
 8. **Incremental edits through the scene layer**: material edits recompiling one network

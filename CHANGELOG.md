@@ -6,6 +6,18 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-01
+
+### Added
+
+- Hair: MaterialX `chiang_hair_bsdf` (Chiang et al. 2016, as pbrt): R, TT,
+  TRT and residual lobes, cuticle tilt, absorption, sampled exactly; on
+  curves its frame and the offset across the fibre come from the hit. And
+  `chiang_hair_roughness`, `chiang_hair_absorption_from_color`,
+  `deon_hair_absorption_from_melanin`.
+- AOV `hair_combined`: hair's light, all lobes (R also in `specular`, TT in
+  `transmission`, TRT and residual in `diffuse`).
+
 ## [0.3.9] - 2026-12-01
 
 ### Fixed
