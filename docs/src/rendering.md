@@ -299,8 +299,9 @@ The shading AOVs add up to `direct` + `indirect`; those plus `emission` and
 sampling at the first surface is split by lobe exactly; a bounce off it by
 how each lobe shares the BSDF in that direction. Light AOVs are filtered as
 the beauty is; with a filter whose weights cancel out (Mitchell at very few
-samples) a pixel may be off by a little. Progressive renders resolve AOVs at
-the last pass only.
+samples) a pixel may be off by a little. A render into a `ProgressImage`
+(rray-gui, Imago) fills its `aovs` bucket by bucket, every pass, as the
+beauty, and lists the rectangles changed (`take_aov_rects`).
 
 ## Ray differentials
 

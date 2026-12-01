@@ -23,6 +23,11 @@ pub struct ProgressImage {
     pub dirty: AtomicBool,
     /// Per worker: index into `order` + 1 of the bucket being rendered (0 = idle)
     pub active: Vec<AtomicU32>,
+    /// The AOVs asked for, as they fill in (black until their bucket is done)
+    pub aovs: Mutex<Vec<crate::film::AovImage>>,
+    /// Rectangles (x0, y0, x1, y1) whose AOVs changed since the caller last
+    /// took them (`take_aov_rects`), so it copies only those
+    pub aov_rects: Mutex<Vec<(usize, usize, usize, usize)>>,
 }
 
 impl ProgressImage {
@@ -53,7 +58,14 @@ impl ProgressImage {
             raw,
             dirty: AtomicBool::new(true),
             active: (0..workers.max(1)).map(|_| AtomicU32::new(0)).collect(),
+            aovs: Mutex::new(Vec::new()),
+            aov_rects: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The rectangles whose AOVs changed since last asked.
+    pub fn take_aov_rects(&self) -> Vec<(usize, usize, usize, usize)> {
+        std::mem::take(&mut *self.aov_rects.lock().unwrap())
     }
 
     /// Pixel rectangle (x0, y0, x1, y1) of the k-th bucket in render order.

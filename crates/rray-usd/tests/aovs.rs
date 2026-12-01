@@ -141,3 +141,44 @@ fn asking_for_aovs_leaves_the_beauty_as_it_was() {
     let (with, _) = render(&s, &Aov::ALL);
     assert_eq!(plain, with);
 }
+
+/// A progressive render hands its AOVs over bucket by bucket, every pass, as
+/// the beauty: the caller's image holds the final AOVs at the end, and was
+/// told which rectangles changed.
+#[test]
+fn aovs_fill_in_as_buckets_finish() {
+    use rray_render::film::ProgressImage;
+    use rray_render::render::{render, RenderJob};
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
+    use std::sync::Arc;
+    let s = session();
+    let mut settings = s.settings_for(RenderSettings::default());
+    settings.spp = 4;
+    settings.aovs = vec![Aov::Diffuse, Aov::Z];
+    let view = rray_usd::view_from_usd(s.camera(None).expect("a camera"), W, H);
+    let image = Arc::new(ProgressImage::new(W, H, 16, None, 2, false));
+    let job = RenderJob {
+        generation: 1,
+        width: W,
+        height: H,
+        view,
+        view_close: None,
+        settings,
+        materials: s.materials.clone(),
+        networks: s.networks.clone(),
+        scene: s.scene.clone(),
+        env: s.env.clone(),
+        lights: s.lights.clone(),
+        preview: false,
+        fast: false,
+        buckets: Some(image.clone()),
+        progressive: true,
+    };
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    let out = pool.install(|| render(job, &AtomicU64::new(1), &AtomicUsize::new(0))).expect("renders");
+    let shown = image.aovs.lock().unwrap().clone();
+    assert_eq!(shown, out.aovs);
+    // 3 passes (1, 2, 4 samples) of 6 buckets (40 x 30 in 16s)
+    assert_eq!(image.take_aov_rects().len(), 3 * 6);
+    assert!(image.take_aov_rects().is_empty(), "taken");
+}

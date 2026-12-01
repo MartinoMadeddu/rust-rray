@@ -178,16 +178,42 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     let na = ns - SUMS;
     let slots = &slots[..];
     let aov_px = Mutex::new(if na > 0 { vec![0.0f32; w * h * na] } else { vec![] });
-    // A bucket's AOV rows into `aov_px`
+    // The caller's image gets the AOVs bucket by bucket too
+    let shown = job.buckets.as_ref().filter(|img| na > 0 && img.width == w && img.height == h);
+    if let Some(img) = shown {
+        *img.aovs.lock().unwrap() =
+            slots.iter().map(|sl| AovImage { aov: sl.aov, channels: sl.aov.channels(), data: vec![0.0; w * h * sl.aov.channels()] }).collect();
+    }
+    // A bucket's AOV rows (interleaved per pixel) into `aov_px`, and into the
+    // caller's image
     let put_aovs = |x0: usize, x1: usize, y0: usize, y1: usize, rows: &[f32]| {
         if na == 0 {
             return;
         }
         let row = (x1 - x0) * na;
-        let mut px = aov_px.lock().unwrap();
-        for (r, y) in (y0..y1).enumerate() {
-            let d = (y * w + x0) * na;
-            px[d..d + row].copy_from_slice(&rows[r * row..(r + 1) * row]);
+        {
+            let mut px = aov_px.lock().unwrap();
+            for (r, y) in (y0..y1).enumerate() {
+                let d = (y * w + x0) * na;
+                px[d..d + row].copy_from_slice(&rows[r * row..(r + 1) * row]);
+            }
+        }
+        if let Some(img) = shown {
+            let mut aovs = img.aovs.lock().unwrap();
+            let mut off = 0;
+            for a in aovs.iter_mut() {
+                let ch = a.channels;
+                for (r, y) in (y0..y1).enumerate() {
+                    for x in x0..x1 {
+                        let s = r * row + (x - x0) * na + off;
+                        let d = (y * w + x) * ch;
+                        a.data[d..d + ch].copy_from_slice(&rows[s..s + ch]);
+                    }
+                }
+                off += ch;
+            }
+            drop(aovs);
+            img.aov_rects.lock().unwrap().push((x0, y0, x1, y1));
         }
     };
 
@@ -260,7 +286,6 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
             let workers = rayon::current_num_threads().min(img.active.len()).max(1);
             let mut done = 0u32;
             let targets = pass_targets(spp);
-            let last = *targets.last().unwrap_or(&spp);
             for to in targets {
                 let (from, next) = (done, AtomicUsize::new(0));
                 let (samples, next, flush, cancelled, sums, put_aovs) = (&samples, &next, &flush, &cancelled, &sums, &put_aovs);
@@ -289,10 +314,7 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                                         let px = &mut bucket[i * ns..(i + 1) * ns];
                                         merge(px, &add, slots);
                                         lin.extend_from_slice(&resolve(px, to));
-                                        // The AOVs at the last pass only
-                                        if to == last {
-                                            resolve_aovs(px, to, slots, &mut aovs);
-                                        }
+                                        resolve_aovs(px, to, slots, &mut aovs);
                                         i += 1;
                                     }
                                 }
@@ -305,9 +327,7 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                                         lb[d..d + row].copy_from_slice(&lin[r * row..(r + 1) * row]);
                                     }
                                 }
-                                if to == last {
-                                    put_aovs(x0, x1, y0, y1, &aovs);
-                                }
+                                put_aovs(x0, x1, y0, y1, &aovs);
                                 img.dirty.store(true, Ordering::Release);
                             }
                             img.active[wi].store(0, Ordering::Relaxed);

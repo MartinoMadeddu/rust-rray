@@ -6,6 +6,14 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-01
+
+### Changed
+
+- AOVs fill in as the beauty does: bucket by bucket, every pass, into the
+  caller's `ProgressImage` (`aovs`, and `take_aov_rects` for what changed).
+  They came only when the render finished.
+
 ## [0.3.7] - 2026-11-30
 
 ### Added
