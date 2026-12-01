@@ -6,6 +6,23 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-01
+
+### Fixed
+
+- Smooth-shaded low-poly meshes no longer step face by face along their
+  shadow edge (the shadow terminator): light above the smooth normal counts,
+  and its ray starts from the smooth surface (Hanika 2021).
+
+### Changed
+
+- Textures' and HDRIs' colour spaces are read through an OpenColorIO config
+  (the `ocio` crate, as XMS | Imago): the caller's, else `$OCIO`, else
+  Imago's, built in. Auto, as Arnold: 8/16-bit files sRGB, float files the
+  rendering space (an HDRI was taken as linear Rec.709 and converted; with
+  Imago's config it is ACEScg, as Arnold reads it). Named spaces by the
+  config. A DomeLight's texture `colorSpace` is read.
+
 ## [0.3.8] - 2026-12-01
 
 ### Changed

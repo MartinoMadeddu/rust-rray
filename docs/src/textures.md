@@ -15,12 +15,24 @@
 
 ### Color spaces
 
-- **Float images (EXR, HDR) are always linear.**
-- **8/16-bit images**: the `colorSpace` metadata on the file input (or UsdUVTexture
-  `sourceColorSpace`) decides. Values containing `srgb` are decoded as sRGB. `raw`, `lin*`,
-  `acescg`, `scene-linear`, `data` and `utility` are treated as linear.
-- **Unspecified**: colour outputs (`color3`, UsdUVTexture `rgb`) are sRGB; float and vector outputs
-  are raw data.
+Read through an **OpenColorIO config** (the `ocio` crate, as XMS | Imago):
+the one set by the caller (Imago gives its own), else `$OCIO`, else Imago's,
+built in (`crates/rray-color/imago.ocio`: ACEScg rendering, sRGB textures).
+
+- **Named** (`colorSpace` on the file input, UsdUVTexture `sourceColorSpace`,
+  MaterialX `colorspace`, a DomeLight's `inputs:texture:file`): that space of
+  the config, by name, alias or role, converted to the working space. Data
+  spaces (Raw) are not converted. A name the config lacks is read by its name
+  as before, with a warning.
+- **Auto** (none, or `auto`), as Arnold's: 8/16-bit files the config's sRGB
+  texture space, float files (EXR, HDR) the **rendering space**, so not
+  converted (an HDRI is ACEScg with Imago's config, as Arnold reads it).
+- **Data**: float and vector outputs are raw, never converted.
+
+The config's transform is applied as two steps a lookup already has: the sRGB
+decode of 8/16-bit texels, then a 3×3 matrix after filtering (worked out by
+probing the transform). A space that is neither (a log or LUT space) is
+approximated by its matrix, with a warning.
 
 ### Mip selection
 

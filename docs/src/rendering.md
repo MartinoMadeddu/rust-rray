@@ -269,6 +269,17 @@ bucket render's (Z-Sobol indices 0..spp per pixel, powers of two staying well sp
 pass), so the last pass gives the same image, summed in another order. `rray` writes a file,
 so renders in buckets.
 
+## Shadow terminator
+
+A smooth-shaded low-poly mesh (vertex normals) used to light each face whole or
+not at all along its shadow edge: light above the smooth normal but below the
+flat face was refused (Veach's consistency test), and its shadow ray, from the
+flat face, hit the next face. Now, as Arnold and Cycles: such light counts,
+and rays leaving the front start from the smooth surface the vertex normals
+imply (Hanika 2021, "Hacking the shadow terminator", Ray Tracing Gems II), so
+the edge is the round shape's (`tests/terminator.rs`). Other surfaces keep the
+strict test.
+
 ## AOVs
 
 Asked for by `-aov`, the stage's RenderVars, or `RenderSettings::aovs`;
@@ -352,7 +363,9 @@ that nothing is baking a curve into the render.
 (`-working-space lin_rec709`, or *Working space* in the GUI). Colour inputs are converted into it at
 load: textures by their colour space (colour textures only, data never), material and
 MaterialX colour constants, colour primvars (`displayColor`), light colours and colour
-temperature, and the HDRI (assumed linear Rec.709). Greys and white lights are unchanged; saturated
+temperature, and the HDRI (by its colour space through the OCIO config, see
+[Textures](textures.md#color-spaces): Auto, a float HDRI is the rendering
+space). Greys and white lights are unchanged; saturated
 colours bounce more richly in ACEScg's wider gamut. EXRs are written in the working space and
 tagged with its chromaticities, and the views convert from it. Demo-scene and OBJ / STL materials
 and the built-in procedural sky (used without an HDRI) are converted too.

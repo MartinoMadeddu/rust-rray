@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use rray_color::config::Transform;
 use std::sync::{Arc, OnceLock};
 
 use super::image::Image;
@@ -45,17 +46,25 @@ enum Levels {
     Tiled(Arc<TiledFile>),
 }
 
+/// How a texture's texels become the working space: for an 8/16-bit file,
+/// for a float one (which it is is known once read).
+#[derive(Clone, Copy, Debug)]
+struct Colour {
+    int: Transform,
+    float: Transform,
+}
+
 /// A UDIM tile, opened on its first lookup.
 struct UdimTile {
     path: PathBuf,
-    srgb: bool,
-    levels: OnceLock<Option<Levels>>,
+    colour: Colour,
+    levels: OnceLock<Option<(Levels, Transform)>>,
 }
 
 impl UdimTile {
-    fn levels(&self) -> Option<&Levels> {
+    fn levels(&self) -> Option<&(Levels, Transform)> {
         self.levels
-            .get_or_init(|| match load_image(&self.path, self.srgb) {
+            .get_or_init(|| match load_image(&self.path, self.colour) {
                 Ok(l) => Some(l),
                 Err(e) => {
                     eprintln!("rray: {e}");
@@ -67,7 +76,8 @@ impl UdimTile {
 }
 
 enum Kind {
-    Single(Levels),
+    /// Its texels, and their transform to the working space
+    Single(Levels, Transform),
     /// UDIM number (1001…) → tile
     Udim(HashMap<u32, UdimTile>),
 }
@@ -89,18 +99,25 @@ const TX_FALLBACKS: [&str; 8] = ["exr", "tif", "tiff", "png", "jpg", "jpeg", "tg
 
 /// Open an image: tiled EXRs by header only (tiles come later, on demand), other
 /// files decoded whole.
-fn load_image(path: &Path, srgb: bool) -> Result<Levels, String> {
+/// With its texels' transform, picked by whether the file turned out 8/16-bit
+/// (the sRGB decode is applied as texels are fetched, to those only).
+fn load_image(path: &Path, colour: Colour) -> Result<(Levels, Transform), String> {
+    let pick = |integer: bool| if integer { colour.int } else { colour.float };
+    let srgb = colour.int.srgb;
     if path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("exr")) {
         if let Some(t) = TiledFile::open_exr(path)? {
-            return Ok(Levels::Tiled(Arc::new(t)));
+            return Ok((Levels::Tiled(Arc::new(t)), colour.float));
         }
     } else if super::tiff::is_tiff(path) {
         // OIIO `.tx` (and any tiled TIFF): on demand when the reader supports it
         if let Some(t) = TiledFile::open_tiff(path, srgb)? {
-            return Ok(Levels::Tiled(Arc::new(t)));
+            let transform = pick(t.integer);
+            return Ok((Levels::Tiled(Arc::new(t)), transform));
         }
     }
-    load_resident(path, srgb).map(Levels::Resident)
+    let chain = load_resident(path, srgb)?;
+    let transform = pick(chain.first().is_some_and(Image::is_integer));
+    Ok((Levels::Resident(chain), transform))
 }
 
 fn load_resident(path: &Path, srgb: bool) -> Result<Vec<Image>, String> {
@@ -123,7 +140,14 @@ fn load_resident(path: &Path, srgb: bool) -> Result<Vec<Image>, String> {
 
 impl Texture {
     /// Load a file, or every existing tile of a UDIM pattern (`name.<UDIM>.exr`).
-    pub fn load(path: &str, srgb: bool) -> Result<Texture, String> {
+    /// `colour`: its colour space (`TextureSlot::colour`: a name, empty for
+    /// Auto, `raw` for data), read through the OCIO config.
+    pub fn load(path: &str, colour: &str) -> Result<Texture, String> {
+        let (int, float, notes) = rray_color::config::texture_pair(colour);
+        for n in notes {
+            eprintln!("rray: {path}: {n}");
+        }
+        let colour = Colour { int, float };
         let name = Path::new(path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
         if let Some(token) = UDIM_TOKENS.iter().find(|t| path.contains(**t)) {
             // Only check which tiles exist; each opens on its first lookup
@@ -132,7 +156,7 @@ impl Texture {
                 let p = PathBuf::from(path.replace(token, &tile.to_string()));
                 let found = [p.clone(), p.with_extension("exr"), p.with_extension("png")].into_iter().find(|q| q.exists());
                 if let Some(p) = found {
-                    tiles.insert(tile, UdimTile { path: p, srgb, levels: OnceLock::new() });
+                    tiles.insert(tile, UdimTile { path: p, colour, levels: OnceLock::new() });
                 }
             }
             if tiles.is_empty() {
@@ -140,7 +164,8 @@ impl Texture {
             }
             return Ok(Texture { name, kind: Kind::Udim(tiles) });
         }
-        Ok(Texture { name, kind: Kind::Single(load_image(Path::new(path), srgb)?) })
+        let (levels, t) = load_image(Path::new(path), colour)?;
+        Ok(Texture { name, kind: Kind::Single(levels, t) })
     }
 
     /// Resident memory (decoded untiled images). Tiled files live in the tile
@@ -151,23 +176,23 @@ impl Texture {
             Levels::Tiled(_) => 0,
         };
         match &self.kind {
-            Kind::Single(l) => levels(l),
-            Kind::Udim(t) => t.values().filter_map(|u| u.levels.get().and_then(|l| l.as_ref())).map(levels).sum(),
+            Kind::Single(l, _) => levels(l),
+            Kind::Udim(t) => t.values().filter_map(|u| u.levels.get().and_then(|l| l.as_ref())).map(|(l, _)| levels(l)).sum(),
         }
     }
 
     /// Whether this texture is read on demand (tiled) rather than resident.
     pub fn is_tiled(&self) -> bool {
-        matches!(&self.kind, Kind::Single(Levels::Tiled(_)))
+        matches!(&self.kind, Kind::Single(Levels::Tiled(_), _))
     }
 
     pub fn describe(&self) -> String {
         match &self.kind {
-            Kind::Single(Levels::Resident(c)) => {
+            Kind::Single(Levels::Resident(c), _) => {
                 let mips = if c.len() > 1 { format!(", {} mips", c.len()) } else { String::new() };
                 format!("{} ({}×{}{}, resident)", self.name, c[0].width, c[0].height, mips)
             }
-            Kind::Single(Levels::Tiled(t)) => format!(
+            Kind::Single(Levels::Tiled(t), _) => format!(
                 "{} ({}×{}, {} mips, tiled {} {}×{}, on demand)",
                 self.name,
                 t.levels[0].w,
@@ -191,15 +216,15 @@ impl Texture {
             return None;
         }
         match &self.kind {
-            Kind::Single(levels) => sample_levels(levels, u, v, footprint, ua, va),
+            Kind::Single(levels, t) => sample_levels(levels, u, v, footprint, ua, va).map(|c| t.apply(c)),
             Kind::Udim(tiles) => {
                 let (tu, tv) = (u.floor(), v.floor());
                 if !(0.0..10.0).contains(&tu) || tv < 0.0 {
                     return None;
                 }
                 let tile = 1001 + tu as u32 + 10 * tv as u32;
-                let levels = tiles.get(&tile)?.levels()?;
-                sample_levels(levels, u - tu, v - tv, footprint, AddressMode::Clamp, AddressMode::Clamp)
+                let (levels, t) = tiles.get(&tile)?.levels()?;
+                sample_levels(levels, u - tu, v - tv, footprint, AddressMode::Clamp, AddressMode::Clamp).map(|c| t.apply(c))
             }
         }
     }

@@ -10,6 +10,7 @@
 //! * [`view`]: display views: plain sRGB, raw, and LUT views baked from OCIO (see
 //!   `tools/bake_aces_luts.py`), listed in a `views.txt` manifest.
 
+pub mod config;
 pub mod lut;
 pub mod space;
 pub mod view;

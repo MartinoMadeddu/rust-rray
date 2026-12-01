@@ -1145,24 +1145,17 @@ impl<'a> Compiler<'a> {
             .get("file")
             .cloned()
             .or_else(|| if usd { self.get_str(scope, node, "sourceColorSpace") } else { None })
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+            .unwrap_or_default();
         let color_output = usd || node.ty.starts_with("color");
-        // Colour reads are converted from the texture's primaries to the working space
-        // (data textures, and raw / utility colour spaces, never)
-        let data = !color_output || ["raw", "data", "utility"].iter().any(|t| cs.contains(t));
-        let tex_space = primaries_of(&cs);
-        let srgb = if ["raw", "lin", "acescg", "scene", "data", "utility"].iter().any(|t| cs.contains(t)) && !cs.contains("srgb") {
-            false
-        } else if cs.contains("srgb") {
-            true
-        } else {
-            color_output
-        };
+        // The texture system reads colour textures in their colour space
+        // through the OCIO config (empty: Auto); data never converted
+        let lower = cs.to_ascii_lowercase();
+        let data = !color_output || ["raw", "data", "utility - raw"].iter().any(|t| lower == *t);
+        let colour = if data { "raw".to_string() } else if lower == "auto" { String::new() } else { cs };
         let mode = |c: &Self, n: &str| c.get_str(scope, node, n).map(|m| Address::parse(&m)).unwrap_or(Address::Periodic);
         let (uaddress, vaddress) =
             if usd { (mode(self, "wrapS"), mode(self, "wrapT")) } else { (mode(self, "uaddressmode"), mode(self, "vaddressmode")) };
-        let slot_key = TextureSlot { file: (self.resolve_file)(&file), srgb, uaddress, vaddress };
+        let slot_key = TextureSlot { file: (self.resolve_file)(&file), colour, uaddress, vaddress };
         let slot = match self.slots.get(&slot_key) {
             Some(&s) => s,
             None => {
@@ -1213,7 +1206,8 @@ impl<'a> Compiler<'a> {
             self.prog.ops.push(Op::MulAdd { dst: out, a: dst, b: a, c: b });
             Val::Reg(out)
         };
-        Some(if data { read } else { self.to_working(read, tex_space) })
+        // Already in the working space (the texture system converts)
+        Some(read)
     }
 
     /// Inline a compound node from its library implementation graph.
@@ -1434,7 +1428,7 @@ mod tests {
         assert_eq!(out[0].1, [0.4, 0.2, 0.1, 2.0]); // × the folded constant (1, 1, 1, 2)
         assert_eq!(out[1].1, [1.0, 1.0, 1.0, 2.0]);
         assert_eq!(c.program.textures[0].file, "a.png");
-        assert!(c.program.textures[0].srgb);
+        assert_eq!(c.program.textures[0].colour, "", "Auto: the config decides by the file");
     }
 
     #[test]

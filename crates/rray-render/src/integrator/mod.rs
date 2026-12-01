@@ -358,9 +358,9 @@ impl<'a> Tracer<'a> {
                 .unwrap_or(HIDDEN);
             // Shading data only for the final hit; instanced hits go back to world
             // space (normals through the inverse-transpose, directions through the transform)
-            let (po, sf, n, ng, tangent, bitangent, dpdu, dpdv, uv_density, dpdb, dndb) = if inst.identity {
+            let (po, ps, sf, n, ng, tangent, bitangent, dpdu, dpdv, uv_density, dpdb, dndb) = if inst.identity {
                 let sf = blas.surface(j, &p, u, v, &ray.direction, time);
-                (p, sf, sf.n, sf.ng, sf.tangent, sf.bitangent, sf.dpdu, sf.dpdv, sf.uv_density, sf.dpdb, sf.dndb)
+                (p, p + sf.lift, sf, sf.n, sf.ng, sf.tangent, sf.bitangent, sf.dpdu, sf.dpdv, sf.uv_density, sf.dpdb, sf.dndb)
             } else {
                 let (ixf, iinv) = self.scene.instance_xf(inst, time);
                 let pl = iinv.point(&p);
@@ -369,6 +369,7 @@ impl<'a> Tracer<'a> {
                 let sf = blas.surface(j, &pl, u, v, &dl, time);
                 (
                     pl,
+                    ixf.point(&(pl + sf.lift)),
                     sf,
                     (nm * sf.n).normalize(),
                     (nm * sf.ng).normalize(),
@@ -385,6 +386,8 @@ impl<'a> Tracer<'a> {
             Hit {
                 P: p,
                 Po: po,
+                Ps: ps,
+                smooth: sf.smooth,
                 N: n,
                 Ns: n,
                 Ng: ng,
@@ -432,6 +435,8 @@ impl<'a> Tracer<'a> {
                 hit = Some(Hit {
                     P: p,
                     Po: p,
+                    Ps: p,
+                    smooth: false,
                     N: V3::y(),
                     Ns: V3::y(),
                     Ng: V3::y(),
@@ -816,14 +821,28 @@ impl<'a> Tracer<'a> {
     /// A direction is only valid if it's on the same side of the shading and the
     /// geometric normal (Veach 1997, §5.3). Otherwise light "above" the smooth
     /// shading normal but below the actual surface would leak through it.
+    /// On a smooth-shaded mesh (vertex normals) light above the smooth normal
+    /// counts though below the flat face, as Arnold and Cycles have it: its
+    /// ray leaves from the smooth surface (`offset`). Refusing it lit each
+    /// face whole or not at all along the shadow edge: steps, faceted.
     #[inline]
     fn consistent(h: &Hit, wi: &V3) -> bool {
-        h.curve || (wi.dot(&h.Ng) > 0.0) == (wi.dot(&h.N) > 0.0)
+        h.curve || (wi.dot(&h.Ng) > 0.0) == (wi.dot(&h.N) > 0.0) || (Self::lifts(h) && wi.dot(&h.N) > 0.0)
     }
 
+    #[inline]
+    fn lifts(h: &Hit) -> bool {
+        h.smooth
+    }
+
+    /// Where a ray leaving `h` along `dir` starts: off the side it leaves by;
+    /// on a smooth-shaded mesh, leaving its front, from the smooth surface the
+    /// vertex normals imply (Hanika 2021), so it clears its own face.
     fn offset(&self, h: &Hit, dir: &V3) -> P3 {
-        if dir.dot(&h.Ng) >= 0.0 {
-            h.P + h.Ng * self.eps
+        let lift = Self::lifts(h);
+        if dir.dot(&h.Ng) >= 0.0 || (lift && dir.dot(&h.N) > 0.0) {
+            let base = if lift && (h.Ps - h.P).dot(&h.Ng) > 0.0 { h.Ps } else { h.P };
+            base + h.Ng * self.eps
         } else {
             h.P - h.Ng * self.eps
         }

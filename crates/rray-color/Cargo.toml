@@ -2,6 +2,7 @@
 name = "rray-color"
 version.workspace = true
 edition.workspace = true
-description = "Colour spaces, matrices, transfer functions, 3D LUTs and display views for rray (no dependencies)"
+description = "Colour spaces, matrices, transfer functions, 3D LUTs and display views for rray; textures' colour spaces through an OpenColorIO config (the ocio crate, as XMS | Imago)"
 
 [dependencies]
+ocio = "0.3"

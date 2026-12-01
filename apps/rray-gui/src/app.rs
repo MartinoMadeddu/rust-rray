@@ -190,7 +190,7 @@ impl App {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         self.pool.spawn(move || {
-            let result = texturing::Texture::load(&path.to_string_lossy(), true).map(Arc::new);
+            let result = texturing::Texture::load(&path.to_string_lossy(), "").map(Arc::new);
             let _ = tx.send(WorkerMsg::TextureLoaded { object, result });
             ctx.request_repaint();
         });
@@ -215,7 +215,7 @@ impl App {
         let dome_pole = self.usd_dome_pole;
         let import_curves = self.usd_import_curves;
         let working_space = self.working_space;
-        let to_working = rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, working_space));
+        rray_color::config::set_working(working_space);
         // A short-lived thread per load: the openusd Stage is !Send, so it's opened,
         // traversed and finally freed on this thread. The import parks the stage and it's
         // freed when the thread ends, after the result has been handed to the UI (freeing
@@ -231,7 +231,7 @@ impl App {
             // DomeLight -> environment map (texture if present, else its constant color)
             if let (true, Some(d)) = (apply_dome, dome) {
                 let result = match &d.texture {
-                    Some(tex) => envmap::load_in(tex, d.color, to_working),
+                    Some(tex) => envmap::load_colour(tex, d.color, d.texture_colour.as_deref().unwrap_or(""), working_space).map(|(e, _)| e),
                     None => Environment::from_pixels("USD DomeLight (constant)".into(), 16, 8, vec![d.color; 16 * 8]),
                 };
                 let path = d.texture.clone().unwrap_or_else(|| PathBuf::from("DomeLight"));
@@ -589,9 +589,9 @@ impl App {
         self.env_path = Some(path.clone());
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let to_working = rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, self.working_space));
+        let working = self.working_space;
         self.pool.spawn(move || {
-            let result = envmap::load_in(&path, [1.0; 3], to_working);
+            let result = envmap::load_colour(&path, [1.0; 3], "", working).map(|(e, _)| e);
             let _ = tx.send(WorkerMsg::EnvLoaded { path, result });
             ctx.request_repaint();
         });

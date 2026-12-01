@@ -49,8 +49,10 @@ impl Address {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TextureSlot {
     pub file: String,
-    /// Decode 8/16-bit data as sRGB (float images are always linear)
-    pub srgb: bool,
+    /// Its colour space, read through the OCIO config when loaded
+    /// (`rray_color::config`): a name, empty for Auto (8/16-bit files sRGB,
+    /// float files the rendering space), `raw` for data (not converted)
+    pub colour: String,
     pub uaddress: Address,
     pub vaddress: Address,
 }

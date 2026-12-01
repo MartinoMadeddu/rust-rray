@@ -239,7 +239,8 @@ pub enum LightKind {
     Disk { radius: f32 },
     Cylinder { radius: f32, length: f32, treat_as_line: bool },
     /// `pole_axis`: `DomeLight_1`'s `poleAxis` token ("Y", "Z" or "scene")
-    Dome { texture: Option<String>, format: Option<String>, pole_axis: Option<String> },
+    /// `texture_colour`: the texture file's authored `colorSpace` (none: Auto)
+    Dome { texture: Option<String>, format: Option<String>, pole_axis: Option<String>, texture_colour: Option<String> },
 }
 
 /// UsdLux light. Intensity-like values may be animated.

@@ -302,6 +302,33 @@ pub fn load_tinted(path: &Path, tint: [f32; 3]) -> Result<Environment, String> {
 /// are) are converted with `to_working`, then multiplied by `tint` (already in the
 /// working space).
 pub fn load_in(path: &Path, tint: [f32; 3], to_working: [[f32; 3]; 3]) -> Result<Environment, String> {
+    load_with(path, tint, rray_color::config::Transform { srgb: false, matrix: Some(to_working) }, None)
+}
+
+/// [`load_tinted`] in `working`, its texels in colour space `colour` (empty:
+/// Auto) read through the OCIO config (`rray_color::config`), as textures are:
+/// an HDRI in the rendering space (Imago's: ACEScg, not converted), an 8-bit
+/// map sRGB. A note when the config's transform could not be followed
+/// exactly.
+pub fn load_colour(path: &Path, tint: [f32; 3], colour: &str, working: rray_color::ColorSpace) -> Result<(Environment, Option<String>), String> {
+    let config = rray_color::config::get();
+    let mut note = None;
+    let env = load_with(path, tint, rray_color::config::Transform::NONE, Some(&mut |integer: bool| {
+        let (t, n) = config.texture(colour, integer, working);
+        note = n;
+        t
+    }))?;
+    Ok((env, note))
+}
+
+/// Texels through `transform`, or the one `pick` gives once the file is
+/// known to be 8/16-bit or float.
+fn load_with(
+    path: &Path,
+    tint: [f32; 3],
+    transform: rray_color::config::Transform,
+    pick: Option<&mut dyn FnMut(bool) -> rray_color::config::Transform>,
+) -> Result<Environment, String> {
     let name = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -322,17 +349,23 @@ pub fn load_in(path: &Path, tint: [f32; 3], to_working: [[f32; 3]; 3]) -> Result
     }
     reader.no_limits(); // big EXRs exceed the default allocation limit
 
-    let img = reader.decode().map_err(|e| format!("Decode failed: {e}"))?.into_rgb32f();
+    let decoded = reader.decode().map_err(|e| format!("Decode failed: {e}"))?;
+    let integer = !matches!(decoded.color(), image::ColorType::Rgb32F | image::ColorType::Rgba32F);
+    let t = match pick {
+        Some(pick) => pick(integer),
+        None => transform,
+    };
+    let img = decoded.into_rgb32f();
     let (w, h) = (img.width() as usize, img.height() as usize);
     let clean = |v: f32| if v.is_finite() && v > 0.0 { v.min(65504.0) } else { 0.0 };
+    let decode = |v: f32| if t.srgb && integer { rray_color::srgb_decode(v) } else { v };
     let pixels: Vec<[f32; 3]> = img
         .into_raw()
         .par_chunks_exact(3)
         .map(|c| {
-            let (r, g, b) = (clean(c[0]), clean(c[1]), clean(c[2]));
-            let m = &to_working;
-            let w: [f32; 3] = std::array::from_fn(|i| (m[i][0] * r + m[i][1] * g + m[i][2] * b).max(0.0));
-            [w[0] * tint[0], w[1] * tint[1], w[2] * tint[2]]
+            let (r, g, b) = (decode(clean(c[0])), decode(clean(c[1])), decode(clean(c[2])));
+            let w = t.apply([r, g, b, 1.0]);
+            [w[0].max(0.0) * tint[0], w[1].max(0.0) * tint[1], w[2].max(0.0) * tint[2]]
         })
         .collect();
 

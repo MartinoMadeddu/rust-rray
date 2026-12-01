@@ -177,7 +177,7 @@ impl ShadingNetwork {
             outputs: vec![(param.name().to_string(), 2)],
             textures: vec![TextureSlot {
                 file: texture.name.clone(),
-                srgb: true,
+                colour: String::new(),
                 uaddress: Address::Periodic,
                 vaddress: Address::Periodic,
             }],
@@ -278,7 +278,7 @@ impl ShadingNetwork {
             .iter()
             .zip(&self.textures)
             .filter(|(_, t)| t.is_none())
-            .map(|(s, _)| TextureKey { path: s.file.clone(), srgb: s.srgb })
+            .map(|(s, _)| TextureKey { path: s.file.clone(), colour: s.colour.clone() })
             .collect()
     }
 
@@ -286,7 +286,7 @@ impl ShadingNetwork {
     pub fn resolve_textures(&mut self, lookup: impl Fn(&TextureKey) -> Option<Arc<Texture>>) {
         for (s, t) in self.program.textures.iter().zip(self.textures.iter_mut()) {
             if t.is_none() {
-                *t = lookup(&TextureKey { path: s.file.clone(), srgb: s.srgb });
+                *t = lookup(&TextureKey { path: s.file.clone(), colour: s.colour.clone() });
             }
         }
     }

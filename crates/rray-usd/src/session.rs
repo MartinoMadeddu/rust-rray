@@ -91,6 +91,9 @@ impl Session {
     pub fn load_usd(path: &Path, opts: &SessionOptions, log: &mut dyn FnMut(&str)) -> Result<Session, String> {
         let t0 = Instant::now();
         render::warm_up();
+        // Textures convert to this session's working space, through the
+        // OCIO config (`rray_color::config`)
+        rray_color::config::set_working(opts.working_space);
         let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release, shutter: opts.shutter, camera: opts.camera.clone(), working_space: opts.working_space, curve_primvars: opts.curve_primvars.clone(), keep_scene: opts.live })?;
         log(&format!(
             "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
@@ -185,8 +188,13 @@ impl Session {
         let t_env0 = Instant::now();
         let env = match (&imp.dome, opts.use_dome) {
             (Some(d), true) => match &d.texture {
-                Some(tex) => match envmap::load_in(tex, d.color, rray_color::space::to_f32(&rray_color::conversion(rray_color::ColorSpace::LinRec709, opts.working_space))) {
-                    Ok(e) => Some(Arc::new(e)),
+                Some(tex) => match envmap::load_colour(tex, d.color, d.texture_colour.as_deref().unwrap_or(""), opts.working_space) {
+                    Ok((e, note)) => {
+                        if let Some(n) = note {
+                            warnings.push(format!("DomeLight texture: {n}"));
+                        }
+                        Some(Arc::new(e))
+                    }
                     Err(e) => {
                         warnings.push(format!("DomeLight texture: {e}"));
                         None

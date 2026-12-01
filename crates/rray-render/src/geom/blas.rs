@@ -69,6 +69,14 @@ pub struct Surface {
     pub uv_density: f32,
     /// Hit on a curve (ribbon normals are shading constructs; skip normal fix-ups)
     pub curve: bool,
+    /// From the hit on the flat triangle to the smooth surface its vertex
+    /// normals imply (Hanika 2021, "Hacking the shadow terminator"): where
+    /// rays leaving its front start, so a smooth-shaded low-poly mesh's
+    /// shadow edge doesn't step along its faces. Zero without vertex normals.
+    pub lift: V3,
+    /// A triangle with vertex normals: light above its smooth normal counts,
+    /// leaving from the lifted point (the shadow terminator)
+    pub smooth: bool,
 }
 
 /// Bottom-level acceleration structure: indexed geometry stored once in local
@@ -655,6 +663,8 @@ impl Blas {
                 uv,
                 uv_density: 0.0,
                 curve: true,
+                lift: V3::zeros(),
+                smooth: false,
             };
         }
         if pr.v[0] == SPHERE {
@@ -675,6 +685,8 @@ impl Blas {
                 uv,
                 uv_density: 1.0 / (4.44 * s[3].max(1e-6)),
                 curve: false,
+                lift: V3::zeros(),
+                smooth: false,
             };
         }
         let [i0, i1, i2] = pr.v;
@@ -685,11 +697,19 @@ impl Blas {
         let w = 1.0 - u - v;
         // Smooth normal and its derivatives with respect to the barycentrics
         // (derivative of the normalized interpolation: (I − nnᵀ)·∂s / |s|)
+        let mut lift = V3::zeros();
         let (n, dndb) = if self.normals.is_empty() {
             (ng, [V3::zeros(); 2])
         } else {
             let f = |k: u32| self.nrm_t(k, time);
             let (n0, n1, n2) = (f(i0), f(i1), f(i2));
+            // Each vertex's tangent plane, the hit pushed above those it is
+            // below, blended by the barycentrics
+            for (b, k, nk) in [(w, i0, n0), (u, i1, n1), (v, i2, n2)] {
+                let nk = nk.try_normalize(1e-12).unwrap_or(ng);
+                let below = (p.coords - self.pos_t(k, time)).dot(&nk).min(0.0);
+                lift -= nk * (b * below);
+            }
             let s = n0 * w + n1 * u + n2 * v;
             let len = s.norm();
             if len > 1e-8 {
@@ -725,7 +745,7 @@ impl Blas {
             }
             (st, if world_area > 0.0 { (det.abs() / world_area).sqrt() } else { 0.0 })
         };
-        Surface { n, ng, tangent, bitangent, dpdu, dpdv, dpdb: [e1, e2], dndb, uv, uv_density, curve: false }
+        Surface { n, ng, tangent, bitangent, dpdu, dpdv, dpdb: [e1, e2], dndb, uv, uv_density, curve: false, lift, smooth: !self.normals.is_empty() }
     }
 
     /// (geometry bytes, BVH node bytes)

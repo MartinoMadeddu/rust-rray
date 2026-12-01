@@ -124,7 +124,7 @@ impl<'s> Ctx<'s> {
 
     /// `dome`, from a scene-layer dome light (`type_name`: `DomeLight` or `DomeLight_1`).
     pub(crate) fn dome_scene(&mut self, type_name: &str, l: &rs::Light, world: &M4, t: f64) {
-        let rs::LightKind::Dome { texture: authored, pole_axis, .. } = &l.kind else { return };
+        let rs::LightKind::Dome { texture: authored, pole_axis, texture_colour, .. } = &l.kind else { return };
         let (_, scale) = Self::light_radiance_scene(l, t);
         let c = l.color.at(t).unwrap_or([1.0; 3]);
         // Dome colour into the working space (the texture is converted when loaded)
@@ -163,6 +163,6 @@ impl<'s> Ctx<'s> {
         }
         let orientation: [f32; 9] = std::array::from_fn(|i| rot[(i / 3, i % 3)] as f32);
         self.dome_links = (l.light_link.clone(), l.shadow_link.clone());
-        self.dome = Some(DomeInfo { texture, texture_authored: authored, color, intensity: scale, orientation });
+        self.dome = Some(DomeInfo { texture, texture_authored: authored, texture_colour: texture_colour.clone(), color, intensity: scale, orientation });
     }
 }

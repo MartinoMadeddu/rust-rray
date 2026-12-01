@@ -128,6 +128,8 @@ pub struct TiledFile {
     source: Source,
     /// Integer colour data is sRGB-encoded
     srgb: bool,
+    /// 8/16-bit texels (the colour space's Auto, and its sRGB decode)
+    pub integer: bool,
     /// File format, for reporting
     pub format: &'static str,
 }
@@ -165,6 +167,7 @@ impl TiledFile {
             levels,
             source: Source::Tiff(info),
             srgb: srgb && integer,
+            integer,
             format: "TIFF",
         }))
     }
@@ -225,6 +228,7 @@ impl TiledFile {
             levels,
             source: Source::Exr { layer, picked, half },
             srgb: false,
+            integer: false,
             format: "EXR",
         }))
     }

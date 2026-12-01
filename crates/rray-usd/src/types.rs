@@ -62,6 +62,9 @@ pub struct DomeInfo {
     pub texture: Option<PathBuf>,
     /// Authored asset path (for diagnostics)
     pub texture_authored: Option<String>,
+    /// The texture's authored colour space (none: Auto, as the OCIO config
+    /// says for its kind of file)
+    pub texture_colour: Option<String>,
     pub color: [f32; 3],
     /// intensity * 2^exposure
     pub intensity: f32,

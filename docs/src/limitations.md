@@ -8,12 +8,12 @@
 | Geometry | Subdivision is uniform (no adaptive refinement), UVs refine linearly, no displacement. |
 | Curves | Shaded with OpenPBR; no hair BSDF yet. No round-tube mode for thick curves. Curve leaves use axis-aligned boxes (split into up to 3 pieces). Oriented bounding boxes, as Embree uses for hair, would traverse faster but build slower; they're planned once load times match other renderers. |
 | Materials | Generalized-Schlick transmission isn't supported; subsurface renders as diffuse; transmission scattering is ignored; anisotropy direction doesn't follow UV tangents yet. |
-| Ray offsets | Secondary rays start a fixed, scene-scaled distance off the surface. The robust offset of Wächter & Binder 2019 needs hit points reconstructed from barycentrics, planned together. |
+| Ray offsets | Secondary rays start a fixed, scene-scaled distance off the surface (on smooth-shaded meshes, from the smooth surface: see [Rendering](rendering.md#shadow-terminator)). The robust offset of Wächter & Binder 2019 needs hit points reconstructed from barycentrics, planned together. |
 | Lights | No mesh or portal lights, RectLight textures or IES profiles. Transmissive shadows ignore refraction; sharp refractive caustics need a dedicated technique (manifold next-event estimation, planned). |
 | Camera | Far clipping isn't applied (near is). No lens shapes (bokeh blades) or tilt-shift. |
 | Motion blur | Camera, transforms and deforming meshes only: not yet `velocities`, animated PointInstancer arrays or deforming curves. Transforms interpolate linearly (large rotations between samples shear slightly). Motion blur is in `rray`; the GUI renders instants. |
 | Scene layer | Prims under `over` (undefined) prims are traversed, unlike USD's default. Ptex textures aren't supported. |
-| Colour | HDRIs are assumed linear Rec.709. |
+| Colour | Textures in a log or LUT colour space are approximated by their primaries (a warning says so). |
 | GUI export | Material edits are written for `open_pbr_surface`, `standard_surface` and `UsdPreviewSurface` shaders only (not `.mtlx`-defined or other renderers' shaders). |
 | Output | AOVs: no per-lobe direct/indirect split yet, no light groups, no Cryptomatte. No denoising. |
 | Rendering | No adaptive sampling yet. |

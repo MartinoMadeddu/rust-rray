@@ -54,6 +54,13 @@ fn is_exr(path: &Path) -> bool {
 }
 
 impl Image {
+    /// 8/16-bit texels (as read; built mips are float)
+    pub fn is_integer(&self) -> bool {
+        matches!(self.pixels, Pixels::U8(_) | Pixels::U16(_))
+    }
+}
+
+impl Image {
     /// Decode an image file into its mip chain (level 0 first; one level unless
     /// the file stores mip maps). `srgb` requests sRGB→linear decoding of color
     /// channels and is ignored for floating-point images (always linear).

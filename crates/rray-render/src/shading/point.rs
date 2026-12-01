@@ -49,6 +49,11 @@ pub struct ShadingPoint {
     pub P: P3,
     /// Hit position in object space (the instance's inverse transform applied)
     pub Po: P3,
+    /// Where rays leaving the front start: `P` lifted to the smooth surface
+    /// the vertex normals imply (see `Surface::lift`); `P` elsewhere
+    pub Ps: P3,
+    /// On a triangle with vertex normals (see `Surface::smooth`)
+    pub smooth: bool,
     /// Final shading normal (after normal maps and adaptation), facing the viewer
     pub N: V3,
     /// Smooth interpolated shading normal, before normal maps, facing the viewer

@@ -989,6 +989,7 @@ impl<'s> Translator<'s> {
                 texture: asset("texture:file"),
                 format: self.token_of(prim, "inputs:texture:format"),
                 pole_axis: self.token_of(prim, "poleAxis"),
+                texture_colour: prim.attribute("inputs:texture:file").metadata::<Value>("colorSpace").ok().flatten().and_then(|v| tok(&v)),
             },
         };
         let color = ["inputs:color", "color"]
