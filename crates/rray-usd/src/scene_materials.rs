@@ -150,6 +150,11 @@ impl<'s> Ctx<'s> {
             m.transmission_dispersion_scale = if m.transmission_dispersion_abbe_number > 0.0 { 1.0 } else { 0.0 };
             m.subsurface_weight = g("inputs:subsurface", 0.0);
             m.subsurface_color = color(&["inputs:subsurface_color"]).unwrap_or([1.0; 3]);
+            // Standard Surface's radius is a colour, its scale a float:
+            // OpenPBR's radius scale and radius
+            m.subsurface_radius_scale = color(&["inputs:subsurface_radius"]).unwrap_or([1.0; 3]);
+            m.subsurface_radius = g("inputs:subsurface_scale", 1.0);
+            m.subsurface_scatter_anisotropy = g("inputs:subsurface_anisotropy", 0.0);
             m.coat_weight = g("inputs:coat", 0.0);
             m.coat_color = color(&["inputs:coat_color"]).unwrap_or([1.0; 3]);
             m.coat_roughness = g("inputs:coat_roughness", 0.1);

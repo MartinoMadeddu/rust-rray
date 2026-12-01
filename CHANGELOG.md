@@ -6,6 +6,14 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.12] - 2026-12-01
+
+### Fixed
+
+- Standard Surface's subsurface radius, scale and anisotropy are read (as
+  OpenPBR's radius scale, radius and anisotropy, values and textures): its
+  walks used a fixed radius.
+
 ## [0.3.11] - 2026-12-01
 
 ### Added
