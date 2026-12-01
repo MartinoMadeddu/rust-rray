@@ -15,10 +15,12 @@ pub struct State {
     /// On a curve: its tangent, its ribbon's facing normal, and `h` across
     /// it in [-1, 1] (a hair lobe's frame)
     pub fibre: Option<(V3, V3, f32)>,
+    /// Subsurface by random walk: its part leaves the BSDF for the walk
+    pub walk: bool,
 }
 
 impl State {
     pub fn new(p: P3, n: V3, wo: V3, front: bool) -> Self {
-        Self { p, n, wo, front, fibre: None }
+        Self { p, n, wo, front, fibre: None, walk: false }
     }
 }

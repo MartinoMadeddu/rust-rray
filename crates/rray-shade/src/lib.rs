@@ -453,8 +453,8 @@ pub enum Closure {
         cuticle_angle: Out,
         absorption: Out,
     },
-    /// `subsurface_bsdf` (rendered as diffuse for now)
-    Subsurface { weight: Out, color: Out, normal: Option<Out> },
+    /// `subsurface_bsdf`: a random walk (or a diffuse lobe, the walk off)
+    Subsurface { weight: Out, color: Out, radius: Out, anisotropy: Out, normal: Option<Out> },
     /// `layer`: base attenuated by what the top reflects
     Layer { top: Box<Closure>, base: Box<Closure> },
     /// `mix`: fg · t + bg · (1 − t)

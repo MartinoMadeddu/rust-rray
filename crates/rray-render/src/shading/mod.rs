@@ -36,6 +36,7 @@ pub mod network;
 pub mod openpbr;
 pub mod point;
 pub mod state;
+pub mod subsurface;
 pub mod tables;
 
 pub use frame::Frame;

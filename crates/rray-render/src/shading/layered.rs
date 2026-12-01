@@ -109,6 +109,10 @@ pub struct Layered {
     pub hair: Option<super::hair::Hair>,
     /// The curve's fibre (tangent, facing normal, h) in this frame
     fibre: Option<(V3, V3, f32)>,
+    /// Subsurface by random walk (else a diffuse lobe)
+    walk: bool,
+    /// The subsurface part, for the walk
+    pub subsurface: Option<super::subsurface::Subsurface>,
 }
 
 #[inline]
@@ -180,10 +184,10 @@ impl Layered {
     /// `main` is the shading frame (world ↔ local), used to bring per-lobe
     /// world-space normals into the local frame.
     /// `fibre`: on a curve, its tangent, facing normal (world) and h.
-    pub fn build(surface: &Surface, outs: &[V4], wo: V3, front: bool, regularize: bool, main: &Frame, fibre: Option<(V3, V3, f32)>) -> Layered {
+    pub fn build(surface: &Surface, outs: &[V4], wo: V3, front: bool, regularize: bool, main: &Frame, fibre: Option<(V3, V3, f32)>, walk: bool) -> Layered {
         let empty = Lobe { kind: Kind::Translucent { color: V3::zeros() }, weight: V3::zeros(), prob: 0.0, frame: None, wo, tag: TAG_DIFFUSE };
         let fibre = fibre.map(|(t, n, h)| (main.to_local(&t), main.to_local(&n), h));
-        let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0, in_coat: 0, hair: None, fibre };
+        let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0, in_coat: 0, hair: None, fibre, walk, subsurface: None };
         if let Some(c) = &surface.bsdf {
             l.flatten(c, outs, V3::repeat(1.0), front, regularize, main);
         }
@@ -284,8 +288,20 @@ impl Layered {
                     self.push(Kind::Hair, w * scalar(*weight), None, TAG_SPECULAR);
                 }
             }
-            Closure::Subsurface { weight, color, normal } => {
-                self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma: 0.0 }, w * scalar(*weight), lobe_n(normal), TAG_SSS);
+            Closure::Subsurface { weight, color, radius, anisotropy, normal } => {
+                let color = v3(g(*color)).map(|x| x.max(0.0));
+                let weight = w * scalar(*weight);
+                // From outside, a random walk (one per point: the first)
+                if self.walk && front && self.subsurface.is_none() && weight.max() > MIN_WEIGHT {
+                    self.subsurface = Some(super::subsurface::Subsurface {
+                        weight,
+                        color,
+                        radius: v3(g(*radius)).map(|x| x.max(0.0)),
+                        g: g(*anisotropy)[0].clamp(-0.95, 0.95),
+                    });
+                } else {
+                    self.push(Kind::Diffuse { color, sigma: 0.0 }, weight, lobe_n(normal), TAG_SSS);
+                }
             }
             Closure::Dielectric { weight, tint, ior, roughness, scatter, film_thickness, film_ior, normal } => {
                 let n = g(*ior)[0].max(1e-3);

@@ -6,6 +6,7 @@
 |---|---|
 | USD | `.mtlx` references are found in `.usda` root layers only (not binary or nested layers). Most MaterialX standard-library nodes aren't implemented yet. Collection-based material bindings, UsdSkel skinning, NURBS, volumes and RenderProduct/RenderVar aren't supported. Textures inside `.usdz` archives aren't extracted. |
 | Geometry | Subdivision is uniform (no adaptive refinement), UVs refine linearly, no displacement. |
+| Subsurface | Random walk inside closed meshes (Chiang 2016's mapping, as Cycles); an open mesh or a single sheet shades as diffuse, with a warning. Not guided yet: skin converges slowly. |
 | Curves | Hair: MaterialX `chiang_hair_bsdf` (Chiang 2016); other materials shade them as surfaces. No round-tube mode for thick curves. Curve leaves use axis-aligned boxes (split into up to 3 pieces). Oriented bounding boxes, as Embree uses for hair, would traverse faster but build slower; they're planned once load times match other renderers. |
 | Materials | Generalized-Schlick transmission isn't supported; subsurface renders as diffuse; transmission scattering is ignored; anisotropy direction doesn't follow UV tangents yet. |
 | Ray offsets | Secondary rays start a fixed, scene-scaled distance off the surface (on smooth-shaded meshes, from the smooth surface: see [Rendering](rendering.md#shadow-terminator)). The robust offset of Wächter & Binder 2019 needs hit points reconstructed from barycentrics, planned together. |
@@ -23,8 +24,8 @@
 
 Roughly in the order planned:
 
-1. **Subsurface**: random walk (OpenPBR and `subsurface_bsdf`), then
-   Dwivedi-guided walks.
+1. **Subsurface**: Dwivedi-guided walks (faster on skin); the walk is done.
+   **Hair**: faster sampling, and its own bounce count (as 3Delight's).
 2. **Hair**: the microfacet hair model (Huang et al. 2022, elliptical
    fibres) beside Chiang's.
 3. **More AOVs** (the standard set is done): direct/indirect per lobe, light

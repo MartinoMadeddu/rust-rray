@@ -65,6 +65,9 @@ pub struct RayCounters {
     pub nodes: u64,
     pub tri_tests: u64,
     pub instance_entries: u64,
+    /// Subsurface walks that left an open mesh (shaded as diffuse there): a
+    /// warning for the log
+    pub sss_lost: u64,
 }
 
 impl RayCounters {

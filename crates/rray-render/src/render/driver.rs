@@ -143,6 +143,7 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     // Summed per bucket / scanline to keep atomic traffic low
     let hit_rays = AtomicU64::new(0);
     let shadow_rays = AtomicU64::new(0);
+    let sss_lost = AtomicU64::new(0);
     let nodes = AtomicU64::new(0);
     let tri_tests = AtomicU64::new(0);
     let instance_entries = AtomicU64::new(0);
@@ -152,6 +153,7 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
         nodes.fetch_add(st.rt.nodes, Ordering::Relaxed);
         tri_tests.fetch_add(st.rt.tri_tests, Ordering::Relaxed);
         instance_entries.fetch_add(st.rt.instance_entries, Ordering::Relaxed);
+        sss_lost.fetch_add(st.sss_lost, Ordering::Relaxed);
     };
     progress.store(0, Ordering::Relaxed);
     let cancelled = || current_gen.load(Ordering::Relaxed) != job.generation;
@@ -430,6 +432,7 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
         nodes: nodes.into_inner(),
         tri_tests: tri_tests.into_inner(),
         instance_entries: instance_entries.into_inner(),
+        sss_lost: sss_lost.into_inner(),
     };
     Some(RenderOutput {
         generation: job.generation,

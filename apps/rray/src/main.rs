@@ -82,6 +82,8 @@ Options:
                             (also -motion-blur 0).
     -dof 0|1                Depth of field from the camera's fStop and focusDistance
                             (default 1). 0 = every camera a pinhole.
+    -sss-walk 0|1           Subsurface by random walk (default 1); 0 = a diffuse lobe of
+                            its colour (faster, flatter).
     -aov a,b,…              AOVs written beside the beauty in the EXR (diffuse.R, …, Z):
                             diffuse specular transmission sss coat sheen diffuse_albedo
                             direct indirect emission background P N restP Z, or all.
@@ -135,6 +137,7 @@ struct Args {
     transmit_shadows: bool,
     default_light: bool,
     dof: bool,
+    sss_walk: bool,
     aovs: Vec<rray_render::film::Aov>,
     clamp: Option<f32>,
     compare: Option<PathBuf>,
@@ -180,6 +183,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         transmit_shadows: true,
         default_light: true,
         dof: true,
+        sss_walk: true,
         aovs: vec![],
         clamp: None,
         compare: None,
@@ -253,6 +257,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-no-motion-blur" => a.no_motion_blur = true,
             "-motion-blur" => a.no_motion_blur = !on_off(value(&mut it, "-motion-blur")?, "-motion-blur")?,
             "-dof" => a.dof = on_off(value(&mut it, "-dof")?, "-dof")?,
+            "-sss-walk" => a.sss_walk = on_off(value(&mut it, "-sss-walk")?, "-sss-walk")?,
             "-aov" => {
                 let v = value(&mut it, "-aov")?;
                 let (aovs, unknown) = if v == "all" { (rray_render::film::Aov::ALL.to_vec(), vec![]) } else { rray_render::film::aov::parse(&v) };
@@ -505,6 +510,7 @@ fn main() -> ExitCode {
     settings.transmissive_shadows = args.transmit_shadows;
     settings.default_light = args.default_light;
     settings.depth_of_field = args.dof;
+    settings.subsurface_walk = args.sss_walk;
     settings.aovs = args.aovs.clone();
     if let Some(c) = args.clamp {
         settings.clamp = c.max(0.0);
@@ -622,6 +628,12 @@ fn main() -> ExitCode {
             }
             Err(e) => eprintln!("rray: -compare: {e}"),
         }
+    }
+    if out.counters.sss_lost > 0 {
+        eprintln!(
+            "rray: warning: {} subsurface walks found no way out of their mesh (open, or a single sheet): those points are shaded as diffuse",
+            out.counters.sss_lost
+        );
     }
     if info {
         let c = &out.counters;

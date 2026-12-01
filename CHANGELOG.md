@@ -6,6 +6,17 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-01
+
+### Added
+
+- Subsurface by random walk (OpenPBR's subsurface, MaterialX
+  `subsurface_bsdf` with `radius` and `anisotropy`): inside closed meshes,
+  spectral MIS, Henyey-Greenstein, Chiang 2016's colour and radius mapping.
+  An open mesh shades as diffuse there, counted and warned about
+  (`RayCounters::sss_lost`). `rray:subsurfaceWalk` / `-sss-walk 0` turns it
+  off (a diffuse lobe, as before).
+
 ## [0.3.10] - 2026-12-01
 
 ### Added

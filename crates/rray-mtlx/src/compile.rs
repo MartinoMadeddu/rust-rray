@@ -598,6 +598,8 @@ impl<'a> Compiler<'a> {
             "subsurface_bsdf" => Some(Closure::Subsurface {
                 weight: self.param(scope, name, node, "weight", one),
                 color: self.param(scope, name, node, "color", grey),
+                radius: self.param(scope, name, node, "radius", one),
+                anisotropy: self.param(scope, name, node, "anisotropy", [0.0; 4]),
                 normal: self.lobe_normal(scope, name, node),
             }),
             "layer" => {

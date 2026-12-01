@@ -269,6 +269,20 @@ bucket render's (Z-Sobol indices 0..spp per pixel, powers of two staying well sp
 pass), so the last pass gives the same image, summed in another order. `rray` writes a file,
 so renders in buckets.
 
+## Subsurface
+
+A random walk (as Arnold's and Cycles'): at a hit with subsurface, by its
+share, the path goes into the mesh (a cosine about the inward normal),
+takes exponential steps (one channel picked, all three weighed: spectral
+MIS) and Henyey-Greenstein turns (`anisotropy`) until it crosses the same
+object's surface, then goes on from there as a white diffuse surface. The
+medium comes from colour (the albedo after many bounces) and radius (the
+mean free path) by Chiang, Kutz & Burley 2016's mapping. A walk that finds
+no way out (an open mesh, a single sheet) shades as the diffuse lobe it
+was, counted: `rray` and Imago warn. `rray:subsurfaceWalk` / `-sss-walk 0`:
+off, the diffuse lobe (faster, flatter). Checked: a white ball under a white
+dome stays at 1; thick grey at 0.5 comes out at 0.52.
+
 ## Shadow terminator
 
 A smooth-shaded low-poly mesh (vertex normals) used to light each face whole or

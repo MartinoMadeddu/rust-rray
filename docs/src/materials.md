@@ -175,7 +175,7 @@ evaluated and sampled.
 | `generalized_schlick_bsdf` | Schlick Fresnel between `color0` and `color90` with `exponent` (reflection) |
 | `sheen_bsdf` | Charlie sheen |
 | `translucent_bsdf` | Diffuse transmission |
-| `subsurface_bsdf` | Diffuse lobe with its colour (no random walk yet) |
+| `subsurface_bsdf` | Random walk (`radius`, `anisotropy`), as OpenPBR's subsurface; a diffuse lobe of its colour with the walk off or from inside |
 | `chiang_hair_bsdf` | Hair (Chiang 2016, as pbrt): R, TT, TRT and a residual lobe, cuticle tilt, absorption; on curves the fibre's frame and offset across it come from the hit. Roughness per lobe is (longitudinal variance, azimuthal scale), as `chiang_hair_roughness` gives |
 | `chiang_hair_roughness`, `chiang_hair_absorption_from_color`, `deon_hair_absorption_from_melanin` | Their formulas (Chiang 2016, d'Eon 2011) |
 | `layer(top, base)` | The base is attenuated by the top's directional albedo at the view direction (albedo scaling) |

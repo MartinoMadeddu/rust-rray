@@ -139,6 +139,8 @@ pub struct OpenPbrBsdf {
     pub emission: V3,
     /// Absorption coefficient of the interior medium (Beer's law), if any
     pub interior_absorption: Option<V3>,
+    /// The subsurface part, for a random walk (the BSDF holds the rest)
+    pub subsurface: Option<super::subsurface::Subsurface>,
     /// Wavelength channel this path is locked to (dispersion)
     pub selected_channel: Option<usize>,
     /// Throughput factor for a newly selected channel (3 × one-hot)
@@ -236,9 +238,15 @@ impl OpenPbrBsdf {
         let base_color = v3(m.base_color) * c01(m.base_weight);
         let spec_tint = v3(m.specular_color);
         let e_gloss_rgb = spec_tint * t.spec(eta, r_rough, mu_o);
-        // Subsurface approximated as diffuse with the subsurface color
-        let rho = lerp_v(base_color, v3(m.subsurface_color), sss);
-        let sss_frac = V3::from_fn(|i, _| if rho[i] > 0.0 { (sss * m.subsurface_color[i].max(0.0) / rho[i]).clamp(0.0, 1.0) } else { 0.0 });
+        // Subsurface: a random walk from outside (its part of the diffuse lobe
+        // leaves the BSDF), else a diffuse lobe of its colour
+        let walk = s.walk && sss > 0.0 && s.front && !thin;
+        let (rho, sss_frac) = if walk {
+            (base_color * (1.0 - sss), V3::zeros())
+        } else {
+            let rho = lerp_v(base_color, v3(m.subsurface_color), sss);
+            (rho, V3::from_fn(|i, _| if rho[i] > 0.0 { (sss * m.subsurface_color[i].max(0.0) / rho[i]).clamp(0.0, 1.0) } else { 0.0 }))
+        };
         let e_ggx = t.ggx(r_rough, mu_o).max(1e-3);
         let spec_w = m.specular_weight.max(0.0);
         let metal_scale = V3::from_fn(|i, _| spec_w * (1.0 + base_color[i] * (1.0 - e_ggx) / e_ggx));
@@ -294,6 +302,7 @@ impl OpenPbrBsdf {
             thin_walled: thin,
             emission: V3::zeros(),
             interior_absorption,
+            subsurface: None,
             selected_channel,
             channel_weight,
             preview: PreviewTerms::default(),
@@ -322,6 +331,15 @@ impl OpenPbrBsdf {
 
         // ---- viewport approximation: albedos at the view direction ----
         let atten0v = bsdf.coat_atten(mu_o);
+        if walk {
+            let r = m.subsurface_radius.max(0.0);
+            bsdf.subsurface = Some(super::subsurface::Subsurface {
+                weight: w_diffuse.component_mul(&atten0v) * sss,
+                color: v3(m.subsurface_color).map(|x| x.max(0.0)),
+                radius: v3(m.subsurface_radius_scale).map(|x| x.max(0.0) * r),
+                g: m.subsurface_scatter_anisotropy.clamp(-0.95, 0.95),
+            });
+        }
         let metal_f = fresnel::f82_tint(mu_o, base_color, spec_tint).component_mul(&metal_scale);
         let base_spec = metal_f * (w_base * metal) + e_gloss_rgb * w_diel;
         bsdf.preview = PreviewTerms {
@@ -360,7 +378,7 @@ impl OpenPbrBsdf {
             wo.z = 1e-4;
             wo = wo.normalize();
         }
-        let layered = Layered::build(surface, outs, wo, s.front, regularize, &frame, s.fibre);
+        let layered = Layered::build(surface, outs, wo, s.front, regularize, &frame, s.fibre, s.walk);
         let emission = surface
             .emission
             .and_then(|e| outs.get(e as usize))
@@ -393,6 +411,7 @@ impl OpenPbrBsdf {
             thin_walled: false,
             emission,
             interior_absorption: None,
+            subsurface: layered.subsurface,
             selected_channel: None,
             channel_weight: None,
             preview: PreviewTerms { diffuse, specular, transmission, roughness },

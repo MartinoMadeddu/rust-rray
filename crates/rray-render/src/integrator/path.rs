@@ -2,6 +2,9 @@
 //! distant lights) and MIS against BSDF sampling.
 
 use super::*;
+use crate::shading::material::Material;
+use crate::shading::subsurface::{sample_hg, Rng, Subsurface};
+use crate::shading::Frame;
 
 /// GGX α below which reflection lobes count as smooth for "caustics off" (the same
 /// threshold path regularization roughens up to).
@@ -172,6 +175,7 @@ impl<'a> Tracer<'a> {
             // Keep the shading normal consistent with the view and the real surface
             Self::adapt_normal(&mut h, &-ray.direction);
             let mut state = State::new(h.P, h.N, -ray.direction, h.front);
+            state.walk = self.s.subsurface_walk;
             if h.curve {
                 // A hair lobe's frame: the fibre, its ribbon's facing normal, h
                 state.fibre = Some((h.tangent, h.Ng, 2.0 * h.bv - 1.0));
@@ -249,6 +253,65 @@ impl<'a> Tracer<'a> {
             // samples here would be missing their other half (energy loss + noise)
             if path.depth >= max_depth {
                 terminal = true;
+            }
+
+            // Subsurface: by its share, a random walk inside the mesh in place of
+            // the BSDF's sample; out of it, on as a white diffuse surface
+            if let Some(sss) = bsdf.subsurface {
+                let mean = |v: &V3| (v.x + v.y + v.z) / 3.0;
+                let mine = mean(&sss.weight.component_mul(&sss.color));
+                let p = (mine / (mine + mean(&bsdf.diffuse_albedo()) + 0.05)).clamp(0.05, 0.95);
+                let seed = (h.P.x.to_bits() as u64) << 32 ^ (h.P.y.to_bits() as u64) << 16 ^ h.P.z.to_bits() as u64 ^ (ps.get1(dim::RR).to_bits() as u64) << 7 ^ path.depth as u64;
+                let mut rng = Rng::new(seed);
+                if rng.next() < p {
+                    let (exit, w) = match self.walk(&h, &sss, &mut rng, stats) {
+                        Walk::Out(hx, w) => (hx, w),
+                        Walk::Absorbed => break,
+                        Walk::Lost => {
+                            // An open mesh: as the diffuse lobe it was
+                            stats.sss_lost += 1;
+                            (h, sss.color)
+                        }
+                    };
+                    throughput = throughput.component_mul(&sss.weight.component_mul(&w)) / p;
+                    if path.depth == 0 && aov.is_some() {
+                        let mut one = [V3::zeros(); 7];
+                        one[3] = V3::repeat(1.0);
+                        parts = Some(one);
+                    }
+                    let white = Material { base_color: [1.0; 3], base_weight: 1.0, specular_weight: 0.0, ..Material::default() };
+                    let lambert = OpenPbrBsdf::prepare(&white, &State::new(exit.P, exit.N, exit.N, true), None, 0.0);
+                    let lit = self.direct_light(&lambert, &exit, n_env, ps, stats, None);
+                    let c = add(&mut radiance, throughput.component_mul(&lit), path.depth);
+                    if let Some(a) = aov.as_deref_mut() {
+                        a.light(c, path.depth, parts.as_ref());
+                    }
+                    let Some(sample) = lambert.sample(ps.bsdf_sample()) else { break };
+                    prev = Some((exit.P, exit.N));
+                    prev_link = exit.link;
+                    throughput = throughput.component_mul(&sample.weight);
+                    last_pdf = sample.pdf;
+                    path.cone_spread += self.pixel_spread;
+                    path.diff = None;
+                    through_transmission = false;
+                    ray = Ray::new(self.offset(&exit, &sample.wi), sample.wi);
+                    path.bounce(sample.lobe, false);
+                    if !terminal && path.depth >= 3 {
+                        let rr = (throughput * eta_scale).max();
+                        if rr < 1.0 {
+                            let q = (1.0 - rr.max(MIN_SURVIVAL)).max(0.0);
+                            if ps.get1(dim::RR) < q {
+                                break;
+                            }
+                            throughput /= 1.0 - q;
+                        }
+                    }
+                    if !throughput.iter().all(|x| x.is_finite()) {
+                        break;
+                    }
+                    continue;
+                }
+                throughput /= 1.0 - p;
             }
 
             // Lobe choice, direction and refraction choice (one jointly stratified
@@ -437,5 +500,85 @@ impl<'a> Tracer<'a> {
             put(&mut sum, f, self.env.radiance(&d_env).component_mul(&vis) * (self.env_scale * w / light_pdf), &wi);
         }
         sum
+    }
+}
+
+/// How a subsurface walk ended.
+enum Walk {
+    /// Out of the mesh there, with its weight
+    Out(Hit, V3),
+    /// Absorbed inside (roulette)
+    Absorbed,
+    /// No way out found: an open mesh or a single sheet
+    Lost,
+}
+
+/// Steps before a walk gives up (absorbed).
+const WALK_STEPS: usize = 256;
+
+impl Tracer<'_> {
+    /// A random walk into the mesh at `h` (from outside): in by a cosine
+    /// about the inward normal, exponential steps (one channel chosen, the
+    /// three weighed: spectral MIS), Henyey-Greenstein turns, until it
+    /// crosses the same object's surface.
+    fn walk(&self, h: &Hit, sss: &Subsurface, rng: &mut Rng, stats: &mut Stats) -> Walk {
+        let (sigma_t, alpha) = sss.medium();
+        let inward = -h.Ng;
+        let mut dir = Frame::from_normal(inward).to_world(&crate::shading::microfacet::cosine_hemisphere(rng.next(), rng.next())).normalize();
+        let mut pos = h.P + inward * self.eps;
+        let mut w = V3::repeat(1.0);
+        for step in 0..WALK_STEPS {
+            let c = ((rng.next() * 3.0) as usize).min(2);
+            let t = -(1.0 - rng.next()).max(1e-12).ln() / sigma_t[c];
+            let Some((mut hx, d)) = self.boundary(pos, dir, h.instance, stats) else { return Walk::Lost };
+            if d <= t {
+                // Out: the chance of getting this far, over the three channels
+                let tr = (-sigma_t * d).map(f32::exp);
+                w = w.component_mul(&tr) / ((tr.x + tr.y + tr.z) / 3.0).max(1e-12);
+                let out = if hx.Ng.dot(&dir) > 0.0 { hx.Ng } else { -hx.Ng };
+                hx.N = if hx.N.dot(&out) > 0.0 { hx.N } else { -hx.N };
+                hx.Ng = out;
+                hx.Ns = hx.N;
+                hx.front = true;
+                hx.Ps = hx.P;
+                hx.smooth = false;
+                return Walk::Out(hx, w);
+            }
+            // Scattered at t
+            let tr = (-sigma_t * t).map(f32::exp);
+            let pdf = sigma_t.component_mul(&tr);
+            w = w.component_mul(&alpha.component_mul(&sigma_t).component_mul(&tr)) / ((pdf.x + pdf.y + pdf.z) / 3.0).max(1e-12);
+            pos += dir * t;
+            dir = sample_hg(&dir, sss.g, rng.next(), rng.next());
+            if step >= 8 {
+                let q = w.max().min(0.99);
+                if rng.next() >= q {
+                    return Walk::Absorbed;
+                }
+                w /= q;
+            }
+            if !w.iter().all(|x| x.is_finite()) {
+                return Walk::Absorbed;
+            }
+        }
+        Walk::Absorbed
+    }
+
+    /// The nearest surface of `instance` along a ray (others passed
+    /// through), and its distance.
+    fn boundary(&self, origin: P3, dir: V3, instance: u32, stats: &mut Stats) -> Option<(Hit, f32)> {
+        let mut o = origin;
+        let mut travelled = 0.0;
+        for _ in 0..16 {
+            let hx = self.closest_hit(&Ray::new(o, dir), stats)?;
+            let d = (hx.P - o).norm();
+            travelled += d;
+            if hx.instance == instance {
+                return Some((hx, travelled));
+            }
+            o = hx.P + dir * self.eps;
+            travelled += self.eps;
+        }
+        None
     }
 }

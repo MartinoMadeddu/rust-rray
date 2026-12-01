@@ -39,6 +39,9 @@ pub(crate) struct Stats {
     /// The current path's time within the shutter, in [0, 1) (0 without motion
     /// blur). Not a statistic: carried here because every traversal gets `Stats`
     pub(crate) time: f32,
+    /// Subsurface walks that found no way out of their mesh (open, or a
+    /// single sheet): shaded as diffuse instead
+    pub(crate) sss_lost: u64,
 }
 
 /// A hit, fully described (see [`ShadingPoint`]).

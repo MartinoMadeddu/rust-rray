@@ -114,6 +114,8 @@ pub struct RenderSettings {
     /// (soft, slightly blurred caustics from objects whose shadows aren't
     /// transmissive; off by default)
     pub regularize: bool,
+    /// Subsurface by random walk (off: a diffuse lobe of its colour, faster)
+    pub subsurface_walk: bool,
     /// Transmissive shadows: shadow rays pass through refractive and cut-out
     /// surfaces, tinted by their transmission × (1 − Fresnel) and opacity, without
     /// bending ("caustics off" in production renderers); light reached by
@@ -172,6 +174,7 @@ impl Default for RenderSettings {
             aovs: Vec::new(),
             clamp: 20.0,
             regularize: false,
+            subsurface_walk: true,
             legacy_roulette: false,
             transmissive_shadows: true,
             heatmap_max: 64,
