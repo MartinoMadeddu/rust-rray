@@ -26,6 +26,10 @@ pub(crate) struct Displace {
     net: Arc<ShadingNetwork>,
     /// Vector displacement (dPdu, dPdv, N); else scalar along the normal
     vector: bool,
+    /// The program's outputs for the amount and the scale (by name: an
+    /// input the compiler couldn't read is no output)
+    amount: Option<usize>,
+    scale: Option<usize>,
 }
 
 /// The view meshes are diced for.
@@ -151,8 +155,8 @@ impl Displace {
                     ..Default::default()
                 };
                 let outs = net.run_context(&ctx, &none);
-                let d = outs.first().copied().unwrap_or([0.0; 4]);
-                let s = outs.get(1).map_or(1.0, |o| o[0]);
+                let d = self.amount.and_then(|i| outs.get(i)).copied().unwrap_or([0.0; 4]);
+                let s = self.scale.and_then(|i| outs.get(i)).map_or(1.0, |o| o[0]);
                 let mut q = p;
                 if self.vector {
                     add_scaled(&mut q, t, d[0] * s);
@@ -224,14 +228,18 @@ impl Ctx<'_> {
             bindings.push(("scale".to_string(), s.clone()));
         }
         let vector = node.id.contains("vector3");
-        let net = self.compile_network(&g, &bindings)?;
+        let net = self.compile_outputs(&g, &bindings)?;
         let mut warnings = vec![];
         let net = crate::session::resolve_textures(vec![Some(Arc::new(net))], &mut self.displacement_textures, &mut warnings, &mut |_| {})
             .into_iter()
             .next()
             .flatten()?;
         self.warnings.extend(warnings);
-        Some(Displace { net, vector })
+        let out = |name: &str| net.program.outputs.iter().position(|(n, _)| n == name);
+        let (amount, scale) = (out("displacement"), out("scale"));
+        // Nothing to move by (its input unsupported): no displacement
+        amount?;
+        Some(Displace { net, vector, amount, scale })
     }
 
     /// The view meshes are diced for, found once: `None` with raster-space

@@ -28,6 +28,13 @@ pub(crate) fn mtlx_library() -> Option<&'static mtlx::Library> {
 impl<'s> Ctx<'s> {
    /// Compile a converted graph's bindings (OpenPBR parameter name → source).
     pub(crate) fn compile_network(&mut self, g: &UsdGraph, bindings: &[(String, mtlx::Input)]) -> Option<ShadingNetwork> {
+        let net = self.compile_outputs(g, bindings)?;
+        (!net.is_empty()).then_some(net)
+    }
+
+    /// `compile_network`, kept whatever its outputs are named (a
+    /// displacement's are no surface parameter).
+    pub(crate) fn compile_outputs(&mut self, g: &UsdGraph, bindings: &[(String, mtlx::Input)]) -> Option<ShadingNetwork> {
         if bindings.is_empty() {
             return None;
         }
@@ -41,8 +48,7 @@ impl<'s> Ctx<'s> {
             *self.unsupported_nodes.entry(k).or_default() += n;
         }
         self.textured_inputs += compiled.dropped.len();
-        let net = ShadingNetwork::from_program(compiled.program);
-        (!net.is_empty()).then_some(net)
+        Some(ShadingNetwork::from_program(compiled.program))
     }
 
     /// Compile a closure surface (`surface` / `surface_unlit` node `shader` in

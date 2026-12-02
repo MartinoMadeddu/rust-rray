@@ -71,7 +71,7 @@ Each tagged mesh gets its own level. There is no scene-wide level:
 **In raster space** instead: `rray:subdivPixels` on the RenderSettings (a float, 0 = off) sets
 each tagged mesh's level so its faces are about that many pixels across, seen from the dicing
 camera: `rray:dicingCamera` (a camera's path), else the render camera. It takes the place of the
-authored and adaptive levels, up to level 6; the cap above still applies, and 0 still disables.
+authored and adaptive levels, up to level 6 (past the cap above, which only switches it off at 0).
 A mesh's size is its box: its nearest point to the camera, so one the camera is inside is fine.
 Levels are chosen once, at load. An IPR keeps them while the camera moves (no mesh is built again
 for a camera change); starting it again chooses them again. A point instancer's prototype is diced
@@ -91,6 +91,10 @@ detail is as fine as the subdivision (raster-space dicing above gives it where i
 textures are loaded once, apart from the surface's. The mesh's own material gives it; a
 GeomSubset's material does not displace. An IPR keeps the displacement of the load: a change to
 the displacement graph shows after the IPR starts again.
+
+MaterialX's noises (`noise2d`, `noise3d`, `fractal3d`, `cellnoise2d`, `cellnoise3d`) are read
+everywhere, as its reference library has them. Unwired, the 3D ones take the object-space
+position, so a unit sphere shows a few large bumps: multiply the position for finer ones.
 
 | Attribute | Support |
 |---|---|

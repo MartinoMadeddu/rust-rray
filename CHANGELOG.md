@@ -6,6 +6,20 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.16] - 2026-12-02
+
+### Fixed
+
+- Displacement did nothing: its network was dropped for having no surface
+  output, and its outputs were read by position (a dropped input made
+  `scale` the amount). Now kept, and read by name.
+
+### Added
+
+- MaterialX `noise2d`, `noise3d`, `fractal3d`, `cellnoise2d`,
+  `cellnoise3d` (float and vector), after MaterialX's reference library
+  (`rray_shade::noise`).
+
 ## [0.3.15] - 2026-12-02
 
 ### Added

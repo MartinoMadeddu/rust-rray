@@ -18,6 +18,8 @@
 //! program outputs. The renderer runs the program at a hit, then builds the BSDF
 //! from the tree using those output values.
 
+pub mod noise;
+
 pub type V4 = [f32; 4];
 pub type Reg = u16;
 
@@ -392,6 +394,9 @@ pub enum Op {
     /// `bump`); true: dst = the tangent-space normal encoded in [0, 1], for a
     /// `normalmap` (MaterialX `heighttonormal`)
     Bump { dst: Reg, height: Reg, scale: Reg, normal: Reg, tangent_space: bool },
+    /// dst = a MaterialX noise at `p` (`noise::eval`); `lacunarity` and
+    /// `diminish` read for `fractal3d` only
+    Noise { dst: Reg, p: Reg, kind: noise::Noise, vector: bool, octaves: u8, lacunarity: Reg, diminish: Reg },
 }
 
 /// Index of a program output (a closure parameter's value at the hit).
@@ -592,6 +597,9 @@ impl Program {
         for op in &self.ops {
             match *op {
                 Op::TexCoord { dst } => r[dst as usize] = [ctx.uv[0], ctx.uv[1], 0.0, 0.0],
+                Op::Noise { dst, p, kind, vector, octaves, lacunarity, diminish } => {
+                    r[dst as usize] = noise::eval(kind, r[p as usize], vector, octaves as u32, r[lacunarity as usize][0], r[diminish as usize][0])
+                }
                 Op::Add { dst, a, b } => r[dst as usize] = map2(r[a as usize], r[b as usize], |x, y| x + y),
                 Op::Sub { dst, a, b } => r[dst as usize] = map2(r[a as usize], r[b as usize], |x, y| x - y),
                 Op::Mul { dst, a, b } => r[dst as usize] = map2(r[a as usize], r[b as usize], |x, y| x * y),
@@ -733,6 +741,7 @@ impl Program {
         for op in &self.ops {
             let (dst, set) = match *op {
                 Op::TexCoord { dst } => (dst, Vec::new()),
+                Op::Noise { dst, p, lacunarity, diminish, .. } => (dst, union(&deps, &[p, lacunarity, diminish])),
                 Op::Add { dst, a, b }
                 | Op::Sub { dst, a, b }
                 | Op::Mul { dst, a, b }

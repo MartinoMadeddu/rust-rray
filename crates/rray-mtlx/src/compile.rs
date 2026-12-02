@@ -684,6 +684,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             "image" | "tiledimage" | "UsdUVTexture" => self.image(scope, node),
+            "noise2d" | "noise3d" | "fractal3d" | "cellnoise2d" | "cellnoise3d" => self.noise(scope, node),
             "add" | "subtract" | "multiply" | "divide" | "min" | "max" => {
                 let (op, d2) = match node.category.as_str() {
                     "add" => (Bin::Add, z),
@@ -1239,6 +1240,51 @@ impl<'a> Compiler<'a> {
         Val::Reg(dst)
     }
 
+    /// `noise2d`, `noise3d`, `fractal3d`, `cellnoise2d`, `cellnoise3d`, as
+    /// MaterialX's reference has them (`rray_shade::noise`). Unwired, the 2D
+    /// ones read the UVs, the 3D ones the object-space position.
+    fn noise(&mut self, scope: &Scope, node: &Node) -> Option<Val> {
+        use rray_shade::noise::Noise;
+        let kind = match node.category.as_str() {
+            "noise2d" => Noise::Perlin2,
+            "noise3d" => Noise::Perlin3,
+            "fractal3d" => Noise::Fractal3,
+            "cellnoise2d" => Noise::Cell2,
+            _ => Noise::Cell3,
+        };
+        let flat = matches!(kind, Noise::Perlin2 | Noise::Cell2);
+        let at = if flat { "texcoord" } else { "position" };
+        let p = match node.inputs.get(at) {
+            Some(i) => self.input(scope, i)?,
+            None if flat => self.texcoord(scope),
+            None => self.geom(scope, Geom::PositionObject),
+        };
+        let vector = node.ty.starts_with("vector") || node.ty.starts_with("color");
+        let octaves = match self.get(scope, node, "octaves", [3.0; 4])? {
+            Val::Const(v) => v[0].clamp(1.0, 16.0) as u8,
+            _ => 3,
+        };
+        let lacunarity = self.get(scope, node, "lacunarity", [2.0; 4])?;
+        let diminish = self.get(scope, node, "diminish", [0.5; 4])?;
+        let (p, lacunarity, diminish) = (self.reg(p), self.reg(lacunarity), self.reg(diminish));
+        let dst = self.alloc();
+        self.prog.ops.push(Op::Noise { dst, p, kind, vector, octaves, lacunarity, diminish });
+        let out = Val::Reg(dst);
+        Some(match kind {
+            Noise::Cell2 | Noise::Cell3 => out,
+            _ => {
+                let amplitude = self.get(scope, node, "amplitude", [1.0; 4])?;
+                let scaled = self.bin(Bin::Mul, out, amplitude);
+                if kind == Noise::Fractal3 {
+                    scaled
+                } else {
+                    let pivot = self.get(scope, node, "pivot", [0.0; 4])?;
+                    self.bin(Bin::Add, scaled, pivot)
+                }
+            }
+        })
+    }
+
     /// `image`, `tiledimage` and `UsdUVTexture`.
     fn image(&mut self, scope: &Scope, node: &Node) -> Option<Val> {
         let usd = node.category == "UsdUVTexture";
@@ -1543,12 +1589,12 @@ mod tests {
     #[test]
     fn unsupported_nodes_drop_their_bindings() {
         let doc = Document::parse(
-            r#"<materialx version="1.39"><noise3d name="n" type="float" /></materialx>"#,
+            r#"<materialx version="1.39"><worleynoise3d name="n" type="float" /></materialx>"#,
         )
         .unwrap();
         let c = compile(&doc.root, &[("base_weight".into(), Input::Node { node: "n".into(), output: None })], None, &|f| f.into());
         assert_eq!(c.dropped, vec!["base_weight".to_string()]);
-        assert_eq!(c.unsupported.get("noise3d (float)"), Some(&1));
+        assert_eq!(c.unsupported.get("worleynoise3d (float)"), Some(&1));
     }
 
     #[test]
