@@ -6,6 +6,10 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.14] - 2026-12-02
+
+- 0.3.13 again (its tag was taken): no other change.
+
 ## [0.3.13] - 2026-12-02
 
 ### Added
