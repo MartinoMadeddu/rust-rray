@@ -439,6 +439,7 @@ fn main() -> ExitCode {
         curve_primvars: args.curve_primvars.clone(),
         // Writes a file: no live edits, nothing kept
         live: false,
+        dicing_view: None,
     };
     let session = match Session::load_usd(&input, &opts, &mut log) {
         Ok(s) => s,

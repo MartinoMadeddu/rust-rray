@@ -43,6 +43,9 @@ pub struct SessionOptions {
     pub curve_primvars: Option<String>,
     /// Interactive: keep the scene so edits apply in memory ([`Session::apply`])
     pub live: bool,
+    /// The view meshes are diced from when no Dicing Camera is named (see
+    /// [`crate::DicingView`]): a viewer's, not a camera in the stage
+    pub dicing_view: Option<crate::DicingView>,
 }
 
 impl Default for SessionOptions {
@@ -59,6 +62,7 @@ impl Default for SessionOptions {
             camera: None,
             working_space: rray_color::ColorSpace::AcesCg,
             live: false,
+            dicing_view: None,
             curve_primvars: Some(crate::to_scene::CURVE_PRIMVAR_PREFIX.to_string()),
         }
     }
@@ -94,7 +98,7 @@ impl Session {
         // Textures convert to this session's working space, through the
         // OCIO config (`rray_color::config`)
         rray_color::config::set_working(opts.working_space);
-        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release, shutter: opts.shutter, camera: opts.camera.clone(), working_space: opts.working_space, curve_primvars: opts.curve_primvars.clone(), keep_scene: opts.live })?;
+        let mut imp = crate::load(path, UsdOptions { time: opts.time, load_textures: false, max_triangles: opts.max_triangles, subdiv_max_level: opts.subdiv_max_level, dome_pole: opts.dome_pole, import_curves: opts.import_curves, release: opts.release, shutter: opts.shutter, camera: opts.camera.clone(), working_space: opts.working_space, curve_primvars: opts.curve_primvars.clone(), keep_scene: opts.live, dicing_view: opts.dicing_view })?;
         log(&format!(
             "Stage: {} prims · {} triangles ({} stored) · {} materials · {} lights · {} cameras",
             imp.nodes.len().saturating_sub(1),

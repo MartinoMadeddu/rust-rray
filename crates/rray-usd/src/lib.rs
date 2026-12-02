@@ -232,6 +232,8 @@ struct Ctx<'s> {
     /// The view meshes are diced for, once found (`None` inside: raster-space
     /// dicing off)
     dicing: Option<Option<displace::Dicing>>,
+    /// The view to dice from when no Dicing Camera is named
+    dicing_view: Option<DicingView>,
     stats: UsdStats,
     skipped: HashMap<String, usize>,
     /// Connections from a surface input that couldn't be translated to nodes

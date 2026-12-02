@@ -278,7 +278,18 @@ impl Ctx<'_> {
             Some(rs::ShaderValue::String(s) | rs::ShaderValue::Asset(s)) if !s.trim().is_empty() => rs::Path::new(s.trim()).ok(),
             _ => None,
         };
-        let cam = named.or(r.camera.clone())?;
+        // No camera named: the view given (a viewer's), else the render camera
+        if let (None, Some(v)) = (&named, self.dicing_view) {
+            return Some(Dicing { eye: v.eye, scale: v.pixels_per_unit, pixels });
+        }
+        let cam = named.or(r.camera.clone()).or_else(|| {
+            let cams: Vec<rs::Path> = sc
+                .traverse(&rs::Path::root())
+                .into_iter()
+                .filter(|p| matches!(sc.get(p).map(|q| &q.kind), Some(rs::PrimKind::Camera(_))))
+                .collect();
+            (cams.len() == 1).then(|| cams[0].clone())
+        })?;
         let Some(rs::PrimKind::Camera(c)) = sc.get(&cam).map(|q| &q.kind) else {
             return None;
         };

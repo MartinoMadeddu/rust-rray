@@ -567,6 +567,7 @@ pub(crate) fn new_ctx<'s>(
         displacements: HashMap::default(),
         displacement_textures: Default::default(),
         dicing: None,
+        dicing_view: opts.dicing_view,
         stats: UsdStats::default(),
         skipped: HashMap::default(),
         textured_inputs: 0,

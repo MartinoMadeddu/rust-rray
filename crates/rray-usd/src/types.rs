@@ -279,6 +279,17 @@ pub struct UsdOptions {
     /// Keep the scene layer after building (`UsdImport::kept`), for live edits
     /// (interactive sessions; it holds the geometry once more)
     pub keep_scene: bool,
+    /// The view meshes are diced from when no Dicing Camera is named
+    pub dicing_view: Option<DicingView>,
+}
+
+/// A view raster-space subdivision measures from: where the eye is, and how
+/// many pixels a unit spans at distance one (the image's width over twice
+/// the tangent of half the horizontal field of view).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DicingView {
+    pub eye: [f64; 3],
+    pub pixels_per_unit: f64,
 }
 
 /// The scene layer kept after loading, and what live edits need with it.
@@ -305,6 +316,7 @@ impl Default for UsdOptions {
             working_space: rray_color::ColorSpace::AcesCg,
             curve_primvars: Some(crate::to_scene::CURVE_PRIMVAR_PREFIX.to_string()),
             keep_scene: false,
+            dicing_view: None,
         }
     }
 }

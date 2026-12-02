@@ -70,7 +70,9 @@ Each tagged mesh gets its own level. There is no scene-wide level:
 
 **In raster space** instead: `rray:subdivPixels` on the RenderSettings (a float, 0 = off) sets
 each tagged mesh's level so its faces are about that many pixels across, seen from the dicing
-camera: `rray:dicingCamera` (a camera's path), else the render camera. It takes the place of the
+camera: `rray:dicingCamera` (a camera's path), else the view the application gives
+(`SessionOptions::dicing_view`: Imago's Viewer, in its IPR), else the render camera, else the
+stage's only camera. It takes the place of the
 authored and adaptive levels, up to level 6 (past the cap above, which only switches it off at 0).
 A mesh's size is its box: its nearest point to the camera, so one the camera is inside is fine.
 Levels are chosen once, at load. An IPR keeps them while the camera moves (no mesh is built again

@@ -6,6 +6,15 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.17] - 2026-12-02
+
+### Added
+
+- `SessionOptions::dicing_view` (`DicingView`): the view raster-space
+  subdivision measures from when no `rray:dicingCamera` is named (an
+  application's viewer); then the render camera, else the stage's only
+  camera.
+
 ## [0.3.16] - 2026-12-02
 
 ### Fixed
