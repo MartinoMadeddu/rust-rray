@@ -221,6 +221,19 @@ impl ShadingNetwork {
         outs
     }
 
+    /// Run the program at a point given as its context (not a hit: a mesh's
+    /// vertex, for displacement) and return every output value.
+    pub fn run_context(&self, ctx: &rray_shade::Context, primvars: PrimvarLookup) -> Vec<Nv> {
+        let slots = Slots { slots: &self.program.textures, textures: &self.textures, primvar_names: &self.program.primvars, primvars };
+        let mut outs = vec![[0.0f32; 4]; self.program.outputs.len()];
+        self.program.run(ctx, &slots, |i, v| {
+            if let Some(o) = outs.get_mut(i) {
+                *o = v;
+            }
+        });
+        outs
+    }
+
     /// Overwrite the bound parameters of `m` with the network's values at this hit.
     /// Returns the shading normal the network computes (normal map), if it drives one.
     /// `primvars` looks up named primvars at this hit.

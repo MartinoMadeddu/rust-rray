@@ -188,7 +188,8 @@ impl Live {
         let Some(info) = self.meshes.get(path).cloned() else { return false };
         let Some(rs::PrimKind::Mesh(m)) = rs::Path::new(path).ok().and_then(|p| self.scene.get(&p)).map(|q| &q.kind) else { return false };
         let Some(points) = m.points.at(self.time) else { return false };
-        let Some(input) = crate::from_scene::mesh_input(m, self.time, points, motion) else { return false };
+        let Some(mut input) = crate::from_scene::mesh_input(m, self.time, points, motion) else { return false };
+        input.displace = info.displace.clone();
         // Plain meshes are built in their prim's space (placed by a transform)
         let mut parts = crate::mesh::build_parts(crate::mesh::mesh_job(input, info.level, M4::identity(), info.opaque));
         let mut by_chunk: std::collections::BTreeMap<usize, rray_render::geom::Part> = Default::default();

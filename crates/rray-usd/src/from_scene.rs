@@ -18,7 +18,7 @@ use crate::mesh::{normals_interp, primvar_interp, tags_from, texcoord_interp, Me
 use crate::*;
 
 /// USD row-vector `Mat4d` → nalgebra column-vector matrix.
-fn m4_from(m: &rs::Mat4d) -> M4 {
+pub(crate) fn m4_from(m: &rs::Mat4d) -> M4 {
     M4::from_fn(|r, c| m.0[c][r])
 }
 
@@ -200,6 +200,8 @@ pub(crate) fn mesh_input(m: &rs::Mesh, t: f64, points: Vec<[f32; 3]>, motion: Op
         base_key: None,
         subsets,
         motion,
+        displace: None,
+        raster_level: None,
     })
 }
 
@@ -402,6 +404,13 @@ impl<'s> Ctx<'s> {
             return;
         };
         input.base_key = self.surface_key_scene(&m.primvars, t, inh);
+        if let Some(mat) = inh.material.clone() {
+            input.displace = self.displacement(&mat);
+        }
+        // Raster-space dicing: the level from the mesh's size on screen
+        if let Some(d) = self.dicing(t) {
+            input.raster_level = Some(d.level(&input.points, world, input.counts.len()));
+        }
         let keys: Vec<String> = m.subsets.iter().filter_map(|s| s.material_binding.as_ref().filter(|_| !s.faces.is_empty())).map(|mat| self.material_key(mat.as_str())).collect();
         for (s, k) in input.subsets.iter_mut().zip(keys) {
             s.1 = k;

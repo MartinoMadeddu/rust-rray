@@ -215,6 +215,8 @@ pub struct LiveMesh {
     pub opaque: Option<bool>,
     /// (bucket, chunk index in `UsdImport::chunks`)
     pub chunks: Vec<(u32, usize)>,
+    /// Its material's displacement, as at load
+    pub(crate) displace: Option<std::sync::Arc<crate::displace::Displace>>,
 }
 
 /// Which dome-space axis the latlong map's pole is mapped to.

@@ -68,7 +68,29 @@ Each tagged mesh gets its own level. There is no scene-wide level:
 3. **Capped** by **USD: max subdivision level** (GUI) / `-subd-max` (CLI), default 3. The cap
    guards memory; 0 disables subdivision entirely, e.g. for fast layout work.
 
+**In raster space** instead: `rray:subdivPixels` on the RenderSettings (a float, 0 = off) sets
+each tagged mesh's level so its faces are about that many pixels across, seen from the dicing
+camera: `rray:dicingCamera` (a camera's path), else the render camera. It takes the place of the
+authored and adaptive levels, up to level 6; the cap above still applies, and 0 still disables.
+A mesh's size is its box: its nearest point to the camera, so one the camera is inside is fine.
+Levels are chosen once, at load. An IPR keeps them while the camera moves (no mesh is built again
+for a camera change); starting it again chooses them again. A point instancer's prototype is diced
+in its own space, not where its copies are.
+
 The import notes report how many meshes were subdivided, at which levels, and the faces produced.
+
+### Displacement
+
+A material's displacement terminal is read: MaterialX `displacement` (`ND_displacement_float`,
+along the normal; `ND_displacement_vector3`, in the (dPdu, dPdv, N) frame from the UVs), times its
+`scale`, or UsdPreviewSurface's `displacement` (along the normal). Its graph is compiled as a
+surface input's is and run at each vertex of the mesh as built, after subdivision, with the
+vertex's position, normal and UV (a vertex on a UV seam takes the first UV it is used with). The
+displaced points are the mesh, normals computed from them: nothing is displaced at hit time, so
+detail is as fine as the subdivision (raster-space dicing above gives it where it shows). Its
+textures are loaded once, apart from the surface's. The mesh's own material gives it; a
+GeomSubset's material does not displace. An IPR keeps the displacement of the load: a change to
+the displacement graph shows after the IPR starts again.
 
 | Attribute | Support |
 |---|---|

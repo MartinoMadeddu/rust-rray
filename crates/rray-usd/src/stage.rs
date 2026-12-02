@@ -190,9 +190,9 @@ pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
     // What a live edit needs to build each plain mesh again
     let live_meshes: Vec<LiveMesh> = std::mem::take(&mut ctx.live_meshes)
         .into_iter()
-        .filter_map(|(job, node, level, opaque)| {
+        .filter_map(|(job, node, level, opaque, displace)| {
             let chunks = job_chunks.remove(&job)?;
-            Some(LiveMesh { path: ctx.tree.get(node)?.path.clone(), level, opaque, chunks })
+            Some(LiveMesh { path: ctx.tree.get(node)?.path.clone(), level, opaque, chunks, displace })
         })
         .collect();
     let flat_triangles: usize = chunk_parts.iter().map(|c| c.2.tris.len()).sum();
@@ -564,6 +564,9 @@ pub(crate) fn new_ctx<'s>(
         dome: None,
         render_settings: None,
         render_settings_path: stage.stage_metadata("renderSettingsPrimPath").ok().flatten().and_then(|v| tok(&v)),
+        displacements: HashMap::default(),
+        displacement_textures: Default::default(),
+        dicing: None,
         stats: UsdStats::default(),
         skipped: HashMap::default(),
         textured_inputs: 0,

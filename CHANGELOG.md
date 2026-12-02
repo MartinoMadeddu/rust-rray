@@ -6,6 +6,18 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.15] - 2026-12-02
+
+### Added
+
+- Displacement: a material's MaterialX `displacement` (float along the
+  normal, vector3 in the dPdu, dPdv, N frame) or UsdPreviewSurface
+  `displacement`, run at each vertex after subdivision (`displace.rs`,
+  `ShadingNetwork::run_context`).
+- Raster-space subdivision: `rray:subdivPixels` (0 = off) picks each
+  tagged mesh's level from its size on screen, from `rray:dicingCamera`
+  or the render camera; chosen once at load, kept by an IPR.
+
 ## [0.3.14] - 2026-12-02
 
 - 0.3.13 again (its tag was taken): no other change.

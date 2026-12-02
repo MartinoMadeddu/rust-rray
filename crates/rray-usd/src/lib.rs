@@ -47,6 +47,7 @@ pub mod links;
 pub mod live;
 mod camera;
 mod curves;
+mod displace;
 mod from_scene;
 mod gprims;
 mod instancing;
@@ -215,7 +216,7 @@ struct Ctx<'s> {
     /// Live edits: keep what rebuilding a mesh needs
     keep_live: bool,
     /// Per plain mesh built: (its job, its node, subdivision level, shadow opacity)
-    live_meshes: Vec<(u32, usize, u32, Option<bool>)>,
+    live_meshes: Vec<(u32, usize, u32, Option<bool>, Option<Arc<displace::Displace>>)>,
     /// Per light (as `lights`), then the dome's: its light and shadow links
     light_links: Vec<(Option<rray_scene::Collection>, Option<rray_scene::Collection>)>,
     dome_links: (Option<rray_scene::Collection>, Option<rray_scene::Collection>),
@@ -224,6 +225,13 @@ struct Ctx<'s> {
     render_settings: Option<UsdRenderSettings>,
     /// Stage metadata `renderSettingsPrimPath`
     render_settings_path: Option<String>,
+    /// Displacements by material path, compiled once (`displace`)
+    displacements: HashMap<String, Option<Arc<displace::Displace>>>,
+    /// Textures displacements read, loaded once
+    displacement_textures: std::collections::HashMap<TextureKey, Arc<Texture>>,
+    /// The view meshes are diced for, once found (`None` inside: raster-space
+    /// dicing off)
+    dicing: Option<Option<displace::Dicing>>,
     stats: UsdStats,
     skipped: HashMap<String, usize>,
     /// Connections from a surface input that couldn't be translated to nodes

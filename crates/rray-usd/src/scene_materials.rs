@@ -7,7 +7,7 @@ use crate::*;
 use rray_scene as rs;
 
 /// Shader nodes of one material, by path.
-type Nodes<'a> = HashMap<&'a str, &'a rs::ShaderNode>;
+pub(crate) type Nodes<'a> = HashMap<&'a str, &'a rs::ShaderNode>;
 
 fn node_input<'a>(node: &'a rs::ShaderNode, name: &str) -> Option<&'a rs::ShaderInput> {
     node.inputs.iter().find(|i| i.name == name)
@@ -254,7 +254,7 @@ impl<'s> Ctx<'s> {
     }
 
     /// `graph_node`: add a shader node (and everything it depends on) to the graph.
-    fn graph_node_scene(&mut self, g: &mut UsdGraph, nodes: &Nodes, src: &rs::ShaderNode) {
+    pub(crate) fn graph_node_scene(&mut self, g: &mut UsdGraph, nodes: &Nodes, src: &rs::ShaderNode) {
         let path = src.path.as_str().to_string();
         if !g.visited.insert(path.clone()) {
             return;

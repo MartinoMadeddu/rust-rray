@@ -20,7 +20,12 @@ impl<'s> Ctx<'s> {
         // Subdivision surfaces: uniform Catmull-Clark + limit projection, at a level chosen
         // per mesh (only an *authored* catmullClark / loop scheme: see `mesh_job`)
         let tagged = matches!(m.scheme.as_deref(), Some("catmullClark" | "loop"));
-        let level = if tagged { self.subd_level(m.authored_level, m.counts.len()) } else { 0 };
+        let level = match (tagged, m.raster_level) {
+            (false, _) => 0,
+            (true, Some(l)) if self.subdiv_max > 0 => l,
+            (true, _) => self.subd_level(m.authored_level, m.counts.len()),
+        };
+        let displace = m.displace.clone();
         let (bake, place) = self.placement(world);
         let (base_key, subset_keys): (Option<String>, Vec<String>) = (m.base_key.clone(), m.subsets.iter().map(|s| s.1.clone()).collect());
         let job_data = mesh_job(m, level, bake, inh.opaque);
@@ -35,7 +40,7 @@ impl<'s> Ctx<'s> {
         self.count(tris);
         // Live edits: how to build this mesh again (only plain prims)
         if self.keep_live && self.proto_depth == 0 {
-            self.live_meshes.push((self.next_mesh_job, self.cur_node, level, inh.opaque));
+            self.live_meshes.push((self.next_mesh_job, self.cur_node, level, inh.opaque, displace));
         }
 
         // The heavy work (subdivision, normals, triangulation, part building) runs later,
@@ -263,6 +268,10 @@ pub(crate) struct MeshInput {
     pub tags: Tags,
     pub base_key: Option<String>,
     pub subsets: Vec<(Vec<usize>, String)>,
+    /// Its material's displacement
+    pub displace: Option<Arc<crate::displace::Displace>>,
+    /// The level raster-space dicing chose (`displace::Dicing`)
+    pub raster_level: Option<u32>,
     /// Deforming during the shutter (motion blur): (normalized key times starting
     /// with 0 = `points`, the points at each later key)
     pub motion: Option<(Vec<f32>, Vec<Vec<[f32; 3]>>)>,
@@ -349,6 +358,8 @@ pub(crate) struct MeshJob {
     opaque: Option<bool>,
     /// Deformation keys (see `MeshInput::motion`)
     motion: Option<(Vec<f32>, Vec<Vec<[f32; 3]>>)>,
+    /// Its material's displacement, run after subdivision
+    displace: Option<Arc<crate::displace::Displace>>,
 }
 
 impl MeshJob {
@@ -372,7 +383,7 @@ pub(crate) struct BuiltMesh {
 /// A mesh's build job: subdivided at `level` (0 = not), points by `bake` into
 /// the output space. Shared by the load and by live edits.
 pub(crate) fn mesh_job(m: MeshInput, level: u32, bake: M4, opaque: Option<bool>) -> MeshJob {
-    let MeshInput { points, counts, indices, holes, left_handed, authored, uvs, primvars, scheme, authored_level: _, boundary, tags, base_key: _, subsets, motion } = m;
+    let MeshInput { points, counts, indices, holes, left_handed, authored, uvs, primvars, scheme, authored_level: _, boundary, tags, base_key: _, subsets, motion, displace, raster_level: _ } = m;
     // Without authored normals, smooth normals unless the mesh says "none" (faceted)
     let smooth_normals = scheme.as_deref() != Some("none");
     // USD says authored normals are ignored for subdivided meshes; normals come from
@@ -401,6 +412,7 @@ pub(crate) fn mesh_job(m: MeshInput, level: u32, bake: M4, opaque: Option<bool>)
         bake,
         motion,
         opaque,
+        displace,
     }
 }
 
@@ -459,6 +471,7 @@ fn build_static_mesh(job: MeshJob) -> BuiltMesh {
         bake,
         opaque,
         motion: _,
+        displace,
     } = job;
     let mut base_face: Option<Vec<u32>> = None;
     let mut subdivided = None;
@@ -534,7 +547,13 @@ fn build_static_mesh(job: MeshJob) -> BuiltMesh {
     } else {
         (points, counts, indices)
     };
-    let computed = (authored.is_none() && smooth_normals)
+    // Displaced: the points moved, normals from the new surface
+    let mut points = points;
+    if let Some(d) = &displace {
+        d.apply(&mut points, &counts, &indices, uvs.as_ref());
+        authored = None;
+    }
+    let computed = ((authored.is_none() && smooth_normals) || displace.is_some())
         .then(|| vertex_normals(&points, &counts, &indices));
 
     let mut face_bucket: HashMap<usize, usize> = HashMap::default();
