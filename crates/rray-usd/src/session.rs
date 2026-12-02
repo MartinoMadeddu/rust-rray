@@ -323,7 +323,7 @@ impl Session {
     ) -> Result<RenderOutput, String> {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.unwrap_or(0)).build().map_err(|e| e.to_string())?;
         let raw = settings.mode != render::RenderMode::Shaded;
-        let buckets = Arc::new(ProgressImage::new(width, height, settings.bucket_size as usize, None, pool.current_num_threads(), raw));
+        let buckets = Arc::new(ProgressImage::new(width, height, settings.bucket_size as usize, None, pool.current_num_threads(), raw).ordered(settings.bucket_order));
         let total = buckets.order.len().max(1);
         let job = RenderJob {
             generation: 1,

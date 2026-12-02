@@ -132,6 +132,18 @@ pub struct RenderSettings {
     pub sampler: SamplerKind,
     /// Bucket size in pixels (final renders)
     pub bucket_size: u32,
+    /// The order buckets render in
+    pub bucket_order: BucketOrder,
+}
+
+/// The order buckets render in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BucketOrder {
+    /// A square spiral from the centre
+    #[default]
+    Spiral,
+    /// Shuffled: a cut-short pass is spread over the whole frame
+    Random,
 }
 
 impl Default for RenderSettings {
@@ -180,6 +192,7 @@ impl Default for RenderSettings {
             heatmap_max: 64,
             sampler: SamplerKind::ZSobol4D,
             bucket_size: 32,
+            bucket_order: BucketOrder::Spiral,
         }
     }
 }

@@ -254,6 +254,8 @@ interaction previews and the diagnostic modes (normals, heatmaps) always use a 1
 Full renders are split into buckets (16–128 px, default 32) rendered in a **square spiral from
 the centre**. Finished buckets appear immediately; active ones are outlined in orange;
 unfinished areas show the last preview scaled up. Interaction previews render by scanline.
+`rray:bucketOrder` `random`: buckets in a shuffled order (the same each
+time) instead, so a pass cut short by a change is spread over the frame.
 
 ## Progressive passes
 

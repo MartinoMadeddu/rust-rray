@@ -63,6 +63,21 @@ impl ProgressImage {
         }
     }
 
+    /// Buckets in `order` instead (spiral when made).
+    pub fn ordered(mut self, order: crate::render::BucketOrder) -> Self {
+        if order == crate::render::BucketOrder::Random {
+            // Shuffled the same way each time (xorshift, Fisher-Yates)
+            let mut s = 0x9E37_79B9_7F4A_7C15u64;
+            for i in (1..self.order.len()).rev() {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                self.order.swap(i, (s % (i as u64 + 1)) as usize);
+            }
+        }
+        self
+    }
+
     /// The rectangles whose AOVs changed since last asked.
     pub fn take_aov_rects(&self) -> Vec<(usize, usize, usize, usize)> {
         std::mem::take(&mut *self.aov_rects.lock().unwrap())

@@ -170,6 +170,11 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
             "rray:depthOfField" => num(v).map(|x| s.depth_of_field = x != 0.0).is_some(),
             "rray:subsurfaceWalk" => num(v).map(|x| s.subsurface_walk = x != 0.0).is_some(),
             "rray:progressive" => num(v).map(|x| s.progressive = x != 0.0).is_some(),
+            "rray:bucketOrder" => match text(v).as_deref() {
+                Some("spiral") => (s.bucket_order = rray_render::render::BucketOrder::Spiral, true).1,
+                Some("random") => (s.bucket_order = rray_render::render::BucketOrder::Random, true).1,
+                _ => false,
+            },
             "rray:sampler" => match text(v).as_deref() {
                 Some("random") => (s.sampler = rray_render::sampling::SamplerKind::Random, true).1,
                 Some("zsobol") => (s.sampler = rray_render::sampling::SamplerKind::ZSobol, true).1,

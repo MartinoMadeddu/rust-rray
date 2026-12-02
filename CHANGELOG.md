@@ -6,6 +6,14 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.13] - 2026-12-02
+
+### Added
+
+- `rray:bucketOrder` (`spiral`, the default, or `random`): buckets in a
+  shuffled order, so an IPR pass cut short covers the whole frame thinly
+  instead of the centre only. `ProgressImage::ordered`.
+
 ## [0.3.12] - 2026-12-01
 
 ### Fixed

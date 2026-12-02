@@ -7,4 +7,4 @@ mod settings;
 
 pub use driver::{pass_targets, render, warm_up};
 pub use job::{RayCounters, RenderJob, RenderOutput};
-pub use settings::{RenderMode, RenderSettings};
+pub use settings::{BucketOrder, RenderMode, RenderSettings};

@@ -158,6 +158,8 @@ impl OverrideLayer {
         self.set(path, "custom uniform bool rray:depthOfField", b(s.depth_of_field));
         self.set(path, "custom uniform bool rray:subsurfaceWalk", b(s.subsurface_walk));
         self.set(path, "custom uniform bool rray:progressive", b(s.progressive));
+        let order = if s.bucket_order == rray_render::render::BucketOrder::Random { "random" } else { "spiral" };
+        self.set(path, "custom uniform token rray:bucketOrder", &format!("\"{order}\""));
         self.render_settings = Some(path.to_string());
     }
 
