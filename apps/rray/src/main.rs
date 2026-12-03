@@ -31,6 +31,7 @@ Options:
     -res d                  Resolution divisor (e.g. 2 renders at half size).
     -spp n                  Samples per pixel (default 16).
     -max-depth n            Maximum path depth (default 4).
+    -hair-depth n           Bounces off hair, apart from those (default 10).
     -sampler name           zsobol4d (default; joint 4D stratification per bounce and light
                             sample), zsobol or random.
     -transmit-shadow 0|1    Transmissive shadows (default 1): shadow rays pass through glass
@@ -118,6 +119,7 @@ struct Args {
     res: f32,
     spp: u32,
     max_depth: u32,
+    hair_depth: u32,
     sampler: SamplerKind,
     filter: PixelFilter,
     filter_width: f32,
@@ -164,6 +166,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         res: 1.0,
         spp: 16,
         max_depth: 4,
+        hair_depth: 10,
         sampler: SamplerKind::ZSobol4D,
         filter: PixelFilter::Box,
         filter_width: 0.0,
@@ -233,6 +236,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-res" => a.res = num(value(&mut it, "-res")?, "-res")?,
             "-spp" | "-pixel-samples" => a.spp = num(value(&mut it, "-spp")?, "-spp")?,
             "-max-depth" => a.max_depth = num(value(&mut it, "-max-depth")?, "-max-depth")?,
+            "-hair-depth" => a.hair_depth = num(value(&mut it, "-hair-depth")?, "-hair-depth")?,
             "-sampler" => {
                 a.sampler = match value(&mut it, "-sampler")?.to_ascii_lowercase().as_str() {
                     "zsobol" | "z-sobol" => SamplerKind::ZSobol,
@@ -495,6 +499,7 @@ fn main() -> ExitCode {
     let base = RenderSettings {
         spp: args.spp.max(1),
         max_bounces: args.max_depth,
+        hair_bounces: args.hair_depth,
         sampler: args.sampler,
         filter: args.filter,
         filter_width: args.filter_width.max(0.0),

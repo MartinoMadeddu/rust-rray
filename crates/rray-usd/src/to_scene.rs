@@ -27,8 +27,9 @@ pub struct SceneOptions {
     /// Which primvars curves and points capture: `None` = all of them; `Some(prefix)`
     /// = the standard ones (widths, normals, texture coordinates, displayColor /
     /// displayOpacity) plus those named `prefix…` (e.g. `primvars:user:mask` with
-    /// `user:`, kept as `user:mask`). Grooms often carry many per-point attributes
-    /// nothing renders; a prefix keeps them from being decoded
+    /// `user:`, kept as `user:mask`), and those the scene's shaders read by name
+    /// (primvar readers, geompropvalue). Grooms often carry many per-point
+    /// attributes nothing renders; a prefix keeps them from being decoded
     pub curve_primvars: Option<String>,
 }
 
@@ -97,11 +98,22 @@ pub fn translate_stage(stage: &Stage, path: &FsPath, opts: SceneOptions) -> Resu
         proto_stack: Vec::new(),
         proxy_active: 0,
         curve_primvars: opts.curve_primvars.clone(),
+        read_by_shaders: HashSet::new(),
         profile: std::cell::RefCell::new(Profile::default()),
     };
     tr.scene.info = rs::StageInfo { z_up, meters_per_unit, time_range, source: Some(path_str.to_string()) };
     tr.scene.set_time(rs::SceneTime { time: t, shutter_open: opts.shutter.0, shutter_close: opts.shutter.1 });
     let roots = stage.root_prims().map_err(|e| format!("Can't list root prims: {e}"))?;
+    // What the shaders read, so curves keep it whatever its name
+    if tr.curve_primvars.is_some() && tr.import_curves {
+        let mut names = HashSet::new();
+        for name in &roots {
+            if let Ok(prim) = stage.prim(format!("/{}", name.as_str()).as_str()) {
+                tr.shader_primvars(&prim, &mut names);
+            }
+        }
+        tr.read_by_shaders = names;
+    }
     // Root prims come back as names
     for name in roots {
         if let Ok(prim) = stage.prim(format!("/{}", name.as_str()).as_str()) {
@@ -195,6 +207,8 @@ struct Translator<'s> {
     /// Prototype prims kept because their instance proxy is active
     proxy_active: usize,
     curve_primvars: Option<String>,
+    /// Primvar names the scene's shaders read (kept on curves too)
+    read_by_shaders: HashSet<String>,
     profile: std::cell::RefCell<Profile>,
 }
 
@@ -765,6 +779,21 @@ impl<'s> Translator<'s> {
     /// or the standard ones plus those with the prefix; the others are listed in the
     /// profile, not decoded. Namespaced names (`user:mask`) are kept whole; `…:indices`
     /// attributes belong to their primvar.
+    /// Primvar names shaders under `prim` read: primvar readers' `varname`,
+    /// `geompropvalue`'s `geomprop`.
+    fn shader_primvars(&self, prim: &Prim, out: &mut HashSet<String>) {
+        if type_of(prim) == "Shader" {
+            for input in ["inputs:varname", "inputs:geomprop"] {
+                if let Some(n) = self.token_of(prim, input) {
+                    out.insert(n.strip_prefix("primvars:").unwrap_or(&n).to_string());
+                }
+            }
+        }
+        for c in prim.children().unwrap_or_default() {
+            self.shader_primvars(&c, out);
+        }
+    }
+
     fn curve_primvars(&self, prim: &Prim, skip: &[&str]) -> Vec<rs::Primvar> {
         let t = std::time::Instant::now();
         let standard = |n: &str| crate::curves::CURVE_ST_NAMES.contains(&n) || n == "displayColor" || n == "displayOpacity";
@@ -777,7 +806,9 @@ impl<'s> Translator<'s> {
             }
             let wanted = match &self.curve_primvars {
                 None => true,
-                Some(prefix) => standard(name) || (!prefix.is_empty() && name.starts_with(prefix.as_str())),
+                Some(prefix) => {
+                    standard(name) || (!prefix.is_empty() && name.starts_with(prefix.as_str())) || self.read_by_shaders.contains(name)
+                }
             };
             if wanted {
                 if let Some(pv) = self.primvar(prim, full, name) {

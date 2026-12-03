@@ -165,6 +165,7 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
         let ok = match name.as_str() {
             "rray:samplesPerPixel" => num(v).map(|x| s.spp = (x as u32).max(1)).is_some(),
             "rray:maxBounces" => num(v).map(|x| s.max_bounces = x.max(0.0) as u32).is_some(),
+            "rray:hairBounces" => num(v).map(|x| s.hair_bounces = x.max(0.0) as u32).is_some(),
             "rray:pathRegularization" => num(v).map(|x| s.regularize = x != 0.0).is_some(),
             "rray:transmissiveShadows" => num(v).map(|x| s.transmissive_shadows = x != 0.0).is_some(),
             "rray:indirectClamp" => num(v).map(|x| s.clamp = x.max(0.0) as f32).is_some(),
@@ -174,7 +175,7 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
             "rray:bucketSize" => num(v).map(|x| s.bucket_size = (x as u32).clamp(4, 512)).is_some(),
             "rray:threads" => num(v).map(|x| s.threads = x.max(0.0) as u32).is_some(),
             // Read at load (`stage::load`): known, nothing to set here
-            "rray:subdivMax" | "rray:curves" => true,
+            "rray:subdivMax" | "rray:curves" | "rray:curvePrimvars" => true,
             "rray:lightSamples" => num(v).map(|x| s.light_samples = (x as u32).max(1)).is_some(),
             "rray:envLightSamples" => num(v).map(|x| s.ibl_samples = (x as u32).max(1)).is_some(),
             "rray:defaultLight" => num(v).map(|x| s.default_light = x != 0.0).is_some(),

@@ -77,6 +77,10 @@ pub struct Surface {
     /// A triangle with vertex normals: light above its smooth normal counts,
     /// leaving from the lifted point (the shadow terminator)
     pub smooth: bool,
+    /// Curves: how far along the whole curve, root 0 → tip 1, and the
+    /// curve's index (`u32::MAX` off curves)
+    pub strand_v: f32,
+    pub strand: u32,
 }
 
 /// Bottom-level acceleration structure: indexed geometry stored once in local
@@ -638,6 +642,11 @@ impl Blas {
             let (n, ng, tangent) = seg.surface(u, v, d);
             // uv: the authored st if present, else (along the whole curve root → tip, across the fibre)
             let part = pr.part as usize;
+            let along = {
+                let [vstart, nseg] = self.curve_table[pr.v[2] as usize];
+                let s = (pr.v[1] - vstart) / self.part_basis[part].step();
+                (s as f32 + u) / nseg.max(1) as f32
+            };
             let uv = match self.part_st.get(part).copied().unwrap_or(0) {
                 1 => self.curve_st_curve[pr.v[2] as usize],
                 2 => {
@@ -645,11 +654,7 @@ impl Blas {
                     let win = pr.v[1] as usize;
                     eval_window2(basis, &self.curve_st_vertex[win..win + basis.window() as usize], u)
                 }
-                _ => {
-                    let [vstart, nseg] = self.curve_table[pr.v[2] as usize];
-                    let s = (pr.v[1] - vstart) / self.part_basis[part].step();
-                    [(s as f32 + u) / nseg.max(1) as f32, v]
-                }
+                _ => [along, v],
             };
             return Surface {
                 n,
@@ -665,6 +670,8 @@ impl Blas {
                 curve: true,
                 lift: V3::zeros(),
                 smooth: false,
+                strand_v: along,
+                strand: pr.v[2],
             };
         }
         if pr.v[0] == SPHERE {
@@ -687,6 +694,8 @@ impl Blas {
                 curve: false,
                 lift: V3::zeros(),
                 smooth: false,
+                strand_v: 0.0,
+                strand: u32::MAX,
             };
         }
         let [i0, i1, i2] = pr.v;
@@ -745,7 +754,7 @@ impl Blas {
             }
             (st, if world_area > 0.0 { (det.abs() / world_area).sqrt() } else { 0.0 })
         };
-        Surface { n, ng, tangent, bitangent, dpdu, dpdv, dpdb: [e1, e2], dndb, uv, uv_density, curve: false, lift, smooth: !self.normals.is_empty() }
+        Surface { n, ng, tangent, bitangent, dpdu, dpdv, dpdb: [e1, e2], dndb, uv, uv_density, curve: false, lift, smooth: !self.normals.is_empty(), strand_v: 0.0, strand: u32::MAX }
     }
 
     /// (geometry bytes, BVH node bytes)

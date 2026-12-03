@@ -54,6 +54,7 @@ Options use single-dash style (`--long` also works; `_` and `-` are interchangea
 | `-frame n` | USD time code. Default: the frame number in the output name (`name.1001.exr`), else the stage start |
 | `-size W H` / `-res d` | resolution (default: RenderSettings `resolution`, else 1280 720) / resolution divisor |
 | `-spp n` / `-max-depth n` | samples per pixel (16) / path depth (4) |
+| `-hair-depth n` | bounces off hair, apart from the path depth (10) |
 | `-sampler zsobol\|zsobol4d\|random` / `-legacy-rr` | sample generator / previous Russian roulette (for comparisons) |
 | `-filter box\|mitchell` / `-filter-width w` | pixel reconstruction filter (default box 1 px; mitchell 4 px) |
 | `-clamp v` / `-path-regularisation` | indirect firefly clamp (default 20, 0 = off) / turn path regularization on (soft caustics) |

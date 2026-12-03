@@ -31,6 +31,10 @@ impl<'a> Tracer<'a> {
     pub(super) fn trace_path(&self, primary: &Ray<f32, 3>, diff: Option<RayDiff>, ps: &mut PathSampler, stats: &mut Stats, mut aov: Option<&mut AovSample>) -> (V3, f32) {
         let mut parts: Option<[V3; 7]> = None;
         let max_depth = self.s.max_bounces;
+        // Bounces off hair count apart, up to their own limit: light goes
+        // deep into a groom (light hair most)
+        let max_hair = self.s.hair_bounces;
+        let mut hair_depth = 0u32;
         let n_env = self.s.ibl_samples.max(1);
         let mut ray = Ray::new(primary.origin, primary.direction);
         let mut throughput = V3::repeat(1.0);
@@ -176,6 +180,7 @@ impl<'a> Tracer<'a> {
             Self::adapt_normal(&mut h, &-ray.direction);
             let mut state = State::new(h.P, h.N, -ray.direction, h.front);
             state.walk = self.s.subsurface_walk;
+            let on_hair = h.curve;
             if h.curve {
                 // A hair lobe's frame: the fibre, its ribbon's facing normal, h
                 state.fibre = Some((h.tangent, h.Ng, 2.0 * h.bv - 1.0));
@@ -251,7 +256,8 @@ impl<'a> Tracer<'a> {
             // Last vertex: still sample the BSDF and trace that ray, so light sampling's
             // MIS partner (BSDF sampling) contributes; without it the MIS-weighted light
             // samples here would be missing their other half (energy loss + noise)
-            if path.depth >= max_depth {
+            let surface_depth = path.depth - hair_depth;
+            if if on_hair { hair_depth >= max_hair } else { surface_depth >= max_depth } {
                 terminal = true;
             }
 
@@ -357,6 +363,9 @@ impl<'a> Tracer<'a> {
                 }
             }
             path.bounce(sample.lobe, sample.specular);
+            if on_hair {
+                hair_depth += 1;
+            }
 
             // Russian roulette (not needed for the final, emission-only ray)
             if !terminal {

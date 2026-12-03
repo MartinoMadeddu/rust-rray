@@ -65,7 +65,7 @@ impl<'s> Ctx<'s> {
             return (Material::default(), None);
         };
         let id = shader.id.clone();
-        if id == "ND_surface" || id == "ND_surface_unlit" {
+        if id == "ND_surface" || id == "ND_surface_unlit" || id == "ND_rray_hair" {
             let mut g = UsdGraph::default();
             self.graph_node_scene(&mut g, &nodes, shader);
             let base = self.base_dir.clone();

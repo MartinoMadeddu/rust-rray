@@ -101,6 +101,10 @@ pub struct Context {
     pub geometry_id: u32,
     pub part_id: u32,
     pub primitive_id: u32,
+    /// Curves: along the whole curve (root 0 → tip 1), and a random number
+    /// 0–1 per curve, the same every frame
+    pub strand_v: f32,
+    pub strand_random: f32,
 }
 
 /// Which optional hit data a program reads (so the renderer only computes that).
@@ -237,6 +241,9 @@ pub enum Geom {
     GeometryId,
     PartId,
     PrimitiveId,
+    /// Curves: root 0 → tip 1; a random 0–1 per curve (0 off curves)
+    StrandV,
+    StrandRandom,
 }
 
 /// MaterialX `artistic_ior` (Gulbrandsen 2014): reflectivity and edge colour →
@@ -678,6 +685,8 @@ impl Program {
                         Geom::GeometryId => [ctx.geometry_id as f32; 3],
                         Geom::PartId => [ctx.part_id as f32; 3],
                         Geom::PrimitiveId => [ctx.primitive_id as f32; 3],
+                        Geom::StrandV => [ctx.strand_v; 3],
+                        Geom::StrandRandom => [ctx.strand_random; 3],
                     };
                     r[dst as usize] = [v[0], v[1], v[2], 0.0];
                 }

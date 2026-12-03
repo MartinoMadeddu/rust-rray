@@ -38,6 +38,10 @@ fn program_context(sp: &ShadingPoint, needs: Needs) -> Context {
         dpdv: v(&sp.dPdv),
         ..Context::default()
     };
+    if sp.strand != u32::MAX {
+        c.strand_v = sp.strand_v;
+        c.strand_random = strand_random(sp.strand, sp.geometry);
+    }
     if needs.object_space {
         let w2o = &sp.world_to_object;
         // Normals go back through the inverse-transpose: (object→world)ᵀ
@@ -59,6 +63,16 @@ fn program_context(sp: &ShadingPoint, needs: Needs) -> Context {
         c.primitive_id = sp.primitive;
     }
     c
+}
+
+/// A random number 0–1 for curve `strand` of geometry `geometry`: the same
+/// every frame while the curves keep their order.
+pub fn strand_random(strand: u32, geometry: u32) -> f32 {
+    // PCG hash (Jarzynski & Olano 2020)
+    let mut x = strand.wrapping_mul(747_796_405).wrapping_add(geometry.wrapping_mul(2_891_336_453)).wrapping_add(1);
+    x = ((x >> ((x >> 28) + 4)) ^ x).wrapping_mul(277_803_737);
+    x = (x >> 22) ^ x;
+    (x >> 8) as f32 / (1u32 << 24) as f32
 }
 
 /// Output name that overrides the shading normal (OpenPBR `geometry_normal`).

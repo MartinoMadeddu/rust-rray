@@ -190,6 +190,8 @@ fn builtin_geomprop(name: &str) -> Option<Geom> {
         "rray:geometry_id" => Geom::GeometryId,
         "rray:part_id" => Geom::PartId,
         "rray:primitive_id" => Geom::PrimitiveId,
+        "rray:strandV" => Geom::StrandV,
+        "rray:strandRandom" => Geom::StrandRandom,
         _ => return None,
     })
 }
@@ -499,6 +501,10 @@ impl<'a> Compiler<'a> {
                 Surface { bsdf: None, emission, opacity }
             }
             other => {
+                // A surface made by a library graph (`rray_hair`): its `surface`
+                if let Some(s) = self.compound_surface(scope, node) {
+                    return s;
+                }
                 *self.unsupported.entry(format!("{other} (surface)")).or_default() += 1;
                 Surface::default()
             }
@@ -1365,9 +1371,35 @@ impl<'a> Compiler<'a> {
         Some(read)
     }
 
+    /// A surface shader node implemented by a library graph ending in a
+    /// `surface` node: that node, its graph's inputs the node's.
+    fn compound_surface(&mut self, scope: &Scope, node: &Node) -> Option<Surface> {
+        let inner = self.compound_scope(scope, node)?.ok()?;
+        let graph = inner.graph;
+        let src = graph.outputs.get("out").or_else(|| graph.outputs.values().next())?;
+        let Input::Node { node: name, .. } = src else { return None };
+        let n = graph.nodes.get(name)?;
+        Some(self.surface(&inner, name, n))
+    }
+
     /// Inline a compound node from its library implementation graph.
     /// `None` = no implementation available; `Some(v)` = inlined (v may be `None`).
     fn compound(&mut self, scope: &Scope, node: &Node, output: Option<&str>) -> Option<Option<Val>> {
+        let inner = match self.compound_scope(scope, node)? {
+            Ok(s) => s,
+            Err(()) => return Some(None),
+        };
+        let graph = inner.graph;
+        let out_name = output.filter(|o| graph.outputs.contains_key(*o)).map(str::to_string).or_else(|| {
+            if graph.outputs.contains_key("out") { Some("out".to_string()) } else { graph.outputs.keys().next().cloned() }
+        })?;
+        let src = graph.outputs.get(&out_name)?.clone();
+        Some(self.input(&inner, &src))
+    }
+
+    /// The scope of a compound node's library graph, its interface the node's
+    /// inputs. `None`: no implementation; `Err`: a connected input failed.
+    fn compound_scope(&mut self, scope: &Scope, node: &Node) -> Option<Result<Scope<'a>, ()>> {
         let lib = self.lib?;
         let (def, graph) = lib.implementation(node)?;
         let mut iface = HashMap::new();
@@ -1386,7 +1418,7 @@ impl<'a> Compiler<'a> {
             let v = match node.inputs.get(name) {
                 Some(i) => match self.input(scope, i) {
                     Some(v) => Some(v),
-                    None if matches!(i, Input::Node { .. }) => return Some(None),
+                    None if matches!(i, Input::Node { .. }) => return Some(Err(())),
                     None => None,
                 },
                 None => None,
@@ -1400,11 +1432,7 @@ impl<'a> Compiler<'a> {
         }
         let inner = Scope { id: self.next_scope, graph, iface, iface_str };
         self.next_scope += 1;
-        let out_name = output.filter(|o| graph.outputs.contains_key(*o)).map(str::to_string).or_else(|| {
-            if graph.outputs.contains_key("out") { Some("out".to_string()) } else { graph.outputs.keys().next().cloned() }
-        })?;
-        let src = graph.outputs.get(&out_name)?.clone();
-        Some(self.input(&inner, &src))
+        Some(Ok(inner))
     }
 }
 
@@ -1445,6 +1473,32 @@ mod tests {
         };
         c.program.run(&ctx, &NoTex, |_, x| v = x);
         v
+    }
+
+    #[test]
+    fn rray_hair_compiles_from_its_library_graph() {
+        let dir = crate::Library::locate().expect("the bundled libraries");
+        let lib = crate::Library::load_dir(&dir);
+        let doc = Document::parse(
+            r#"<materialx version="1.39">
+              <rray_hair name="hair" type="surfaceshader">
+                <input name="melanin" type="float" value="0.6" />
+                <input name="diffuse_weight" type="float" value="0.3" />
+                <input name="white_hair" type="float" value="0.1" />
+              </rray_hair>
+              <surfacematerial name="M" type="material">
+                <input name="surfaceshader" type="surfaceshader" nodename="hair" />
+              </surfacematerial>
+            </materialx>"#,
+        )
+        .expect("parses");
+        let c = compile_surface(&doc.root, "hair", Some(&lib), &|f: &str| f.to_string());
+        assert!(c.unsupported.is_empty(), "{:?}", c.unsupported);
+        let s = c.program.surface.expect("a surface");
+        match s.bsdf {
+            Some(rray_shade::Closure::Mix { .. }) => {}
+            other => panic!("strand and matte mixed: {other:?}"),
+        }
     }
 
     #[test]

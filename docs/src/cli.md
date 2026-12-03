@@ -44,6 +44,7 @@ cargo install --path apps/rray
 |---|---|---|
 | `-spp n` | Samples per pixel. | `16` |
 | `-max-depth n` | Maximum path depth (bounces). | `4` |
+| `-hair-depth n` | Bounces off hair (curves), counted apart from `-max-depth`. | `10` |
 | `-sampler name` | `zsobol4d` (joint 4D stratification per bounce and light sample), `zsobol` (Z-ordered Sobol, 2D pairs) or `random`. See [Sampling](rendering.md#sampling). | `zsobol4d` |
 | `-legacy-rr` | Previous Russian roulette, for comparisons. | off |
 | `-transmit-shadow 0\|1` | Transmissive shadows: shadow rays pass through glass and cut-outs, tinted, refraction ignored. `0` = they stop at every surface. See [Transmissive shadows](rendering.md#transmissive-shadows). | `1` |
@@ -78,7 +79,7 @@ cargo install --path apps/rray
 |---|---|---|
 | `-subd-max n` | Cap on per-mesh subdivision levels; `0` never subdivides. Only meshes that author `subdivisionScheme` catmullClark / loop are subdivided, each at its authored or adaptive level (see [Subdivision level](usd.md#subdivision-level)). `-subd-level` is accepted as an alias. | `3` |
 | `-max-triangles m` | Memory guard in millions of *stored* primitives (triangles + curve segments, each prototype once); `0` = unlimited. | `0` |
-| `-curve-primvars P` | Curve / points primvars to read besides the standard ones (widths, normals, st / uv, displayColor / displayOpacity): those named `P…`, or `all` | `user:` |
+| `-curve-primvars P` | Curve / points primvars to read besides the standard ones (widths, normals, st / uv, displayColor / displayOpacity) and those the scene's shaders read by name: those named `P…`, or `all` | `user:` |
 | `-no-curves` | Skip BasisCurves (hair, fur, grass) at import. | off |
 | `-no-dome` | Ignore the stage's DomeLight. | off |
 | `-dome-rotate deg` | Extra rotation of the DomeLight around the up axis. | `0` |
@@ -165,7 +166,7 @@ See [Rendering and output](rendering.md#ray-counters) for what the counters mean
 
 A stage's RenderSettings apply to `rray` renders: its resolution and camera, and rray's own
 `rray:*` attributes (as written by the GUI's *Export layer…*): `samplesPerPixel` (`-spp`),
-`maxBounces` (`-max-depth`), `pathRegularization` (`-path-regularisation`),
+`maxBounces` (`-max-depth`), `hairBounces` (`-hair-depth`), `pathRegularization` (`-path-regularisation`),
 `transmissiveShadows` (`-transmit-shadow`), `indirectClamp` (`-clamp`), `sampler`
 (`-sampler`), `pixelFilter` (`-filter`), `filterWidth` (`-filter-width`), `lightSamples`,
 `envLightSamples`. A flag given on the command line wins over the stage's value; with `-info`,

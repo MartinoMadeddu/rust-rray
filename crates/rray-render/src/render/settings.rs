@@ -29,6 +29,9 @@ pub struct RenderSettings {
     pub mode: RenderMode,
     pub spp: u32,
     pub max_bounces: u32,
+    /// Bounces off hair (curves), counted apart from `max_bounces`
+    /// (`rray:hairBounces`)
+    pub hair_bounces: u32,
     /// Motion blur: each camera path gets a time within the shutter (camera and,
     /// later, objects move during it). Off = an instant, bit-identical to before
     pub motion_blur: bool,
@@ -155,6 +158,7 @@ impl Default for RenderSettings {
             mode: RenderMode::Shaded,
             spp: 16,
             max_bounces: 4,
+            hair_bounces: 10,
             motion_blur: false,
             allow_motion_blur: true,
             depth_of_field: true,

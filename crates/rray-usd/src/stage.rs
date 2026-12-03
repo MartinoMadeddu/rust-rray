@@ -29,6 +29,13 @@ pub fn load(path: &Path, mut opts: UsdOptions) -> Result<UsdImport, String> {
     if let Some(v) = stage_setting(&stage, "rray:curves") {
         opts.import_curves = v != 0.0;
     }
+    // Curve attributes: "used" (the standard ones, `user:…` and those
+    // shaders read) or "all"
+    match stage_token(&stage, "rray:curvePrimvars").as_deref() {
+        Some("all") => opts.curve_primvars = None,
+        Some("used") if opts.curve_primvars.is_none() => opts.curve_primvars = Some(crate::to_scene::CURVE_PRIMVAR_PREFIX.to_string()),
+        _ => {}
+    }
     let t_open = t0.elapsed();
 
     let mut warnings: Vec<String> = stage
@@ -676,6 +683,13 @@ fn stage_setting(stage: &Stage, name: &str) -> Option<f64> {
     let path = stage.stage_metadata("renderSettingsPrimPath").ok().flatten().and_then(|v| tok(&v))?;
     let prim = stage.prim(path.as_str()).ok()?;
     prim.attribute(name).get::<Value>().ok().flatten().and_then(scalar)
+}
+
+/// A token or string on the stage's render settings prim, lower case.
+fn stage_token(stage: &Stage, name: &str) -> Option<String> {
+    let path = stage.stage_metadata("renderSettingsPrimPath").ok().flatten().and_then(|v| tok(&v))?;
+    let prim = stage.prim(path.as_str()).ok()?;
+    prim.attribute(name).get::<Value>().ok().flatten().and_then(|v| tok(&v)).map(|s| s.to_ascii_lowercase())
 }
 
 fn shutter_from_stage(stage: &Stage, hint: Option<&str>) -> (f64, f64) {

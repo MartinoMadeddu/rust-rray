@@ -238,8 +238,11 @@ GUI and `rray` apply them (see [Render settings from the stage](cli.md#render-se
 Also `textureFootprint` (pixels, 1), `textureCache` (the tile cache's budget in MB, 2048),
 `bucketSize` (32) and `threads` (0, every core: for the
 application's pool), and two read at load, as they decide what is built: `subdivMax` (the
-subdivision cap, 3; 0 never subdivides) and `curves` (off: BasisCurves skipped). On the stage
-they win over the options given (the `-subd-max` and `-no-curves` flags too).
+subdivision cap, 3; 0 never subdivides), `curves` (off: BasisCurves skipped) and
+`curvePrimvars` (`used`: the standard ones, `user:…` and those the scene's shaders read by
+name; `all`). On the stage they win over the options given (the `-subd-max`, `-no-curves`
+and `-curve-primvars` flags too). `hairBounces` (10) limits bounces off hair, counted apart
+from `maxBounces`.
 
 ## Time samples and motion blur
 

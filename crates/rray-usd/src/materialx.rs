@@ -88,7 +88,7 @@ impl<'s> Ctx<'s> {
             return None;
         };
         // Closure surfaces (pbrlib BSDF graphs): compile the closure tree
-        if matches!(shader.category.as_str(), "surface" | "surface_unlit") {
+        if matches!(shader.category.as_str(), "surface" | "surface_unlit" | "rray_hair") {
             let doc_ref = doc.clone();
             let resolve = move |f: &str| doc_ref.resolve_file(f);
             let network = self.compile_closures(&doc.root, &shader.name, &resolve);

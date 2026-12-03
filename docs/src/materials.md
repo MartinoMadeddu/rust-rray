@@ -178,6 +178,7 @@ evaluated and sampled.
 | `subsurface_bsdf` | Random walk (`radius`, `anisotropy`), as OpenPBR's subsurface; a diffuse lobe of its colour with the walk off or from inside |
 | `chiang_hair_bsdf` | Hair (Chiang 2016, as pbrt): R, TT, TRT and a residual lobe, cuticle tilt, absorption; on curves the fibre's frame and offset across it come from the hit. Roughness per lobe is (longitudinal variance, azimuthal scale), as `chiang_hair_roughness` gives |
 | `chiang_hair_roughness`, `chiang_hair_absorption_from_color`, `deon_hair_absorption_from_melanin` | Their formulas (Chiang 2016, d'Eon 2011) |
+| `rray_hair` | Rray Hair (below): a library graph of the nodes above |
 | `layer(top, base)` | The base is attenuated by the top's directional albedo at the view direction (albedo scaling) |
 | `mix(fg, bg, mix)`, `add`, `multiply` | Weighted combinations of whole BSDFs |
 | `surface` | `bsdf`, `edf` (`uniform_edf`) as emission, `opacity` as cutout |
@@ -190,6 +191,22 @@ and path regularization applies to their microfacet lobes like it does for OpenP
 
 `open_pbr_surface`, `standard_surface` and `UsdPreviewSurface` keep using the OpenPBR model
 above.
+
+### Rray Hair
+
+`rray_hair` (`libraries/bxdf/rray_hair.mtlx`) is hair and fur in the way of 3Delight's hair
+shader: one physical strand (Chiang 2016) and paths through the groom do the look, with few
+controls. Colour: Melanin, Melanin Redness, and a Dye (weight and colour). Look: Specular
+Color (the primary highlight: white is physical), Roughness Along and Around, Synthetic
+Fiber (no melanin, no cuticle tilt, smoother). Diffuse: a matte layer by weight (dirt,
+dust, stylised looks). Variation per strand: Melanin, Roughness, Dye Hue, White Hair.
+
+It is a nodegraph of standard MaterialX nodes, so it renders wherever that file is
+loaded. Per strand it reads two values Rray gives curves, through `geompropvalue`:
+`rray:strandV` (root 0 → tip 1) and `rray:strandRandom` (0–1 per curve, the same every
+frame while the curves keep their order). Elsewhere they read their defaults, no variation.
+
+Bounces off hair are counted apart, up to `hairBounces` (10): light hair needs many.
 
 **Bump maps:** MaterialX `bump` (a height, its `scale`, the `normal` to bump) gives a world
 normal for `normal` inputs; `heighttonormal` gives a tangent-space normal for a `normalmap`. The

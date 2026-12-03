@@ -6,6 +6,26 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.22] - 2026-12-03
+
+### Added
+
+- Rray Hair (`rray_hair`): hair and fur in the way of 3Delight's hair
+  shader, as a MaterialX library graph on the Chiang hair BSDF. Melanin or
+  dye colour, a specular colour, two roughnesses, synthetic fibre, a matte
+  layer (dirt), variation per strand. Surfaces made by a library graph
+  (ending in `surface`) now compile.
+- `rray:strandV` and `rray:strandRandom`: on curves, root 0 → tip 1 and a
+  random number per curve, read through `geompropvalue`.
+- Hair bounces: bounces off curves counted apart, up to
+  `RenderSettings::hair_bounces` (10; `rray:hairBounces`, `-hair-depth`).
+- `rray:curvePrimvars` (`used` / `all`), read at load.
+
+### Changed
+
+- Curves also keep the primvars the scene's shaders read by name (primvar
+  readers, `geompropvalue`), not only standard and `user:` ones.
+
 ## [0.3.21] - 2026-12-03
 
 ### Added
