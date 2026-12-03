@@ -6,6 +6,13 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.23] - 2026-12-03
+
+### Fixed
+
+- IPR: a shader input set for the first time (its default until then) is
+  applied live; it loaded the whole scene again.
+
 ## [0.3.22] - 2026-12-03
 
 ### Added

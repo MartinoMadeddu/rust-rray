@@ -339,8 +339,10 @@ impl Session {
                                 if let Some(node) = mat.nodes.iter_mut().find(|n| n.path.as_str() == path) {
                                     for (name, v) in values {
                                         let name = name.strip_prefix("inputs:").unwrap_or(name);
-                                        if let Some(i) = node.inputs.iter_mut().find(|i| i.name == name) {
-                                            i.value = v.shader_value();
+                                        match node.inputs.iter_mut().find(|i| i.name == name) {
+                                            Some(i) => i.value = v.shader_value(),
+                                            // Set for the first time (was its default)
+                                            None => node.inputs.push(rs::ShaderInput { name: name.to_string(), value: v.shader_value(), color_space: None }),
                                         }
                                     }
                                 }
@@ -581,13 +583,14 @@ fn shader_material(sc: &rs::Scene, path: &str) -> Option<String> {
 }
 
 /// Whether every one of `values` sets an input the node at `path` has as a
-/// value (a connection changed, or a new input, loads again).
+/// value, or has not set yet (a connection changed loads again).
 fn shader_takes(sc: &rs::Scene, material: &str, path: &str, values: &[(String, LiveValue)]) -> bool {
     let Some(rs::PrimKind::Material(m)) = rs::Path::new(material).ok().and_then(|p| sc.get(&p)).map(|q| &q.kind) else { return false };
     let Some(node) = m.nodes.iter().find(|n| n.path.as_str() == path) else { return false };
+    // Not a connected input (a new one, set for the first time, is added)
     values.iter().all(|(name, _)| {
         let name = name.strip_prefix("inputs:").unwrap_or(name);
-        node.inputs.iter().any(|i| i.name == name && !matches!(i.value, rs::ShaderValue::Connection { .. }))
+        !node.inputs.iter().any(|i| i.name == name && matches!(i.value, rs::ShaderValue::Connection { .. }))
     })
 }
 
