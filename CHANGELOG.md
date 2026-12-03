@@ -6,6 +6,16 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.20] - 2026-12-03
+
+### Added
+
+- RenderSettings read `rray:textureFootprint`, `rray:bucketSize` and
+  `rray:threads` (`RenderSettings::threads`, 0 = every core, for an
+  application's pool), and at load `rray:subdivMax` and `rray:curves`
+  (over the options given). The flags `-texture-footprint`, `-bucket`,
+  `-threads`, `-subd-max` and `-no-curves` match them.
+
 ## [0.3.19] - 2026-12-03
 
 ### Fixed

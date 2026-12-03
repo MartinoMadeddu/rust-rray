@@ -132,6 +132,9 @@ pub struct RenderSettings {
     pub sampler: SamplerKind,
     /// Bucket size in pixels (final renders)
     pub bucket_size: u32,
+    /// Threads to render on; 0 = every core. Applications build their pool
+    /// with it (`rray:threads`).
+    pub threads: u32,
     /// The order buckets render in
     pub bucket_order: BucketOrder,
 }
@@ -192,6 +195,7 @@ impl Default for RenderSettings {
             heatmap_max: 64,
             sampler: SamplerKind::ZSobol4D,
             bucket_size: 32,
+            threads: 0,
             bucket_order: BucketOrder::Spiral,
         }
     }

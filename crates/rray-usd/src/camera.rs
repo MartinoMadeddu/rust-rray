@@ -115,6 +115,11 @@ pub const RRAY_SETTINGS: &[(&str, &str)] = &[
     ("rray:depthOfField", "-dof"),
     ("rray:subsurfaceWalk", "-sss-walk"),
     ("rray:progressive", "-progressive"),
+    ("rray:textureFootprint", "-texture-footprint"),
+    ("rray:bucketSize", "-bucket"),
+    ("rray:threads", "-threads"),
+    ("rray:subdivMax", "-subd-max"),
+    ("rray:curves", "-no-curves"),
 ];
 
 /// Sampler token as written in RenderSettings.
@@ -163,6 +168,11 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
             "rray:transmissiveShadows" => num(v).map(|x| s.transmissive_shadows = x != 0.0).is_some(),
             "rray:indirectClamp" => num(v).map(|x| s.clamp = x.max(0.0) as f32).is_some(),
             "rray:filterWidth" => num(v).map(|x| s.filter_width = x.max(0.0) as f32).is_some(),
+            "rray:textureFootprint" => num(v).map(|x| s.texture_footprint = (x as f32).max(0.01)).is_some(),
+            "rray:bucketSize" => num(v).map(|x| s.bucket_size = (x as u32).clamp(4, 512)).is_some(),
+            "rray:threads" => num(v).map(|x| s.threads = x.max(0.0) as u32).is_some(),
+            // Read at load (`stage::load`): known, nothing to set here
+            "rray:subdivMax" | "rray:curves" => true,
             "rray:lightSamples" => num(v).map(|x| s.light_samples = (x as u32).max(1)).is_some(),
             "rray:envLightSamples" => num(v).map(|x| s.ibl_samples = (x as u32).max(1)).is_some(),
             "rray:defaultLight" => num(v).map(|x| s.default_light = x != 0.0).is_some(),

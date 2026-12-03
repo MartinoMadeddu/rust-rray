@@ -15,12 +15,20 @@ thread_local! {
     static PARKED: std::cell::RefCell<Vec<Stage>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-pub fn load(path: &Path, opts: UsdOptions) -> Result<UsdImport, String> {
+pub fn load(path: &Path, mut opts: UsdOptions) -> Result<UsdImport, String> {
     let t0 = Instant::now();
     let release = opts.release;
     let opts_keep_scene = opts.keep_scene;
     let path_str = path.to_str().ok_or("USD path is not valid UTF-8")?;
     let stage = Stage::open(path_str).map_err(|e| format!("Failed to open stage: {e}"))?;
+    // Settings on the RenderSettings prim that decide what is built, over the
+    // options given: the subdivision cap, the curves.
+    if let Some(v) = stage_setting(&stage, "rray:subdivMax") {
+        opts.subdiv_max_level = v.max(0.0) as u32;
+    }
+    if let Some(v) = stage_setting(&stage, "rray:curves") {
+        opts.import_curves = v != 0.0;
+    }
     let t_open = t0.elapsed();
 
     let mut warnings: Vec<String> = stage
@@ -663,6 +671,13 @@ impl<'s> Ctx<'s> {
 /// RenderSettings point at, else the stage's camera when it has only one. (0, 0)
 /// when none is set, or the RenderSettings turn motion blur off
 /// (`disableMotionBlur`, or rray's own `rray:motionBlur` = 0).
+/// A number on the stage's RenderSettings prim (`renderSettingsPrimPath`).
+fn stage_setting(stage: &Stage, name: &str) -> Option<f64> {
+    let path = stage.stage_metadata("renderSettingsPrimPath").ok().flatten().and_then(|v| tok(&v))?;
+    let prim = stage.prim(path.as_str()).ok()?;
+    prim.attribute(name).get::<Value>().ok().flatten().and_then(scalar)
+}
+
 fn shutter_from_stage(stage: &Stage, hint: Option<&str>) -> (f64, f64) {
     let settings = stage
         .stage_metadata("renderSettingsPrimPath")
