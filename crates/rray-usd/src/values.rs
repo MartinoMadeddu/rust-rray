@@ -14,6 +14,7 @@ pub(crate) fn tok(v: &Value) -> Option<String> {
     }
 }
 
+/// A number: a float, double, int, bool, or the first of an array of them.
 pub(crate) fn scalar(v: Value) -> Option<f64> {
     match v {
         Value::Float(f) => Some(f as f64),
@@ -23,6 +24,12 @@ pub(crate) fn scalar(v: Value) -> Option<f64> {
         Value::Uint(u) => Some(u as f64),
         Value::Bool(b) => Some(if b { 1.0 } else { 0.0 }),
         Value::Vec4f(p) => Some(p.x as f64),
+        // A constant primvar written as an array of one (as Imago writes its
+        // per-prim values): its first.
+        Value::FloatVec(a) => a.first().map(|f| *f as f64),
+        Value::DoubleVec(a) => a.first().copied(),
+        Value::IntVec(a) => a.first().map(|i| *i as f64),
+        Value::BoolVec(a) => a.first().map(|b| if *b { 1.0 } else { 0.0 }),
         other => match other.coerce_to_kind(ValueKind::Double) {
             Ok(Value::Double(d)) => Some(d),
             _ => None,

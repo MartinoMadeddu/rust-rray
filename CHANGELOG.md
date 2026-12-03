@@ -6,6 +6,15 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.19] - 2026-12-03
+
+### Fixed
+
+- Per-prim values written as a constant primvar array of one (as Imago
+  writes them: `float[] primvars:rray:subdivPixels = [2]`) were not read:
+  `subdivPixels`, `subdivLevel`, `opaque` and every other number Rray reads
+  now take an array's first value.
+
 ## [0.3.18] - 2026-12-03
 
 ### Changed
