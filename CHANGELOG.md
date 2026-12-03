@@ -6,6 +6,13 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.21] - 2026-12-03
+
+### Added
+
+- RenderSettings read `rray:textureCache`: the texture tile cache's budget
+  in MB (2048), as `-texture-cache`.
+
 ## [0.3.20] - 2026-12-03
 
 ### Added

@@ -235,7 +235,8 @@ first camera on the stage.
 RenderSettings can also carry rray's own settings as `rray:*` attributes (`samplesPerPixel`,
 `maxBounces`, `sampler`, `pixelFilter`, …), as written by the GUI's *Export layer…*; both the
 GUI and `rray` apply them (see [Render settings from the stage](cli.md#render-settings-from-the-stage)).
-Also `textureFootprint` (pixels, 1), `bucketSize` (32) and `threads` (0, every core: for the
+Also `textureFootprint` (pixels, 1), `textureCache` (the tile cache's budget in MB, 2048),
+`bucketSize` (32) and `threads` (0, every core: for the
 application's pool), and two read at load, as they decide what is built: `subdivMax` (the
 subdivision cap, 3; 0 never subdivides) and `curves` (off: BasisCurves skipped). On the stage
 they win over the options given (the `-subd-max` and `-no-curves` flags too).

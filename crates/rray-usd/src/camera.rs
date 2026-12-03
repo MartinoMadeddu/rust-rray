@@ -116,6 +116,7 @@ pub const RRAY_SETTINGS: &[(&str, &str)] = &[
     ("rray:subsurfaceWalk", "-sss-walk"),
     ("rray:progressive", "-progressive"),
     ("rray:textureFootprint", "-texture-footprint"),
+    ("rray:textureCache", "-texture-cache"),
     ("rray:bucketSize", "-bucket"),
     ("rray:threads", "-threads"),
     ("rray:subdivMax", "-subd-max"),
@@ -169,6 +170,7 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
             "rray:indirectClamp" => num(v).map(|x| s.clamp = x.max(0.0) as f32).is_some(),
             "rray:filterWidth" => num(v).map(|x| s.filter_width = x.max(0.0) as f32).is_some(),
             "rray:textureFootprint" => num(v).map(|x| s.texture_footprint = (x as f32).max(0.01)).is_some(),
+            "rray:textureCache" => num(v).map(|x| s.texture_cache_mb = x.max(16.0) as usize).is_some(),
             "rray:bucketSize" => num(v).map(|x| s.bucket_size = (x as u32).clamp(4, 512)).is_some(),
             "rray:threads" => num(v).map(|x| s.threads = x.max(0.0) as u32).is_some(),
             // Read at load (`stage::load`): known, nothing to set here
