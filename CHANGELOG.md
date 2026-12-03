@@ -6,6 +6,18 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.18] - 2026-12-03
+
+### Changed
+
+- Raster-space subdivision is per prim: `primvars:rray:subdivPixels`
+  (0 = off), inherited by the prims below. `rray:subdivPixels` on the
+  RenderSettings is now a global override, over every prim's own (0, the
+  default, leaves them).
+- The subdivision level (`primvars:rray:subdivLevel`, Arnold's
+  `subdiv_iterations`) is inherited from a group too, not read on the mesh
+  only.
+
 ## [0.3.17] - 2026-12-02
 
 ### Added

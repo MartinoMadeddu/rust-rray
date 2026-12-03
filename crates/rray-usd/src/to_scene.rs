@@ -589,6 +589,14 @@ impl<'s> Translator<'s> {
             .iter()
             .find_map(|n| self.value(prim, n).and_then(scalar))
             .map(|v| v != 0.0);
+        p.subdiv_level = ["primvars:rray:subdivLevel", "rray:subdivLevel", "primvars:arnold:subdiv_iterations"]
+            .iter()
+            .find_map(|n| self.value(prim, n).and_then(scalar))
+            .map(|v| v.max(0.0).round() as u32);
+        p.subdiv_pixels = ["primvars:rray:subdivPixels", "rray:subdivPixels"]
+            .iter()
+            .find_map(|n| self.value(prim, n).and_then(scalar))
+            .map(|v| v.max(0.0) as f32);
         self.scene.insert(p);
         if descend {
             for c in prim.children().unwrap_or_default() {

@@ -68,8 +68,10 @@ Each tagged mesh gets its own level. There is no scene-wide level:
 3. **Capped** by **USD: max subdivision level** (GUI) / `-subd-max` (CLI), default 3. The cap
    guards memory; 0 disables subdivision entirely, e.g. for fast layout work.
 
-**In raster space** instead: `rray:subdivPixels` on the RenderSettings (a float, 0 = off) sets
-each tagged mesh's level so its faces are about that many pixels across, seen from the dicing
+**In raster space** instead: `primvars:rray:subdivPixels` on a prim (a float, 0 = off; inherited
+by the prims below, as the level is) sets each tagged mesh's level so its faces are about that
+many pixels across; `rray:subdivPixels` on the RenderSettings (0 = off) is a global override, over
+every prim's own. Both are seen from the dicing
 camera: `rray:dicingCamera` (a camera's path), else the view the application gives
 (`SessionOptions::dicing_view`: Imago's Viewer, in its IPR), else the render camera, else the
 stage's only camera. It takes the place of the

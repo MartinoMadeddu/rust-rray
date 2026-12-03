@@ -293,6 +293,12 @@ impl<'s> Ctx<'s> {
         if let Some(o) = prim.opaque {
             inh.opaque = Some(o);
         }
+        if let Some(l) = prim.subdiv_level {
+            inh.subdiv_level = Some(l);
+        }
+        if let Some(px) = prim.subdiv_pixels {
+            inh.subdiv_pixels = Some(px);
+        }
 
         // Native instancing: the prototype's subtree is translated once
         if let rs::PrimKind::Instance { prototype } = &prim.kind {
@@ -407,9 +413,17 @@ impl<'s> Ctx<'s> {
         if let Some(mat) = inh.material.clone() {
             input.displace = self.displacement(&mat);
         }
-        // Raster-space dicing: the level from the mesh's size on screen
+        // A level from above (a group's) when the mesh has none of its own
+        if input.scheme.as_deref().is_some_and(|s| s != "none") && input.authored_level.is_none() {
+            input.authored_level = inh.subdiv_level;
+        }
+        // Raster-space dicing: the level from the mesh's size on screen, at
+        // the global override's face size, else the prim's (its own or
+        // inherited); 0 is off
         if let Some(d) = self.dicing(t) {
-            input.raster_level = Some(d.level(&input.points, world, input.counts.len()));
+            if let Some(px) = d.global.or(inh.subdiv_pixels.map(f64::from)).filter(|p| *p > 0.0) {
+                input.raster_level = Some(d.level(&input.points, world, input.counts.len(), px));
+            }
         }
         let keys: Vec<String> = m.subsets.iter().filter_map(|s| s.material_binding.as_ref().filter(|_| !s.faces.is_empty())).map(|mat| self.material_key(mat.as_str())).collect();
         for (s, k) in input.subsets.iter_mut().zip(keys) {

@@ -93,6 +93,10 @@ struct Inherit {
     material: Option<String>,
     /// Shadow opacity override (`primvars:rray:opaque`), inherited like a primvar
     opaque: Option<bool>,
+    /// Subdivision level and raster-space face size (pixels), inherited like
+    /// primvars
+    subdiv_level: Option<u32>,
+    subdiv_pixels: Option<f32>,
 }
 
 /// Geometry tagged with a material key. `key == None` inside a prototype means

@@ -411,6 +411,12 @@ pub struct Prim {
     pub material_binding: Option<Path>,
     /// Shadow opacity override (`primvars:rray:opaque`); `None` = inherited / setting
     pub opaque: Option<bool>,
+    /// Subdivision level (`primvars:rray:subdivLevel`, or Arnold's
+    /// `subdiv_iterations`), inherited like a primvar
+    pub subdiv_level: Option<u32>,
+    /// Raster-space subdivision, the face size in pixels
+    /// (`primvars:rray:subdivPixels`, 0 = off), inherited like a primvar
+    pub subdiv_pixels: Option<f32>,
     /// Primvars of prims whose kind has no list of its own (gprims: `displayColor`, …)
     pub primvars: Vec<Primvar>,
 }
@@ -427,6 +433,8 @@ impl Prim {
             purpose: Purpose::Default,
             material_binding: None,
             opaque: None,
+            subdiv_level: None,
+            subdiv_pixels: None,
             primvars: Vec::new(),
         }
     }

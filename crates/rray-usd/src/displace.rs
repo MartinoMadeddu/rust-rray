@@ -38,8 +38,9 @@ pub(crate) struct Dicing {
     eye: [f64; 3],
     /// Pixels a unit spans at distance one
     scale: f64,
-    /// Target face size in pixels
-    pixels: f64,
+    /// The global override's face size in pixels (`rray:subdivPixels` on the
+    /// RenderSettings, above 0), over every prim's own
+    pub global: Option<f64>,
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -175,7 +176,7 @@ impl Displace {
 impl Dicing {
     /// A subdivision level for a mesh of `faces` faces whose points, placed in
     /// the world by `world`, are `points`: its faces about `pixels` across.
-    pub(crate) fn level(&self, points: &[[f32; 3]], world: &M4, faces: usize) -> u32 {
+    pub(crate) fn level(&self, points: &[[f32; 3]], world: &M4, faces: usize, pixels: f64) -> u32 {
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
         for p in points {
             let q = xf_point(world, *p);
@@ -194,10 +195,10 @@ impl Dicing {
         let near = (d - r).max(r * 0.25).max(1e-6);
         let across_px = 2.0 * r * self.scale / near;
         let face_px = across_px / (faces.max(1) as f64).sqrt();
-        if face_px <= self.pixels {
+        if face_px <= pixels {
             return 0;
         }
-        ((face_px / self.pixels).log2().ceil() as u32).min(MAX_RASTER_LEVEL)
+        ((face_px / pixels).log2().ceil() as u32).min(MAX_RASTER_LEVEL)
     }
 }
 
@@ -242,8 +243,8 @@ impl Ctx<'_> {
         Some(Displace { net, vector, amount, scale })
     }
 
-    /// The view meshes are diced for, found once: `None` with raster-space
-    /// dicing off.
+    /// The view meshes are diced for, and the global override, found once:
+    /// `None` with no view (no camera, none given).
     pub(crate) fn dicing(&mut self, t: f64) -> Option<Dicing> {
         if let Some(d) = self.dicing {
             return d;
@@ -264,25 +265,26 @@ impl Ctx<'_> {
             .as_deref()
             .and_then(|p| rs::Path::new(p).ok())
             .and_then(|p| settings(&p))
-            .or_else(|| sc.traverse(&rs::Path::root()).iter().find_map(settings))?;
-        let get = |name: &str| r.attributes.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
-        let pixels = match get("rray:subdivPixels") {
-            Some(rs::ShaderValue::Float(f)) => f as f64,
-            Some(rs::ShaderValue::Int(i)) => i as f64,
-            _ => 0.0,
+            .or_else(|| sc.traverse(&rs::Path::root()).iter().find_map(settings));
+        let get = |name: &str| {
+            r.as_ref()
+                .and_then(|r| r.attributes.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()))
         };
-        if pixels <= 0.0 {
-            return None;
+        let global = match get("rray:subdivPixels") {
+            Some(rs::ShaderValue::Float(f)) => Some(f as f64),
+            Some(rs::ShaderValue::Int(i)) => Some(i as f64),
+            _ => None,
         }
+        .filter(|p| *p > 0.0);
         let named = match get("rray:dicingCamera") {
             Some(rs::ShaderValue::String(s) | rs::ShaderValue::Asset(s)) if !s.trim().is_empty() => rs::Path::new(s.trim()).ok(),
             _ => None,
         };
         // No camera named: the view given (a viewer's), else the render camera
         if let (None, Some(v)) = (&named, self.dicing_view) {
-            return Some(Dicing { eye: v.eye, scale: v.pixels_per_unit, pixels });
+            return Some(Dicing { eye: v.eye, scale: v.pixels_per_unit, global });
         }
-        let cam = named.or(r.camera.clone()).or_else(|| {
+        let cam = named.or_else(|| r.as_ref().and_then(|r| r.camera.clone())).or_else(|| {
             let cams: Vec<rs::Path> = sc
                 .traverse(&rs::Path::root())
                 .into_iter()
@@ -295,9 +297,9 @@ impl Ctx<'_> {
         };
         let world = self.root * crate::from_scene::m4_from(&sc.world_xform_at(&cam, t));
         let eye = xf_point(&world, [0.0; 3]);
-        let width = r.resolution.map_or(1920.0, |res| res[0] as f64);
+        let width = r.as_ref().and_then(|r| r.resolution).map_or(1920.0, |res| res[0] as f64);
         let focal = c.focal_length.at(t).unwrap_or(50.0) as f64;
         let scale = width * focal / c.horizontal_aperture.max(1e-6);
-        Some(Dicing { eye: [eye.x as f64, eye.y as f64, eye.z as f64], scale, pixels })
+        Some(Dicing { eye: [eye.x as f64, eye.y as f64, eye.z as f64], scale, global })
     }
 }
