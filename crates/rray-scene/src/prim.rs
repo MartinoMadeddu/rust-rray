@@ -422,8 +422,6 @@ pub struct Prim {
     /// render settings'
     pub soft_hair: Option<bool>,
     pub far_hair: Option<bool>,
-    /// Hair Samples for this prim's curves (`primvars:rray:hairSamples`)
-    pub hair_samples: Option<u32>,
     /// Primvars of prims whose kind has no list of its own (gprims: `displayColor`, …)
     pub primvars: Vec<Primvar>,
 }
@@ -444,7 +442,6 @@ impl Prim {
             subdiv_pixels: None,
             soft_hair: None,
             far_hair: None,
-            hair_samples: None,
             primvars: Vec::new(),
         }
     }

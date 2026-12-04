@@ -6,6 +6,15 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.31] - 2026-12-04
+
+### Removed
+
+- Hair Samples (`rray:hairSamples`, `-hair-samples`, per prim): more light
+  samples on camera-seen hair didn't clean grooms at equal time, nor did
+  splitting the whole path there (tried, not kept): a camera sample costs
+  about as much and also moves where on the strand it lands.
+
 ## [0.3.30] - 2026-12-04
 
 ### Changed

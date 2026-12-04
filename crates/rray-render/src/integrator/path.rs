@@ -64,8 +64,7 @@ impl<'a> Tracer<'a> {
         // reach it by BSDF sampling either
         let mut prev_link: u16 = 0;
         let n_ls = self.s.light_samples.max(1);
-        // The light samples (environment, local) the previous vertex took:
-        // more on hair the camera sees (Hair Samples)
+        // The light samples (environment, local) the previous vertex took
         let mut prev_counts = (n_env, n_ls);
         // Past the last shading vertex: this ray only collects what it sees directly
         // (environment, area lights, emission), completing the MIS of the previous
@@ -239,13 +238,7 @@ impl<'a> Tracer<'a> {
                     None => mat.transmission_weight > 0.0,
                 };
             let skip_nee = self.transmissive_shadows && path.non_specular && hit_transmits && self.shadow_transmits(&h);
-            // Hair the camera sees: Hair Samples times the light samples
-            let counts = if on_hair && path.depth == 0 {
-                let k = h.hair.samples.unwrap_or(self.s.hair_samples).max(1);
-                ((n_env * k).min(24), (n_ls * k).min(32))
-            } else {
-                (n_env, n_ls)
-            };
+            let counts = (n_env, n_ls);
             if !skip_nee {
                 // The first surface's light sampling, split by lobe exactly
                 let split = path.depth == 0 && aov.is_some();

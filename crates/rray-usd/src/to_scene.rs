@@ -614,10 +614,6 @@ impl<'s> Translator<'s> {
         let flag = |names: [&str; 2]| names.iter().find_map(|n| self.value(prim, n).and_then(scalar)).map(|v| v != 0.0);
         p.soft_hair = flag(["primvars:rray:softHair", "rray:softHair"]);
         p.far_hair = flag(["primvars:rray:farHair", "rray:farHair"]);
-        p.hair_samples = ["primvars:rray:hairSamples", "rray:hairSamples"]
-            .iter()
-            .find_map(|n| self.value(prim, n).and_then(scalar))
-            .map(|v| v.clamp(1.0, 64.0) as u32);
         self.scene.insert(p);
         if descend {
             for c in prim.children().unwrap_or_default() {

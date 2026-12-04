@@ -37,7 +37,6 @@ Options:
     -adaptive t             Adaptive sampling (on, 0.02): a pixel stops once its noise is under t
                             of its brightness (0.05 quicker); -spp is the most. 0: off.
     -adaptive-min n         Samples every pixel takes first (default 12).
-    -hair-samples n         Light samples on hair the camera sees, times the usual (default 1).
     -far-hair 0|1           Hair averaged across each fibre (default 1): far less noise for
                             strands thinner than a pixel; 0 for close-ups of thick strands.
     -sampler name           zsobol4d (default; joint 4D stratification per bounce and light
@@ -130,7 +129,6 @@ struct Args {
     hair_depth: u32,
     soft_hair: bool,
     far_hair: bool,
-    hair_samples: u32,
     adaptive: Option<f32>,
     adaptive_min: u32,
     sampler: SamplerKind,
@@ -182,7 +180,6 @@ fn parse_args() -> Result<Option<Args>, String> {
         hair_depth: 10,
         soft_hair: true,
         far_hair: true,
-        hair_samples: 1,
         adaptive: None,
         adaptive_min: 12,
         sampler: SamplerKind::ZSobol4D,
@@ -257,7 +254,6 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-hair-depth" => a.hair_depth = num(value(&mut it, "-hair-depth")?, "-hair-depth")?,
             "-adaptive" => a.adaptive = Some(num(value(&mut it, "-adaptive")?, "-adaptive")?),
             "-adaptive-min" => a.adaptive_min = num(value(&mut it, "-adaptive-min")?, "-adaptive-min")?,
-            "-hair-samples" => a.hair_samples = num(value(&mut it, "-hair-samples")?, "-hair-samples")?,
             "-far-hair" => a.far_hair = num::<u32>(value(&mut it, "-far-hair")?, "-far-hair")? != 0,
             "-soft-hair" => a.soft_hair = num::<u32>(value(&mut it, "-soft-hair")?, "-soft-hair")? != 0,
             "-sampler" => {
@@ -525,7 +521,6 @@ fn main() -> ExitCode {
         hair_bounces: args.hair_depth,
         soft_hair: args.soft_hair,
         far_hair: args.far_hair,
-        hair_samples: args.hair_samples,
         adaptive: args.adaptive.is_none_or(|t| t > 0.0),
         adaptive_threshold: args.adaptive.filter(|t| *t > 0.0).unwrap_or(0.02),
         adaptive_min: args.adaptive_min,

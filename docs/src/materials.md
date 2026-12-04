@@ -228,11 +228,6 @@ darker than the near-field one; which is closer is not yet known. Off for close-
 thick strands. Per prim: `primvars:rray:softHair` and `primvars:rray:farHair` (bool,
 inherited like primvars) win over the settings for that prim's curves.
 
-**Hair Samples** (`hairSamples`, 1; per prim `primvars:rray:hairSamples`): on hair the
-camera sees, the light samples (environment and local) are taken that many times over,
-up to 24 environment and 32 local in all. It cleans the lighting of the hair; it doesn't
-split the bounces (light through the groom keeps its noise).
-
 **Bump maps:** MaterialX `bump` (a height, its `scale`, the `normal` to bump) gives a world
 normal for `normal` inputs; `heighttonormal` gives a tangent-space normal for a `normalmap`. The
 height is in scene units along the normal; its gradient comes from running the material again

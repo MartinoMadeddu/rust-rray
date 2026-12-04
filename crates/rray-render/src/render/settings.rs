@@ -39,9 +39,6 @@ pub struct RenderSettings {
     /// narrower than a pixel, far less noise; off for close-ups of thick
     /// strands, where where a ray lands across one shows
     pub far_hair: bool,
-    /// Light samples on hair the camera sees, times the usual
-    /// (`rray:hairSamples`; up to 24 environment and 32 local in all)
-    pub hair_samples: u32,
     /// Adaptive sampling (`rray:adaptive`): a pixel stops once the standard
     /// error of its luminance is under `adaptive_threshold` of its
     /// brightness, after `adaptive_min` samples; `spp` is the most
@@ -191,7 +188,6 @@ impl Default for RenderSettings {
             hair_bounces: 10,
             soft_hair: true,
             far_hair: true,
-            hair_samples: 1,
             adaptive: true,
             adaptive_threshold: 0.02,
             adaptive_min: 12,

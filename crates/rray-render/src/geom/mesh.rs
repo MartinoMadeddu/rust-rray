@@ -78,8 +78,6 @@ pub struct HairPrim {
     pub soft: Option<bool>,
     /// Far Field (`primvars:rray:farHair`)
     pub far: Option<bool>,
-    /// Hair Samples (`primvars:rray:hairSamples`)
-    pub samples: Option<u32>,
 }
 
 /// Indexed geometry of one *part* (one prim + material) before it goes into a BLAS.
@@ -264,7 +262,6 @@ impl Part {
         }
         self.hair.soft = self.hair.soft.or(o.hair.soft);
         self.hair.far = self.hair.far.or(o.hair.far);
-        self.hair.samples = self.hair.samples.or(o.hair.samples);
         if !self.primvars.is_empty() || !o.primvars.is_empty() {
             let mut names: Vec<(String, u8)> = Vec::new();
             for p in self.primvars.iter().chain(o.primvars.iter()) {
