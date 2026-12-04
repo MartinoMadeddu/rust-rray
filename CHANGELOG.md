@@ -6,6 +6,15 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.28] - 2026-12-04
+
+### Fixed
+
+- The MaterialX libraries are bundled into the build (`Library::bundled`),
+  used when no `libraries` folder is found: a build made on another
+  machine (a release, an app embedding Rray) had none, so library nodes
+  such as `rray_hair` were unsupported (rendered as a plain grey).
+
 ## [0.3.27] - 2026-12-04
 
 ### Added

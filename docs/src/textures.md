@@ -178,9 +178,9 @@ compiled.
 ### MaterialX libraries
 
 Compound-node expansion needs MaterialX's standard library definitions (`stdlib`, `pbrlib`, …,
-Apache-2.0). Copy MaterialX's `libraries` folder into `crates/rray-mtlx/libraries`, or point
-the `RRAY_MTLX_LIBRARIES` environment variable at one. Without them, native nodes still work
-with built-in defaults, and the import notes say that libraries weren't found.
+Apache-2.0), with Rray's own (`rray_hair`), in `crates/rray-mtlx/libraries`. They are bundled
+into the build too, so a binary run on another machine has them. `RRAY_MTLX_LIBRARIES`
+points at another folder; the source's folder, when there, comes before the bundled copy.
 
 ### `.mtlx` documents
 

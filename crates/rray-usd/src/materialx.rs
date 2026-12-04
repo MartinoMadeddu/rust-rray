@@ -19,11 +19,14 @@ pub(crate) struct UsdGraph {
     pub(crate) visited: HashSet<String>,
 }
 
-/// MaterialX's node libraries, loaded once (from `RRAY_MTLX_LIBRARIES` or the
-/// `rray-mtlx/libraries` folder). `None` if no library directory exists.
+/// MaterialX's node libraries, loaded once: from `RRAY_MTLX_LIBRARIES` or the
+/// `rray-mtlx/libraries` folder, else the copy bundled into the build.
 pub(crate) fn mtlx_library() -> Option<&'static mtlx::Library> {
     static LIB: OnceLock<Option<mtlx::Library>> = OnceLock::new();
-    LIB.get_or_init(|| mtlx::Library::locate().map(|dir| mtlx::Library::load_dir(&dir))).as_ref()
+    // A folder given (`RRAY_MTLX_LIBRARIES`) or the source's, else the copy
+    // bundled at build time (a build from another machine: a release)
+    LIB.get_or_init(|| Some(mtlx::Library::locate().map(|dir| mtlx::Library::load_dir(&dir)).unwrap_or_else(mtlx::Library::bundled)))
+        .as_ref()
 }
 impl<'s> Ctx<'s> {
    /// Compile a converted graph's bindings (OpenPBR parameter name → source).

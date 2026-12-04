@@ -1478,8 +1478,9 @@ mod tests {
 
     #[test]
     fn rray_hair_compiles_from_its_library_graph() {
-        let dir = crate::Library::locate().expect("the bundled libraries");
-        let lib = crate::Library::load_dir(&dir);
+        // As a build run elsewhere has them: bundled
+        let lib = crate::Library::bundled();
+        assert!(lib.errors.is_empty(), "{:?}", lib.errors);
         let doc = Document::parse(
             r#"<materialx version="1.39">
               <rray_hair name="hair" type="surfaceshader">

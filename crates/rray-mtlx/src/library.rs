@@ -43,6 +43,22 @@ impl Library {
         bundled.is_dir().then_some(bundled)
     }
 
+    /// The libraries bundled into the crate when it was built: the same files
+    /// as `libraries/`, there whatever machine runs it.
+    pub fn bundled() -> Library {
+        let mut lib = Library::default();
+        for (name, text) in bundled::BUNDLED {
+            match Document::parse(text) {
+                Ok(doc) => {
+                    lib.files += 1;
+                    lib.add(doc);
+                }
+                Err(e) => lib.errors.push(format!("{name}: {e}")),
+            }
+        }
+        lib
+    }
+
     /// Load every `.mtlx` file under `dir` (recursively).
     pub fn load_dir(dir: &Path) -> Library {
         let mut lib = Library::default();
@@ -118,4 +134,8 @@ impl Library {
     pub fn split_id(id: &str) -> (String, String) {
         split_nodedef(id)
     }
+}
+
+mod bundled {
+    include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
 }
