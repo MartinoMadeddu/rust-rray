@@ -32,6 +32,13 @@ pub struct RenderSettings {
     /// Bounces off hair (curves), counted apart from `max_bounces`
     /// (`rray:hairBounces`)
     pub hair_bounces: u32,
+    /// Hair lobes widened after the first bounce (`rray:softHair`): far
+    /// fewer fireflies in grooms, the camera's view of the hair as sharp
+    pub soft_hair: bool,
+    /// Hair seen averaged across each fibre (`rray:farHair`): for strands
+    /// narrower than a pixel, far less noise; off for close-ups of thick
+    /// strands, where where a ray lands across one shows
+    pub far_hair: bool,
     /// Motion blur: each camera path gets a time within the shutter (camera and,
     /// later, objects move during it). Off = an instant, bit-identical to before
     pub motion_blur: bool,
@@ -159,6 +166,8 @@ impl Default for RenderSettings {
             spp: 16,
             max_bounces: 4,
             hair_bounces: 10,
+            soft_hair: true,
+            far_hair: true,
             motion_blur: false,
             allow_motion_blur: true,
             depth_of_field: true,

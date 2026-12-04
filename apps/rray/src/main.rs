@@ -32,6 +32,10 @@ Options:
     -spp n                  Samples per pixel (default 16).
     -max-depth n            Maximum path depth (default 4).
     -hair-depth n           Bounces off hair, apart from those (default 10).
+    -soft-hair 0|1          Hair lobes widened after the first bounce (default 1): far fewer
+                            fireflies in grooms; the camera's view of the hair stays as sharp.
+    -far-hair 0|1           Hair averaged across each fibre (default 1): far less noise for
+                            strands thinner than a pixel; 0 for close-ups of thick strands.
     -sampler name           zsobol4d (default; joint 4D stratification per bounce and light
                             sample), zsobol or random.
     -transmit-shadow 0|1    Transmissive shadows (default 1): shadow rays pass through glass
@@ -120,6 +124,8 @@ struct Args {
     spp: u32,
     max_depth: u32,
     hair_depth: u32,
+    soft_hair: bool,
+    far_hair: bool,
     sampler: SamplerKind,
     filter: PixelFilter,
     filter_width: f32,
@@ -167,6 +173,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         spp: 16,
         max_depth: 4,
         hair_depth: 10,
+        soft_hair: true,
+        far_hair: true,
         sampler: SamplerKind::ZSobol4D,
         filter: PixelFilter::Box,
         filter_width: 0.0,
@@ -237,6 +245,8 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-spp" | "-pixel-samples" => a.spp = num(value(&mut it, "-spp")?, "-spp")?,
             "-max-depth" => a.max_depth = num(value(&mut it, "-max-depth")?, "-max-depth")?,
             "-hair-depth" => a.hair_depth = num(value(&mut it, "-hair-depth")?, "-hair-depth")?,
+            "-far-hair" => a.far_hair = num::<u32>(value(&mut it, "-far-hair")?, "-far-hair")? != 0,
+            "-soft-hair" => a.soft_hair = num::<u32>(value(&mut it, "-soft-hair")?, "-soft-hair")? != 0,
             "-sampler" => {
                 a.sampler = match value(&mut it, "-sampler")?.to_ascii_lowercase().as_str() {
                     "zsobol" | "z-sobol" => SamplerKind::ZSobol,
@@ -500,6 +510,8 @@ fn main() -> ExitCode {
         spp: args.spp.max(1),
         max_bounces: args.max_depth,
         hair_bounces: args.hair_depth,
+        soft_hair: args.soft_hair,
+        far_hair: args.far_hair,
         sampler: args.sampler,
         filter: args.filter,
         filter_width: args.filter_width.max(0.0),

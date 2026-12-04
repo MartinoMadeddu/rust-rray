@@ -55,6 +55,7 @@ Options use single-dash style (`--long` also works; `_` and `-` are interchangea
 | `-size W H` / `-res d` | resolution (default: RenderSettings `resolution`, else 1280 720) / resolution divisor |
 | `-spp n` / `-max-depth n` | samples per pixel (16) / path depth (4) |
 | `-hair-depth n` | bounces off hair, apart from the path depth (10) |
+| `-soft-hair 0\|1` / `-far-hair 0\|1` | hair widened after the first bounce / averaged across each fibre (both on) |
 | `-sampler zsobol\|zsobol4d\|random` / `-legacy-rr` | sample generator / previous Russian roulette (for comparisons) |
 | `-filter box\|mitchell` / `-filter-width w` | pixel reconstruction filter (default box 1 px; mitchell 4 px) |
 | `-clamp v` / `-path-regularisation` | indirect firefly clamp (default 20, 0 = off) / turn path regularization on (soft caustics) |

@@ -17,10 +17,14 @@ pub struct State {
     pub fibre: Option<(V3, V3, f32)>,
     /// Subsurface by random walk: its part leaves the BSDF for the walk
     pub walk: bool,
+    /// Hair lobes widened (an indirect bounce, `RenderSettings::soft_hair`)
+    pub soft_hair: bool,
+    /// Hair averaged across the fibre (`RenderSettings::far_hair`)
+    pub spread_hair: bool,
 }
 
 impl State {
     pub fn new(p: P3, n: V3, wo: V3, front: bool) -> Self {
-        Self { p, n, wo, front, fibre: None, walk: false }
+        Self { p, n, wo, front, fibre: None, walk: false, soft_hair: false, spread_hair: false }
     }
 }

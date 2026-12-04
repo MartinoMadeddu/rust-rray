@@ -15,6 +15,14 @@ use std::f32::consts::PI;
 const P_MAX: usize = 3;
 const SQRT_PI_OVER_8: f32 = 0.626_657_07;
 
+/// Soft hair (indirect bounces): the least longitudinal variance and
+/// azimuthal scale a lobe keeps, about Roughness Along 0.35 and Around 0.45.
+pub const SOFT_V: f32 = 0.09;
+pub const SOFT_S: f32 = 0.2;
+
+/// Offsets across the fibre a spread hair averages over (far field)
+const NH: usize = 4;
+
 /// MaterialX `chiang_hair_bsdf`'s inputs.
 #[derive(Clone, Copy, Debug)]
 pub struct HairParams {
@@ -37,8 +45,9 @@ pub struct Hair {
     x: V3,
     y: V3,
     z: V3,
-    h: f32,
-    gamma_o: f32,
+    /// Offsets across the fibre: the hit's, or `NH` spread over it (`n_h`)
+    hs: [f32; NH],
+    n_h: usize,
     eta: f32,
     sigma_a: V3,
     v: [f32; P_MAX + 1],
@@ -50,12 +59,22 @@ pub struct Hair {
 
 impl Hair {
     /// At a hit: the fibre's tangent `t` and facing normal `n` (shading-frame
-    /// coordinates), `h` across it.
-    pub fn new(p: &HairParams, t: V3, n: V3, h: f32) -> Option<Hair> {
+    /// coordinates), `h` across it. `spread`: averaged across the whole
+    /// fibre (`NH` offsets stratified from `h`), as a fibre narrower than a
+    /// pixel is seen: far less noise from where on it a sample lands.
+    pub fn new(p: &HairParams, t: V3, n: V3, h: f32, spread: bool) -> Option<Hair> {
         let x = t.try_normalize(1e-8)?;
         let z = (n - x * x.dot(&n)).try_normalize(1e-8)?;
         let y = z.cross(&x);
         let h = h.clamp(-0.999, 0.999);
+        let mut hs = [h; NH];
+        let n_h = if spread { NH } else { 1 };
+        if spread {
+            let u = (h + 1.0) * 0.5;
+            for (k, x) in hs.iter_mut().enumerate() {
+                *x = (2.0 * (k as f32 + u) / NH as f32 - 1.0).clamp(-0.999, 0.999);
+            }
+        }
         let alpha = p.cuticle_angle * PI - PI / 2.0;
         let mut sin2k = [0.0; 3];
         let mut cos2k = [0.0; 3];
@@ -71,8 +90,8 @@ impl Hair {
             x,
             y,
             z,
-            h,
-            gamma_o: h.asin(),
+            hs,
+            n_h,
             eta: p.ior.max(1.0001),
             sigma_a: p.absorption.map(|a| a.max(0.0)),
             v: [v(0), v(1), v(2), v(2)],
@@ -104,36 +123,41 @@ impl Hair {
 
     /// What's shared by eval, pdf and sampling for a view direction (fibre
     /// frame): sinθo, cosθo, φo, γt, and each lobe's attenuation.
-    fn setup(&self, wo: &V3) -> (f32, f32, f32, f32, [V3; P_MAX + 1]) {
+    fn setup(&self, wo: &V3, h: f32) -> (f32, f32, f32, f32, [V3; P_MAX + 1]) {
         let sin_o = wo.x.clamp(-1.0, 1.0);
         let cos_o = safe_sqrt(1.0 - sin_o * sin_o);
         let phi_o = wo.z.atan2(wo.y);
         let sin_t = sin_o / self.eta;
         let cos_t = safe_sqrt(1.0 - sin_t * sin_t);
         let etap = safe_sqrt(self.eta * self.eta - sin_o * sin_o) / cos_o.max(1e-6);
-        let sin_gt = (self.h / etap).clamp(-1.0, 1.0);
+        let sin_gt = (h / etap).clamp(-1.0, 1.0);
         let cos_gt = safe_sqrt(1.0 - sin_gt * sin_gt);
         let gamma_t = sin_gt.asin();
         let tr = (-self.sigma_a * (2.0 * cos_gt / cos_t.max(1e-6))).map(f32::exp);
-        (sin_o, cos_o, phi_o, gamma_t, ap(cos_o, self.eta, self.h, tr))
+        (sin_o, cos_o, phi_o, gamma_t, ap(cos_o, self.eta, h, tr))
     }
 
-    /// f·|cosθi| (Rray's `eval`) by lobe: R, TT, TRT, residual.
+    /// f·|cosθi| (Rray's `eval`) by lobe: R, TT, TRT, residual; averaged
+    /// over the offsets.
     pub fn eval_lobes(&self, wo: &V3, wi: &V3) -> [V3; P_MAX + 1] {
         let (wo, wi) = (self.local(wo), self.local(wi));
-        let (sin_o, cos_o, phi_o, gamma_t, ap) = self.setup(&wo);
-        let sin_i = wi.x.clamp(-1.0, 1.0);
-        let cos_i = safe_sqrt(1.0 - sin_i * sin_i);
-        let phi = wi.z.atan2(wi.y) - phi_o;
         let mut out = [V3::zeros(); P_MAX + 1];
-        for p in 0..P_MAX {
-            let (s_op, c_op) = self.tilted(p, sin_o, cos_o);
-            let m = mp(cos_i, c_op, sin_i, s_op, self.v[p]);
-            let n = np(phi, p, self.s[p], self.gamma_o, gamma_t);
-            out[p] = ap[p].component_mul(&self.tint[p]) * (m * n);
+        let w = 1.0 / self.n_h as f32;
+        for &h in &self.hs[..self.n_h] {
+            let gamma_o = h.asin();
+            let (sin_o, cos_o, phi_o, gamma_t, ap) = self.setup(&wo, h);
+            let sin_i = wi.x.clamp(-1.0, 1.0);
+            let cos_i = safe_sqrt(1.0 - sin_i * sin_i);
+            let phi = wi.z.atan2(wi.y) - phi_o;
+            for p in 0..P_MAX {
+                let (s_op, c_op) = self.tilted(p, sin_o, cos_o);
+                let m = mp(cos_i, c_op, sin_i, s_op, self.v[p]);
+                let n = np(phi, p, self.s[p], gamma_o, gamma_t);
+                out[p] += ap[p].component_mul(&self.tint[p]) * (m * n * w);
+            }
+            let m = mp(cos_i, cos_o, sin_i, sin_o, self.v[P_MAX]);
+            out[P_MAX] += ap[P_MAX].component_mul(&self.tint[P_MAX]) * (m * w / (2.0 * PI));
         }
-        let m = mp(cos_i, cos_o, sin_i, sin_o, self.v[P_MAX]);
-        out[P_MAX] = ap[P_MAX].component_mul(&self.tint[P_MAX]) * (m / (2.0 * PI));
         out
     }
 
@@ -141,9 +165,13 @@ impl Hair {
         self.eval_lobes(wo, wi).iter().fold(V3::zeros(), |a, b| a + b)
     }
 
-    /// Each lobe's chance to be sampled: its attenuation.
-    fn ap_pdf(ap: &[V3; P_MAX + 1]) -> [f32; P_MAX + 1] {
-        let y = ap.map(|a| (a.x + a.y + a.z) / 3.0);
+    /// Each lobe's chance to be sampled: its attenuation, tinted (a dark
+    /// Specular Color samples R less).
+    fn ap_pdf(&self, ap: &[V3; P_MAX + 1]) -> [f32; P_MAX + 1] {
+        let mut y = [0.0; P_MAX + 1];
+        for (k, a) in ap.iter().enumerate() {
+            y[k] = a.component_mul(&self.tint[k]).mean();
+        }
         let sum: f32 = y.iter().sum();
         if sum <= 0.0 {
             return [1.0 / (P_MAX + 1) as f32; P_MAX + 1];
@@ -153,25 +181,34 @@ impl Hair {
 
     pub fn pdf(&self, wo: &V3, wi: &V3) -> f32 {
         let (wo, wi) = (self.local(wo), self.local(wi));
-        let (sin_o, cos_o, phi_o, gamma_t, ap) = self.setup(&wo);
-        let pdf_p = Self::ap_pdf(&ap);
-        let sin_i = wi.x.clamp(-1.0, 1.0);
-        let cos_i = safe_sqrt(1.0 - sin_i * sin_i);
-        let phi = wi.z.atan2(wi.y) - phi_o;
-        let mut pdf = 0.0;
-        for p in 0..P_MAX {
-            let (s_op, c_op) = self.tilted(p, sin_o, cos_o);
-            pdf += mp(cos_i, c_op, sin_i, s_op, self.v[p]) * pdf_p[p] * np(phi, p, self.s[p], self.gamma_o, gamma_t);
+        let mut total = 0.0;
+        for &h in &self.hs[..self.n_h] {
+            let gamma_o = h.asin();
+            let (sin_o, cos_o, phi_o, gamma_t, ap) = self.setup(&wo, h);
+            let pdf_p = self.ap_pdf(&ap);
+            let sin_i = wi.x.clamp(-1.0, 1.0);
+            let cos_i = safe_sqrt(1.0 - sin_i * sin_i);
+            let phi = wi.z.atan2(wi.y) - phi_o;
+            let mut pdf = 0.0;
+            for p in 0..P_MAX {
+                let (s_op, c_op) = self.tilted(p, sin_o, cos_o);
+                pdf += mp(cos_i, c_op, sin_i, s_op, self.v[p]) * pdf_p[p] * np(phi, p, self.s[p], gamma_o, gamma_t);
+            }
+            total += pdf + mp(cos_i, cos_o, sin_i, sin_o, self.v[P_MAX]) * pdf_p[P_MAX] / (2.0 * PI);
         }
-        pdf + mp(cos_i, cos_o, sin_i, sin_o, self.v[P_MAX]) * pdf_p[P_MAX] / (2.0 * PI)
+        total / self.n_h as f32
     }
 
-    /// A direction (shading frame): `u0` picks the lobe and then its
-    /// longitudinal angle with `u1`; `u2` the azimuth.
+    /// A direction (shading frame): `u2` picks the offset, then `u0` the
+    /// lobe and its longitudinal angle with `u1`; `u2` the azimuth.
     pub fn sample(&self, wo: &V3, u0: f32, u1: f32, u2: f32) -> Option<V3> {
         let wo = self.local(wo);
-        let (sin_o, cos_o, phi_o, gamma_t, ap) = self.setup(&wo);
-        let pdf_p = Self::ap_pdf(&ap);
+        let k = ((u2 * self.n_h as f32) as usize).min(self.n_h - 1);
+        let u2 = (u2 * self.n_h as f32 - k as f32).clamp(0.0, 0.99999);
+        let h = self.hs[k];
+        let gamma_o = h.asin();
+        let (sin_o, cos_o, phi_o, gamma_t, ap) = self.setup(&wo, h);
+        let pdf_p = self.ap_pdf(&ap);
         let (mut p, mut u0) = (P_MAX, u0);
         for (k, &q) in pdf_p.iter().enumerate().take(P_MAX) {
             if u0 < q {
@@ -196,7 +233,7 @@ impl Hair {
         let cos_i = safe_sqrt(1.0 - sin_i * sin_i);
         // Azimuthal
         let dphi = if p < P_MAX {
-            phi_of(p, self.gamma_o, gamma_t) + sample_trimmed_logistic(u2, self.s[p], -PI, PI)
+            phi_of(p, gamma_o, gamma_t) + sample_trimmed_logistic(u2, self.s[p], -PI, PI)
         } else {
             2.0 * PI * u2
         };
@@ -207,7 +244,7 @@ impl Hair {
 
     /// A guess of its reflectance, to weigh it among other lobes.
     pub fn albedo(&self) -> f32 {
-        let (_, _, _, _, ap) = self.setup(&V3::new(0.0, 0.0, 1.0));
+        let (_, _, _, _, ap) = self.setup(&V3::new(0.0, 0.0, 1.0), self.hs[0]);
         ap.iter().zip(&self.tint).map(|(a, t)| a.component_mul(t).mean()).sum::<f32>().clamp(0.05, 1.0)
     }
 }
@@ -337,7 +374,35 @@ mod tests {
             cuticle_angle: 0.5,
             absorption: V3::zeros(),
         };
-        Hair::new(&p, V3::x(), V3::z(), 0.3).unwrap()
+        Hair::new(&p, V3::x(), V3::z(), 0.3, false).unwrap()
+    }
+
+    /// Spread over the fibre, a hair is its offsets' average.
+    #[test]
+    fn spread_is_the_average_across_the_fibre() {
+        let p = HairParams {
+            tint: [V3::repeat(1.0); 3],
+            ior: 1.55,
+            roughness: roughness(0.3, 0.3, 0.5, 2.0),
+            cuticle_angle: 0.517,
+            absorption: V3::new(0.4, 0.8, 1.6),
+        };
+        let wo = V3::new(0.3, 0.2, 0.9).normalize();
+        for wi in [V3::new(-0.2, 0.5, 0.6), V3::new(0.1, -0.9, -0.3), V3::new(-0.4, 0.1, -0.8)] {
+            let wi = wi.normalize();
+            let n = 4096;
+            let mut near = V3::zeros();
+            for k in 0..n {
+                let h = -1.0 + 2.0 * (k as f32 + 0.5) / n as f32;
+                near += Hair::new(&p, V3::x(), V3::z(), h, false).unwrap().eval(&wo, &wi) / n as f32;
+            }
+            let mut far = V3::zeros();
+            for k in 0..64 {
+                let h = -1.0 + 2.0 * (k as f32 + 0.5) / 64.0;
+                far += Hair::new(&p, V3::x(), V3::z(), h, true).unwrap().eval(&wo, &wi) / 64.0;
+            }
+            assert!((near - far).norm() < 0.02 * near.norm().max(1e-3), "{near:?} {far:?}");
+        }
     }
 
     /// Without absorption, a fibre scatters all the light that reaches it

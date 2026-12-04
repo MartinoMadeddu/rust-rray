@@ -109,6 +109,10 @@ pub struct Layered {
     pub hair: Option<super::hair::Hair>,
     /// The curve's fibre (tangent, facing normal, h) in this frame
     fibre: Option<(V3, V3, f32)>,
+    /// Hair lobes widened (indirect bounces)
+    soft_hair: bool,
+    /// Hair averaged across the fibre (far field)
+    spread_hair: bool,
     /// Subsurface by random walk (else a diffuse lobe)
     walk: bool,
     /// The subsurface part, for the walk
@@ -184,10 +188,10 @@ impl Layered {
     /// `main` is the shading frame (world ↔ local), used to bring per-lobe
     /// world-space normals into the local frame.
     /// `fibre`: on a curve, its tangent, facing normal (world) and h.
-    pub fn build(surface: &Surface, outs: &[V4], wo: V3, front: bool, regularize: bool, main: &Frame, fibre: Option<(V3, V3, f32)>, walk: bool) -> Layered {
+    pub fn build(surface: &Surface, outs: &[V4], wo: V3, front: bool, regularize: bool, main: &Frame, fibre: Option<(V3, V3, f32)>, walk: bool, soft_hair: bool, spread_hair: bool) -> Layered {
         let empty = Lobe { kind: Kind::Translucent { color: V3::zeros() }, weight: V3::zeros(), prob: 0.0, frame: None, wo, tag: TAG_DIFFUSE };
         let fibre = fibre.map(|(t, n, h)| (main.to_local(&t), main.to_local(&n), h));
-        let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0, in_coat: 0, hair: None, fibre, walk, subsurface: None };
+        let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0, in_coat: 0, hair: None, fibre, walk, soft_hair, spread_hair, subsurface: None };
         if let Some(c) = &surface.bsdf {
             l.flatten(c, outs, V3::repeat(1.0), front, regularize, main);
         }
@@ -273,7 +277,13 @@ impl Layered {
             Closure::ChiangHair { weight, tint_r, tint_tt, tint_trt, ior, roughness_r, roughness_tt, roughness_trt, cuticle_angle, absorption } => {
                 // On a surface (no fibre): along the frame's x, across the middle
                 let (t, n, h) = self.fibre.unwrap_or((V3::x(), V3::z(), 0.0));
-                let r2 = |i: u16| [g(i)[0], g(i)[1]];
+                // Widened on indirect bounces: light through a groom found by
+                // narrow lobes alone makes fireflies (as path regularization)
+                let soft = self.soft_hair;
+                let r2 = |i: u16| {
+                    let [v, s] = [g(i)[0], g(i)[1]];
+                    if soft { [v.max(super::hair::SOFT_V), s.max(super::hair::SOFT_S)] } else { [v, s] }
+                };
                 let p = super::hair::HairParams {
                     tint: [v3(g(*tint_r)), v3(g(*tint_tt)), v3(g(*tint_trt))].map(|c| c.map(|x| x.max(0.0))),
                     ior: g(*ior)[0],
@@ -282,7 +292,7 @@ impl Layered {
                     absorption: v3(g(*absorption)),
                 };
                 if self.hair.is_none() {
-                    self.hair = super::hair::Hair::new(&p, t, n, h);
+                    self.hair = super::hair::Hair::new(&p, t, n, h, self.spread_hair);
                 }
                 if self.hair.is_some() {
                     self.push(Kind::Hair, w * scalar(*weight), None, TAG_SPECULAR);

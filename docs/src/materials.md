@@ -208,6 +208,16 @@ frame while the curves keep their order). Elsewhere they read their defaults, no
 
 Bounces off hair are counted apart, up to `hairBounces` (10): light hair needs many.
 
+**Hair noise.** Two settings, both on: `softHair` widens hair lobes after the first
+bounce (variance at least 0.09, azimuthal scale 0.2), so light through a groom isn't found
+by narrow lobes alone (fireflies); the camera's view keeps them as they are. `farHair`
+averages each hit across the whole fibre (4 stratified offsets, sampled as their mixture):
+a strand thinner than a pixel is seen as that average, so where on it a sample lands no
+longer makes noise. Measured on a 12,000-strand blonde test (160×120, 16 spp, against 512):
+error 0.153 → 0.068, fireflies 19 → 0, 26 % more time. The far-field image is about 5 %
+darker than the near-field one; which is closer is not yet known. Off for close-ups of
+thick strands.
+
 **Bump maps:** MaterialX `bump` (a height, its `scale`, the `normal` to bump) gives a world
 normal for `normal` inputs; `heighttonormal` gives a tangent-space normal for a `normalmap`. The
 height is in scene units along the normal; its gradient comes from running the material again

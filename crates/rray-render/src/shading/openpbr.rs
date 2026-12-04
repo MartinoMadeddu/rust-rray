@@ -378,7 +378,7 @@ impl OpenPbrBsdf {
             wo.z = 1e-4;
             wo = wo.normalize();
         }
-        let layered = Layered::build(surface, outs, wo, s.front, regularize, &frame, s.fibre, s.walk);
+        let layered = Layered::build(surface, outs, wo, s.front, regularize, &frame, s.fibre, s.walk, s.soft_hair, s.spread_hair);
         let emission = surface
             .emission
             .and_then(|e| outs.get(e as usize))

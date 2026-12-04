@@ -180,6 +180,8 @@ impl<'a> Tracer<'a> {
             Self::adapt_normal(&mut h, &-ray.direction);
             let mut state = State::new(h.P, h.N, -ray.direction, h.front);
             state.walk = self.s.subsurface_walk;
+            state.soft_hair = self.s.soft_hair && path.depth >= 1;
+            state.spread_hair = self.s.far_hair;
             let on_hair = h.curve;
             if h.curve {
                 // A hair lobe's frame: the fibre, its ribbon's facing normal, h

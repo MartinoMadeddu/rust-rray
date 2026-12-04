@@ -6,6 +6,21 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.24] - 2026-12-03
+
+### Added
+
+- Hair noise: `RenderSettings::soft_hair` (`rray:softHair`, `-soft-hair`,
+  on) widens hair lobes after the first bounce; `far_hair` (`rray:farHair`,
+  `-far-hair`, on) averages hair across each fibre. On a test groom at
+  16 spp: error less than half, no fireflies, 26 % more time; the
+  far-field image about 5 % darker.
+
+### Fixed
+
+- Hair picks its lobes by their tinted attenuation (a dark Specular Color
+  sampled R as if white).
+
 ## [0.3.23] - 2026-12-03
 
 ### Fixed
