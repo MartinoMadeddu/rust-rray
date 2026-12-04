@@ -97,6 +97,9 @@ pub struct Part {
     /// blocks shadow rays, `Some(false)` = transmissive shadows even when the global
     /// setting is off, `None` = the global setting decides
     pub shadow_opaque: Option<bool>,
+    /// Curves: Soft Bounces and Far Field for this prim (`None` = the render
+    /// settings')
+    pub hair: [Option<bool>; 2],
     /// Deforming geometry (motion blur): vertex positions / normals at later times
     /// across the shutter; `positions` / `normals` are the first key (time 0)
     pub motion: Option<PartMotion>,
@@ -247,6 +250,11 @@ impl Part {
         // become per-vertex (a side lacking the primvar contributes zeros)
         if self.shadow_opaque.is_none() {
             self.shadow_opaque = o.shadow_opaque;
+        }
+        for (a, b) in self.hair.iter_mut().zip(o.hair) {
+            if a.is_none() {
+                *a = b;
+            }
         }
         if !self.primvars.is_empty() || !o.primvars.is_empty() {
             let mut names: Vec<(String, u8)> = Vec::new();

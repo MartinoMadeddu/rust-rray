@@ -216,7 +216,8 @@ a strand thinner than a pixel is seen as that average, so where on it a sample l
 longer makes noise. Measured on a 12,000-strand blonde test (160×120, 16 spp, against 512):
 error 0.153 → 0.068, fireflies 19 → 0, 26 % more time. The far-field image is about 5 %
 darker than the near-field one; which is closer is not yet known. Off for close-ups of
-thick strands.
+thick strands. Per prim: `primvars:rray:softHair` and `primvars:rray:farHair` (bool,
+inherited like primvars) win over the settings for that prim's curves.
 
 **Bump maps:** MaterialX `bump` (a height, its `scale`, the `normal` to bump) gives a world
 normal for `normal` inputs; `heighttonormal` gives a tangent-space normal for a `normalmap`. The

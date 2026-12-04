@@ -611,6 +611,9 @@ impl<'s> Translator<'s> {
             .iter()
             .find_map(|n| self.value(prim, n).and_then(scalar))
             .map(|v| v.max(0.0) as f32);
+        let flag = |names: [&str; 2]| names.iter().find_map(|n| self.value(prim, n).and_then(scalar)).map(|v| v != 0.0);
+        p.soft_hair = flag(["primvars:rray:softHair", "rray:softHair"]);
+        p.far_hair = flag(["primvars:rray:farHair", "rray:farHair"]);
         self.scene.insert(p);
         if descend {
             for c in prim.children().unwrap_or_default() {

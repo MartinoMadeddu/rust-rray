@@ -417,6 +417,11 @@ pub struct Prim {
     /// Raster-space subdivision, the face size in pixels
     /// (`primvars:rray:subdivPixels`, 0 = off), inherited like a primvar
     pub subdiv_pixels: Option<f32>,
+    /// Hair noise settings for this prim's curves (`primvars:rray:softHair`,
+    /// `primvars:rray:farHair`), inherited like primvars; `None` = the
+    /// render settings'
+    pub soft_hair: Option<bool>,
+    pub far_hair: Option<bool>,
     /// Primvars of prims whose kind has no list of its own (gprims: `displayColor`, …)
     pub primvars: Vec<Primvar>,
 }
@@ -435,6 +440,8 @@ impl Prim {
             opaque: None,
             subdiv_level: None,
             subdiv_pixels: None,
+            soft_hair: None,
+            far_hair: None,
             primvars: Vec::new(),
         }
     }

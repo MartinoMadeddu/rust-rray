@@ -6,6 +6,14 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.25] - 2026-12-04
+
+### Added
+
+- Soft Bounces and Far Field per prim: `primvars:rray:softHair` and
+  `primvars:rray:farHair` (inherited like primvars) win over the render
+  settings for that prim's curves.
+
 ## [0.3.24] - 2026-12-03
 
 ### Added

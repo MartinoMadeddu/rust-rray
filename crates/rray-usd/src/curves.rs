@@ -245,7 +245,7 @@ impl<'s> Ctx<'s> {
                 }
             });
         }
-        let mut part = Part { curve_basis: basis, shadow_opaque: inh.opaque, ..Part::default() };
+        let mut part = Part { curve_basis: basis, shadow_opaque: inh.opaque, hair: inh.hair, ..Part::default() };
         part.curves = lays.iter().map(|l| [l.out as u32, l.nseg]).collect();
         let st_curve: Vec<[f32; 2]> = if st_per_curve {
             lays.iter().map(|l| if st_rate == Rate::Uniform { st_vals[l.ci] } else { st_vals[0] }).collect()

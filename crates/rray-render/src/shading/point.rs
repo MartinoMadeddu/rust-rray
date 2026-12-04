@@ -82,6 +82,8 @@ pub struct ShadingPoint {
     /// (`u32::MAX` off curves), for `rray:strandV` / `rray:strandRandom`
     pub strand_v: f32,
     pub strand: u32,
+    /// Curves: Soft Bounces and Far Field set on the prim (`None` = settings)
+    pub hair: [Option<bool>; 2],
     /// UV units per world unit at the hit (texture footprints)
     pub uv_density: f32,
     /// Texture footprint at the hit in UV units (from the ray differentials, else
