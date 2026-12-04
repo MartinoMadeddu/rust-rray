@@ -6,6 +6,19 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.29] - 2026-12-04
+
+### Added
+
+- Adaptive sampling (`RenderSettings::adaptive`, `rray:adaptive`,
+  `-adaptive t`): a pixel stops once the standard error of its luminance
+  is under the threshold of its brightness, after `adaptive_min` samples
+  (16); the samples per pixel are the most. In buckets per pixel, in
+  progressive passes a clean pixel skips the passes after. The camera ray
+  count reports the samples taken.
+- Tests: hair sampling matches its pdf (near and far field); far field is
+  the average across the fibre, also seen square on and lit from behind.
+
 ## [0.3.28] - 2026-12-04
 
 ### Fixed

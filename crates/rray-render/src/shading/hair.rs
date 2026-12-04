@@ -419,9 +419,15 @@ mod tests {
             cuticle_angle: 0.517,
             absorption: V3::new(0.4, 0.8, 1.6),
         };
-        let wo = V3::new(0.3, 0.2, 0.9).normalize();
-        for wi in [V3::new(-0.2, 0.5, 0.6), V3::new(0.1, -0.9, -0.3), V3::new(-0.4, 0.1, -0.8)] {
-            let wi = wi.normalize();
+        for (wo, wi) in [
+            (V3::new(0.3, 0.2, 0.9), V3::new(-0.2, 0.5, 0.6)),
+            (V3::new(0.3, 0.2, 0.9), V3::new(0.1, -0.9, -0.3)),
+            (V3::new(0.3, 0.2, 0.9), V3::new(-0.4, 0.1, -0.8)),
+            // Seen square on, lit from behind (the test groom's sun)
+            (V3::new(0.0, 0.0, 1.0), V3::new(0.342, 0.321, -0.883)),
+            (V3::new(0.0, 0.0, 1.0), V3::new(0.342, -0.321, -0.883)),
+        ] {
+            let (wo, wi) = (wo.normalize(), wi.normalize());
             let n = 4096;
             let mut near = V3::zeros();
             for k in 0..n {
@@ -463,6 +469,51 @@ mod tests {
             }
             let e = sum / n as f64;
             assert!((e - 1.0).abs() < 0.05, "roughness {r}, medulla {m}: {e}");
+        }
+    }
+
+    /// Sampling matches the pdf: E[f/pdf] over sampled directions is ∫f,
+    /// near and spread.
+    #[test]
+    fn sampling_matches_eval() {
+        let p = HairParams {
+            tint: [V3::repeat(1.0); 3],
+            ior: 1.55,
+            roughness: roughness(0.25, 0.3, 0.5, 2.0),
+            cuticle_angle: 0.517,
+            absorption: V3::new(0.2, 0.4, 0.9),
+            medulla: 0.0,
+        };
+        let mut seed = 7u32;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed as f32) / (u32::MAX as f32)
+        };
+        let wo = V3::new(0.2, 0.3, 0.93).normalize();
+        for spread in [false, true] {
+            let n = 400_000;
+            let (mut by_sampling, mut by_sphere) = (0.0f64, 0.0f64);
+            for _ in 0..n {
+                let h = 2.0 * rnd() - 1.0;
+                let hair = Hair::new(&p, V3::x(), V3::z(), h, spread).unwrap();
+                let (a, b, c) = (rnd(), rnd(), rnd());
+                if let Some(wi) = hair.sample(&wo, a, b, c) {
+                    let pdf = hair.pdf(&wo, &wi);
+                    if pdf > 0.0 {
+                        by_sampling += (hair.eval(&wo, &wi).mean() / pdf) as f64;
+                    }
+                }
+                // Uniform on the sphere: pdf 1/4π
+                let z = 2.0 * rnd() - 1.0;
+                let phi = 2.0 * PI * rnd();
+                let r = (1.0 - z * z).max(0.0).sqrt();
+                let wi = V3::new(r * phi.cos(), r * phi.sin(), z);
+                by_sphere += (hair.eval(&wo, &wi).mean() * 4.0 * PI) as f64;
+            }
+            let (a, b) = (by_sampling / n as f64, by_sphere / n as f64);
+            assert!((a - b).abs() < 0.03 * b, "spread {spread}: sampled {a}, sphere {b}");
         }
     }
 }

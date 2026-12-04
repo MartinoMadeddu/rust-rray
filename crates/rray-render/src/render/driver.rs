@@ -40,7 +40,25 @@ pub fn warm_up() {
 /// pass in the same spiral buckets (`progress` counts the passes done; see
 /// [`pass_targets`]).
 /// Per-pixel sums of a progressive render (see `samples` in [`render`]).
-const SUMS: usize = 9;
+const SUMS: usize = 12;
+/// In the sums after the beauty's: the samples' luminance, its square (for
+/// adaptive sampling's noise estimate), and how many samples were taken
+const LUM: usize = 9;
+const LUM2: usize = 10;
+const COUNT: usize = 11;
+
+/// Whether a pixel's sums are clean enough to stop (adaptive sampling): at
+/// least `min` samples, and the standard error of its luminance under
+/// `threshold` of its brightness (floored, so dark pixels end too).
+fn converged(s: &[f32], min: u32, threshold: f32) -> bool {
+    let n = s[COUNT];
+    if n < min.max(2) as f32 {
+        return false;
+    }
+    let mean = s[LUM] / n;
+    let var = ((s[LUM2] / n - mean * mean) * n / (n - 1.0)).max(0.0);
+    (var / n).sqrt() <= threshold * mean.max(0.05)
+}
 /// The beauty's sums, then the AOVs' (each AOV's weighted sum, `Z`'s nearest)
 const MAX_SUMS: usize = SUMS + 3 * crate::film::aov::COUNT;
 type Sums = [f32; MAX_SUMS];
@@ -76,6 +94,7 @@ fn merge(px: &mut [f32], add: &Sums, slots: &[Slot]) {
 /// A pixel's AOVs from its sums over `n` samples, onto `out`: weighted as the
 /// beauty is, so the light AOVs add up to it; `Z` the nearest.
 fn resolve_aovs(s: &[f32], n: u32, slots: &[Slot], out: &mut Vec<f32>) {
+    let n = if s[COUNT] > 0.0 { s[COUNT] as u32 } else { n };
     let k = if s[4] > 1e-3 * n as f32 { 1.0 / s[4] } else { 1.0 / n.max(1) as f32 };
     for sl in slots {
         match sl.aov {
@@ -88,6 +107,8 @@ fn resolve_aovs(s: &[f32], n: u32, slots: &[Slot], out: &mut Vec<f32>) {
 /// A pixel from its sums over `n` samples: the filter-weighted mean, or the
 /// plain mean where negative filter lobes cancelled the weights out (rare).
 fn resolve(s: &[f32], n: u32) -> [f32; 4] {
+    // Adaptive sampling stops pixels early: their own count
+    let n = if s[COUNT] > 0.0 { s[COUNT] as u32 } else { n };
     if s[4] > 1e-3 * n as f32 {
         [s[0] / s[4], s[1] / s[4], s[2] / s[4], (s[3] / s[4]).clamp(0.0, 1.0)]
     } else {
@@ -222,9 +243,18 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     // Samples [from, to) of one pixel, summed: (filter-weighted colour, coverage,
     // weight sum, unweighted colour, unweighted coverage), resolved by `resolve`;
     // then the AOVs' (see `Slot`)
+    // Adaptive sampling: a pixel stops once clean (`converged`)
+    let adapt = (s.adaptive && shaded && spp > 1).then(|| (s.adaptive_min.clamp(1, spp), s.adaptive_threshold.max(1e-4)));
+    let used = std::sync::atomic::AtomicU64::new(0);
     let samples = |x: usize, y: usize, from: u32, to: u32, stats: &mut Stats| -> Sums {
         let mut sums = fresh(slots);
         for si in from..to {
+            // A whole pixel's samples at once (buckets): checked every 4
+            if let Some((min, t)) = adapt {
+                if from == 0 && si >= min && si % 4 == 0 && converged(&sums, min, t) {
+                    break;
+                }
+            }
             let mut ps = PathSampler::new(&sampler, x as u32, y as u32, si);
             let (off, wt) = if spp == 1 { ([0.0, 0.0], 1.0) } else { filter.sample(ps.camera()) };
             let sx = 2.0 * (x as f32 + 0.5 + off[0]) / w as f32 - 1.0;
@@ -247,7 +277,8 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                 c = V3::zeros();
                 aov = AovSample::default();
             }
-            let add = [c.x * wt, c.y * wt, c.z * wt, hit * wt, wt, c.x, c.y, c.z, hit];
+            let l = (0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z).min(16.0);
+            let add = [c.x * wt, c.y * wt, c.z * wt, hit * wt, wt, c.x, c.y, c.z, hit, l, l * l, 1.0];
             for (s, a) in sums.iter_mut().zip(add) {
                 *s += a;
             }
@@ -269,6 +300,7 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                 }
             }
         }
+        used.fetch_add(sums[COUNT] as u64, Ordering::Relaxed);
         sums
     };
 
@@ -312,9 +344,12 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                                 let mut i = 0;
                                 for y in y0..y1 {
                                     for x in x0..x1 {
-                                        let add = samples(x, y, from, to, &mut stats);
                                         let px = &mut bucket[i * ns..(i + 1) * ns];
-                                        merge(px, &add, slots);
+                                        // Clean already: this pass leaves it
+                                        if !adapt.is_some_and(|(min, t)| converged(px, min, t)) {
+                                            let add = samples(x, y, from, to, &mut stats);
+                                            merge(px, &add, slots);
+                                        }
                                         lin.extend_from_slice(&resolve(px, to));
                                         resolve_aovs(px, to, slots, &mut aovs);
                                         i += 1;
@@ -423,7 +458,8 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     if cancelled() {
         return None;
     }
-    let camera = (w * h) as u64 * spp as u64;
+    // Camera samples taken (fewer than w·h·spp with adaptive sampling)
+    let camera = used.load(Ordering::Relaxed);
     let hits = hit_rays.into_inner();
     let counters = RayCounters {
         camera,

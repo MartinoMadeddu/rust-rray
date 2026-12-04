@@ -42,6 +42,12 @@ pub struct RenderSettings {
     /// Light samples on hair the camera sees, times the usual
     /// (`rray:hairSamples`; up to 24 environment and 32 local in all)
     pub hair_samples: u32,
+    /// Adaptive sampling (`rray:adaptive`): a pixel stops once the standard
+    /// error of its luminance is under `adaptive_threshold` of its
+    /// brightness, after `adaptive_min` samples; `spp` is the most
+    pub adaptive: bool,
+    pub adaptive_threshold: f32,
+    pub adaptive_min: u32,
     /// Motion blur: each camera path gets a time within the shutter (camera and,
     /// later, objects move during it). Off = an instant, bit-identical to before
     pub motion_blur: bool,
@@ -172,6 +178,9 @@ impl Default for RenderSettings {
             soft_hair: true,
             far_hair: true,
             hair_samples: 1,
+            adaptive: false,
+            adaptive_threshold: 0.02,
+            adaptive_min: 16,
             motion_blur: false,
             allow_motion_blur: true,
             depth_of_field: true,
