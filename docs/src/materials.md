@@ -198,7 +198,7 @@ above.
 shader: one physical strand (Chiang 2016) and paths through the groom do the look, with few
 controls. Colour: Melanin, Melanin Redness, and a Dye (weight and colour). Look: Specular
 Color (the primary highlight: white is physical), Roughness Along and Around, Synthetic
-Fiber (no melanin, no cuticle tilt, smoother). Diffuse: a matte layer by weight (dirt,
+Fiber (no melanin, no cuticle tilt, smoother), Medulla (fur's scattering core). Diffuse: a matte layer by weight (dirt,
 dust, stylised looks). Variation per strand: Melanin, Roughness, Dye Hue, White Hair.
 
 It is a nodegraph of standard MaterialX nodes, so it renders wherever that file is
@@ -207,6 +207,15 @@ loaded. Per strand it reads two values Rray gives curves, through `geompropvalue
 frame while the curves keep their order). Elsewhere they read their defaults, no variation.
 
 Bounces off hair are counted apart, up to `hairBounces` (10): light hair needs many.
+
+**Medulla** (`rray_hair_bsdf`: Chiang's inputs plus `medulla`): the core of a fur fibre,
+full of air cells, as Yan 2015's double cylinder, simplified. `medulla` is the core's radius
+over the fibre's. Each pass inside crosses the core where its offset is under that radius;
+what scatters there (σ = 4 per radius) leaves TT, TRT and the rest for a fifth lobe, broad
+(variance 0.6) and even all round, coloured by the cortex it went through. Energy is kept.
+Fur looks softer, brighter and less glassy; human hair has little. Not in it: Yan 2017's
+scattered profiles, the dark core of a thick fibre seen close, a colour of its own.
+Elsewhere `rray_hair_bsdf` is Chiang's (its graph), the medulla left out.
 
 **Hair noise.** Two settings, both on: `softHair` widens hair lobes after the first
 bounce (variance at least 0.09, azimuthal scale 0.2), so light through a groom isn't found

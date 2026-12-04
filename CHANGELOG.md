@@ -6,6 +6,15 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.26] - 2026-12-04
+
+### Added
+
+- Medulla: `rray_hair_bsdf` (Chiang's hair BSDF with a medulla, Yan 2015
+  simplified) and Rray Hair's Medulla input. Fur's scattering core: part
+  of the light inside goes to a broad fifth lobe; energy kept. Elsewhere
+  the node is Chiang's.
+
 ## [0.3.25] - 2026-12-04
 
 ### Added

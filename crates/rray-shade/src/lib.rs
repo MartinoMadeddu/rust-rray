@@ -464,6 +464,8 @@ pub enum Closure {
         roughness_trt: Out,
         cuticle_angle: Out,
         absorption: Out,
+        /// `rray_hair_bsdf`: the medulla's radius over the fibre's (0 none)
+        medulla: Out,
     },
     /// `subsurface_bsdf`: a random walk (or a diffuse lobe, the walk off)
     Subsurface { weight: Out, color: Out, radius: Out, anisotropy: Out, normal: Option<Out> },

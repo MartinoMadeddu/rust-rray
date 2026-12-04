@@ -274,7 +274,7 @@ impl Layered {
                 self.push(Kind::Diffuse { color: v3(g(*color)).map(|x| x.max(0.0)), sigma }, w * scalar(*weight), lobe_n(normal), TAG_DIFFUSE);
             }
             // Subsurface: a diffuse lobe with its color until random-walk SSS exists
-            Closure::ChiangHair { weight, tint_r, tint_tt, tint_trt, ior, roughness_r, roughness_tt, roughness_trt, cuticle_angle, absorption } => {
+            Closure::ChiangHair { weight, tint_r, tint_tt, tint_trt, ior, roughness_r, roughness_tt, roughness_trt, cuticle_angle, absorption, medulla } => {
                 // On a surface (no fibre): along the frame's x, across the middle
                 let (t, n, h) = self.fibre.unwrap_or((V3::x(), V3::z(), 0.0));
                 // Widened on indirect bounces: light through a groom found by
@@ -290,6 +290,7 @@ impl Layered {
                     roughness: [r2(*roughness_r), r2(*roughness_tt), r2(*roughness_trt)],
                     cuticle_angle: g(*cuticle_angle)[0],
                     absorption: v3(g(*absorption)),
+                    medulla: g(*medulla)[0].clamp(0.0, 0.99),
                 };
                 if self.hair.is_none() {
                     self.hair = super::hair::Hair::new(&p, t, n, h, self.spread_hair);
@@ -455,12 +456,12 @@ impl Layered {
         let mut out = [V3::zeros(); 7];
         for l in &self.lobes[..self.n] {
             if let (Kind::Hair, Some(h)) = (&l.kind, &self.hair) {
-                // R specular, TT transmission, TRT and the rest diffuse
-                let [r, tt, trt, rest] = h.eval_lobes(&l.wo, wi).map(|c| l.weight.component_mul(&c));
+                // R specular, TT transmission, TRT, the rest and the medulla's diffuse
+                let [r, tt, trt, rest, med] = h.eval_lobes(&l.wo, wi).map(|c| l.weight.component_mul(&c));
                 out[1] += r;
                 out[2] += tt;
-                out[0] += trt + rest;
-                out[6] += r + tt + trt + rest;
+                out[0] += trt + rest + med;
+                out[6] += r + tt + trt + rest + med;
                 continue;
             }
             let c = l.weight.component_mul(&Self::lobe_eval(&l.kind, &l.wo, &l.to_lobe(wi)));

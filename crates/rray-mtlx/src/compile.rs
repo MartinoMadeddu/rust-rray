@@ -589,7 +589,7 @@ impl<'a> Compiler<'a> {
                 color: self.param(scope, name, node, "color", one),
                 normal: self.lobe_normal(scope, name, node),
             }),
-            "chiang_hair_bsdf" => Some(Closure::ChiangHair {
+            "chiang_hair_bsdf" | "rray_hair_bsdf" => Some(Closure::ChiangHair {
                 weight: self.param(scope, name, node, "weight", one),
                 tint_r: self.param(scope, name, node, "tint_R", one),
                 tint_tt: self.param(scope, name, node, "tint_TT", one),
@@ -600,6 +600,7 @@ impl<'a> Compiler<'a> {
                 roughness_trt: self.param(scope, name, node, "roughness_TRT", [0.2, 0.2, 0.0, 0.0]),
                 cuticle_angle: self.param(scope, name, node, "cuticle_angle", [0.5; 4]),
                 absorption: self.param(scope, name, node, "absorption_coefficient", [0.0; 4]),
+                medulla: self.param(scope, name, node, "medulla", [0.0; 4]),
             }),
             "subsurface_bsdf" => Some(Closure::Subsurface {
                 weight: self.param(scope, name, node, "weight", one),
@@ -1485,6 +1486,7 @@ mod tests {
                 <input name="melanin" type="float" value="0.6" />
                 <input name="diffuse_weight" type="float" value="0.3" />
                 <input name="white_hair" type="float" value="0.1" />
+                <input name="medulla" type="float" value="0.5" />
               </rray_hair>
               <surfacematerial name="M" type="material">
                 <input name="surfaceshader" type="surfaceshader" nodename="hair" />
