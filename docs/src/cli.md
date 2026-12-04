@@ -46,8 +46,8 @@ cargo install --path apps/rray
 | `-max-depth n` | Maximum path depth (bounces). | `4` |
 | `-hair-depth n` | Bounces off hair (curves), counted apart from `-max-depth`. | `10` |
 | `-soft-hair 0\|1` | Hair lobes widened after the first bounce: far fewer fireflies; the camera's view as sharp. | `1` |
-| `-adaptive t` | Adaptive sampling: a pixel stops once the standard error of its luminance is under `t` of its brightness (floored at 0.05); `-spp` is the most. 0.02 clean, 0.05 quicker. | off |
-| `-adaptive-min n` | Samples every pixel takes before it may stop. | `16` |
+| `-adaptive t` | Adaptive sampling: a pixel stops once the standard error of its luminance is under `t` of its brightness (floored at 0.05); `-spp` is the most. 0.02 clean, 0.05 quicker; 0 off. | `0.02` (on) |
+| `-adaptive-min n` | Samples every pixel takes before it may stop. | `12` |
 | `-hair-samples n` | Light samples on hair the camera sees, times the usual. | `1` |
 | `-far-hair 0\|1` | Hair averaged across each fibre (4 offsets): far less noise for strands thinner than a pixel; off for close-ups of thick strands. | `1` |
 | `-sampler name` | `zsobol4d` (joint 4D stratification per bounce and light sample), `zsobol` (Z-ordered Sobol, 2D pairs) or `random`. See [Sampling](rendering.md#sampling). | `zsobol4d` |
@@ -60,7 +60,7 @@ cargo install --path apps/rray
 | `-texture-aniso n` | Maximum texture anisotropy (see [Mip selection](textures.md#mip-selection)). | `8` |
 | `-texture-footprint px` | Texture footprint at camera hits, in pixels (see [Ray differentials](rendering.md#ray-differentials)). | `1` |
 | `-bucket n` | Bucket size in pixels. Buckets render in a spiral from the centre. | `32` |
-| `-threads n` | Number of render threads. | all cores |
+| `-threads n` | Render threads: 0 every core, N that many (at most every core), -N every core but N. | `0` |
 
 ### Display
 

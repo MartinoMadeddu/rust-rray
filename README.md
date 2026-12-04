@@ -64,7 +64,7 @@ Options use single-dash style (`--long` also works; `_` and `-` are interchangea
 | `-texture-cache MB` | texture tile cache budget (default 2048); tiled EXR / `.tx` are read on demand |
 | `-texture-aniso n` | maximum texture anisotropy (default 8; 1 = isotropic trilinear) |
 | `-texture-footprint px` | texture footprint at camera hits (default 1 pixel; smaller is sharper but slower) |
-| `-bucket n` / `-threads n` | bucket size (32) / thread count (all) |
+| `-bucket n` / `-threads n` | bucket size (32) / threads (0 all, N, -N all but N) |
 | `-max-triangles m` | import guard in millions (0 = unlimited) |
 | `-subd-max n` | cap on per-mesh subdivision levels (default 3, 0 = never subdivide) |
 | `-no-curves` | skip BasisCurves (hair, fur, grass) at import |

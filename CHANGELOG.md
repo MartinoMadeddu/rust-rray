@@ -6,6 +6,16 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.30] - 2026-12-04
+
+### Changed
+
+- Adaptive sampling on by default (threshold 0.02, 12 samples first);
+  `-adaptive 0` turns it off.
+- Threads (`rray:threads`, `-threads`): 0 every core, N that many (at most
+  every core), -N every core but N. `RenderSettings::threads` is an `i32`;
+  `thread_count()` gives the number.
+
 ## [0.3.29] - 2026-12-04
 
 ### Added

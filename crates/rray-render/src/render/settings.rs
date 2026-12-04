@@ -151,9 +151,10 @@ pub struct RenderSettings {
     pub sampler: SamplerKind,
     /// Bucket size in pixels (final renders)
     pub bucket_size: u32,
-    /// Threads to render on; 0 = every core. Applications build their pool
-    /// with it (`rray:threads`).
-    pub threads: u32,
+    /// Threads to render on (`rray:threads`): 0 every core, N that many (at
+    /// most every core), -N every core but N. Applications build their pool
+    /// with `thread_count`.
+    pub threads: i32,
     /// The order buckets render in
     pub bucket_order: BucketOrder,
 }
@@ -168,6 +169,19 @@ pub enum BucketOrder {
     Random,
 }
 
+impl RenderSettings {
+    /// The threads `threads` asks for on this machine: 0 every core, N that
+    /// many (at most every core), -N every core but N (at least one).
+    pub fn thread_count(&self) -> usize {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        match self.threads {
+            0 => cores,
+            n if n > 0 => (n as usize).min(cores),
+            n => cores.saturating_sub(n.unsigned_abs() as usize).max(1),
+        }
+    }
+}
+
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
@@ -178,9 +192,9 @@ impl Default for RenderSettings {
             soft_hair: true,
             far_hair: true,
             hair_samples: 1,
-            adaptive: false,
+            adaptive: true,
             adaptive_threshold: 0.02,
-            adaptive_min: 16,
+            adaptive_min: 12,
             motion_blur: false,
             allow_motion_blur: true,
             depth_of_field: true,

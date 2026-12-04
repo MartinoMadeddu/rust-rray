@@ -179,7 +179,7 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
             "rray:textureFootprint" => num(v).map(|x| s.texture_footprint = (x as f32).max(0.01)).is_some(),
             "rray:textureCache" => num(v).map(|x| s.texture_cache_mb = x.max(16.0) as usize).is_some(),
             "rray:bucketSize" => num(v).map(|x| s.bucket_size = (x as u32).clamp(4, 512)).is_some(),
-            "rray:threads" => num(v).map(|x| s.threads = x.max(0.0) as u32).is_some(),
+            "rray:threads" => num(v).map(|x| s.threads = x as i32).is_some(),
             // Read at load (`stage::load`): known, nothing to set here
             "rray:subdivMax" | "rray:curves" | "rray:curvePrimvars" => true,
             "rray:lightSamples" => num(v).map(|x| s.light_samples = (x as u32).max(1)).is_some(),

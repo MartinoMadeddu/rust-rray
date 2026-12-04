@@ -34,9 +34,9 @@ Options:
     -hair-depth n           Bounces off hair, apart from those (default 10).
     -soft-hair 0|1          Hair lobes widened after the first bounce (default 1): far fewer
                             fireflies in grooms; the camera's view of the hair stays as sharp.
-    -adaptive t             Adaptive sampling: a pixel stops once its noise is under t of its
-                            brightness (0.02 is clean, 0.05 quick); -spp is the most.
-    -adaptive-min n         Samples every pixel takes first (default 16).
+    -adaptive t             Adaptive sampling (on, 0.02): a pixel stops once its noise is under t
+                            of its brightness (0.05 quicker); -spp is the most. 0: off.
+    -adaptive-min n         Samples every pixel takes first (default 12).
     -hair-samples n         Light samples on hair the camera sees, times the usual (default 1).
     -far-hair 0|1           Hair averaged across each fibre (default 1): far less noise for
                             strands thinner than a pixel; 0 for close-ups of thick strands.
@@ -57,7 +57,7 @@ Options:
                             files are read on demand; least-recently-used tiles are evicted.
     -texture-aniso n        Maximum texture anisotropy (default 8; 1 = isotropic trilinear).
     -bucket n               Bucket size in pixels (default 32).
-    -threads n              Number of threads (all by default).
+    -threads n              Threads: 0 every core (the default), N that many, -N every core but N.
     -max-triangles m        Import guard in millions of triangles (0 = unlimited, default).
     -subd-max n             Cap on per-mesh subdivision levels (default 3, 0 = never subdivide).
                             Only meshes that author subdivisionScheme catmullClark/loop are
@@ -140,7 +140,7 @@ struct Args {
     texture_cache_mb: usize,
     texture_max_aniso: u32,
     bucket: u32,
-    threads: Option<usize>,
+    threads: Option<i32>,
     max_triangles_m: usize,
     subd_max: u32,
     import_curves: bool,
@@ -184,7 +184,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         far_hair: true,
         hair_samples: 1,
         adaptive: None,
-        adaptive_min: 16,
+        adaptive_min: 12,
         sampler: SamplerKind::ZSobol4D,
         filter: PixelFilter::Box,
         filter_width: 0.0,
@@ -526,8 +526,8 @@ fn main() -> ExitCode {
         soft_hair: args.soft_hair,
         far_hair: args.far_hair,
         hair_samples: args.hair_samples,
-        adaptive: args.adaptive.is_some_and(|t| t > 0.0),
-        adaptive_threshold: args.adaptive.unwrap_or(0.02),
+        adaptive: args.adaptive.is_none_or(|t| t > 0.0),
+        adaptive_threshold: args.adaptive.filter(|t| *t > 0.0).unwrap_or(0.02),
         adaptive_min: args.adaptive_min,
         sampler: args.sampler,
         filter: args.filter,
@@ -582,7 +582,15 @@ fn main() -> ExitCode {
 
     let t_render = Instant::now();
     let mut last = -1i32;
-    let result = session.render(view, view_close, w, h, &settings, args.threads, &mut |p| {
+    // Threads: the flag, else the stage's (0 every core, N, -N every core but N)
+    let threads = {
+        let mut s = settings.clone();
+        if let Some(t) = args.threads {
+            s.threads = t;
+        }
+        s.thread_count()
+    };
+    let result = session.render(view, view_close, w, h, &settings, Some(threads), &mut |p| {
         let pct = (p * 100.0) as i32;
         if pct != last {
             last = pct;
