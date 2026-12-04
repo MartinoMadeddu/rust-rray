@@ -71,6 +71,17 @@ impl Geom {
 // Indexed geometry
 // ---------------------------------------------------------------------------
 
+/// Hair settings of a prim's curves (`None` = the render settings')
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HairPrim {
+    /// Soft Bounces (`primvars:rray:softHair`)
+    pub soft: Option<bool>,
+    /// Far Field (`primvars:rray:farHair`)
+    pub far: Option<bool>,
+    /// Hair Samples (`primvars:rray:hairSamples`)
+    pub samples: Option<u32>,
+}
+
 /// Indexed geometry of one *part* (one prim + material) before it goes into a BLAS.
 /// Normals / UVs are per vertex; empty = not present (faceted / no UVs).
 #[derive(Default, Clone, Debug)]
@@ -99,7 +110,7 @@ pub struct Part {
     pub shadow_opaque: Option<bool>,
     /// Curves: Soft Bounces and Far Field for this prim (`None` = the render
     /// settings')
-    pub hair: [Option<bool>; 2],
+    pub hair: crate::geom::HairPrim,
     /// Deforming geometry (motion blur): vertex positions / normals at later times
     /// across the shutter; `positions` / `normals` are the first key (time 0)
     pub motion: Option<PartMotion>,
@@ -251,11 +262,9 @@ impl Part {
         if self.shadow_opaque.is_none() {
             self.shadow_opaque = o.shadow_opaque;
         }
-        for (a, b) in self.hair.iter_mut().zip(o.hair) {
-            if a.is_none() {
-                *a = b;
-            }
-        }
+        self.hair.soft = self.hair.soft.or(o.hair.soft);
+        self.hair.far = self.hair.far.or(o.hair.far);
+        self.hair.samples = self.hair.samples.or(o.hair.samples);
         if !self.primvars.is_empty() || !o.primvars.is_empty() {
             let mut names: Vec<(String, u8)> = Vec::new();
             for p in self.primvars.iter().chain(o.primvars.iter()) {

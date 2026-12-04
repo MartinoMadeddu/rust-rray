@@ -457,7 +457,7 @@ impl<'a> Tracer<'a> {
                     bv: 0.0,
                     strand_v: 0.0,
                     strand: u32::MAX,
-                    hair: [None; 2],
+                    hair: crate::geom::HairPrim::default(),
                     uv_density: 0.0,
                     uv_footprint: 0.0,
                     dPdx: V3::zeros(),

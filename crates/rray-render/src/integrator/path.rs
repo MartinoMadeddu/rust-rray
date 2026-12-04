@@ -63,7 +63,10 @@ impl<'a> Tracer<'a> {
         // The last surface's link group: lights it is not linked to don't
         // reach it by BSDF sampling either
         let mut prev_link: u16 = 0;
-        let n_ls = self.s.light_samples.max(1) as f32;
+        let n_ls = self.s.light_samples.max(1);
+        // The light samples (environment, local) the previous vertex took:
+        // more on hair the camera sees (Hair Samples)
+        let mut prev_counts = (n_env, n_ls);
         // Past the last shading vertex: this ray only collects what it sees directly
         // (environment, area lights, emission), completing the MIS of the previous
         // vertex's light sampling, then the path ends
@@ -102,7 +105,7 @@ impl<'a> Tracer<'a> {
                         let w = match prev {
                             _ if prev_skipped_nee => 1.0,
                             Some((pp, pn)) if last_pdf > 0.0 => {
-                                let pl = self.lights.pdf_hit(&pp, &pn, &lh) * n_ls;
+                                let pl = self.lights.pdf_hit(&pp, &pn, &lh) * prev_counts.1 as f32;
                                 last_pdf * last_pdf / (last_pdf * last_pdf + pl * pl)
                             }
                             _ => 1.0,
@@ -127,7 +130,7 @@ impl<'a> Tracer<'a> {
                     }
                 } else if !through_transmission && self.env_on && self.lights.env_light_link & self.scene.link_mask(prev_link).unlit == 0 {
                     // MIS against environment sampling (power or balance heuristic, per map)
-                    let env_pdf = self.env.pdf(&self.to_env(&d)) * n_env as f32;
+                    let env_pdf = self.env.pdf(&self.to_env(&d)) * prev_counts.0 as f32;
                     let w = if last_pdf > 0.0 && !prev_skipped_nee { 1.0 - self.env.mis_light_weight(env_pdf, last_pdf) } else { 1.0 };
                     let c = add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, path.depth - 1);
                     if let Some(a) = aov.as_deref_mut() {
@@ -180,8 +183,8 @@ impl<'a> Tracer<'a> {
             Self::adapt_normal(&mut h, &-ray.direction);
             let mut state = State::new(h.P, h.N, -ray.direction, h.front);
             state.walk = self.s.subsurface_walk;
-            state.soft_hair = h.hair[0].unwrap_or(self.s.soft_hair) && path.depth >= 1;
-            state.spread_hair = h.hair[1].unwrap_or(self.s.far_hair);
+            state.soft_hair = h.hair.soft.unwrap_or(self.s.soft_hair) && path.depth >= 1;
+            state.spread_hair = h.hair.far.unwrap_or(self.s.far_hair);
             let on_hair = h.curve;
             if h.curve {
                 // A hair lobe's frame: the fibre, its ribbon's facing normal, h
@@ -236,11 +239,18 @@ impl<'a> Tracer<'a> {
                     None => mat.transmission_weight > 0.0,
                 };
             let skip_nee = self.transmissive_shadows && path.non_specular && hit_transmits && self.shadow_transmits(&h);
+            // Hair the camera sees: Hair Samples times the light samples
+            let counts = if on_hair && path.depth == 0 {
+                let k = h.hair.samples.unwrap_or(self.s.hair_samples).max(1);
+                ((n_env * k).min(24), (n_ls * k).min(32))
+            } else {
+                (n_env, n_ls)
+            };
             if !skip_nee {
                 // The first surface's light sampling, split by lobe exactly
                 let split = path.depth == 0 && aov.is_some();
                 let mut by = [V3::zeros(); 7];
-                let lit = self.direct_light(&bsdf, &h, n_env, ps, stats, split.then_some(&mut by));
+                let lit = self.direct_light(&bsdf, &h, counts, ps, stats, split.then_some(&mut by));
                 let c = add(&mut radiance, throughput.component_mul(&lit), path.depth);
                 if let Some(a) = aov.as_deref_mut() {
                     if split {
@@ -289,13 +299,14 @@ impl<'a> Tracer<'a> {
                     }
                     let white = Material { base_color: [1.0; 3], base_weight: 1.0, specular_weight: 0.0, ..Material::default() };
                     let lambert = OpenPbrBsdf::prepare(&white, &State::new(exit.P, exit.N, exit.N, true), None, 0.0);
-                    let lit = self.direct_light(&lambert, &exit, n_env, ps, stats, None);
+                    let lit = self.direct_light(&lambert, &exit, (n_env, n_ls), ps, stats, None);
                     let c = add(&mut radiance, throughput.component_mul(&lit), path.depth);
                     if let Some(a) = aov.as_deref_mut() {
                         a.light(c, path.depth, parts.as_ref());
                     }
                     let Some(sample) = lambert.sample(ps.bsdf_sample()) else { break };
                     prev = Some((exit.P, exit.N));
+                    prev_counts = (n_env, n_ls);
                     prev_link = exit.link;
                     throughput = throughput.component_mul(&sample.weight);
                     last_pdf = sample.pdf;
@@ -338,6 +349,7 @@ impl<'a> Tracer<'a> {
                 parts = Some(by.map(|b| V3::from_fn(|i, _| if total[i] > 0.0 { b[i] / total[i] } else { 0.0 })));
             }
             prev = Some((h.P, h.N));
+            prev_counts = counts;
             prev_link = h.link;
             throughput = throughput.component_mul(&sample.weight);
             // Refraction scales radiance by 1/η²; roulette compensates (PBRT's etaScale)
@@ -406,7 +418,7 @@ impl<'a> Tracer<'a> {
 
     /// Next-event estimation: sun, USD lights and the environment.
     /// With `by`, also split by shading AOV there (adding up to the sum).
-    fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, n_env: u32, ps: &mut PathSampler, stats: &mut Stats, mut by: Option<&mut [V3; 7]>) -> V3 {
+    fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, (n_env, n_ls): (u32, u32), ps: &mut PathSampler, stats: &mut Stats, mut by: Option<&mut [V3; 7]>) -> V3 {
         let mut sum = V3::zeros();
         // f·k into the sum, and its parts into `by`
         let mut put = |sum: &mut V3, f: V3, k: V3, wi: &V3| {
@@ -454,7 +466,6 @@ impl<'a> Tracer<'a> {
         // Local lights: picked through the light BVH by importance at this point,
         // sampled by solid angle, MIS-weighted against BSDF sampling (power heuristic)
         if self.lights.local_count() > 0 {
-            let n_ls = self.s.light_samples.max(1);
             for k in 0..n_ls {
                 // Light pick and position on it (jointly stratified with Z-Sobol 4D)
                 let (us, u) = ps.light_sample(k);

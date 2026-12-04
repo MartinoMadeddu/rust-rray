@@ -6,6 +6,14 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.27] - 2026-12-04
+
+### Added
+
+- Hair Samples (`rray:hairSamples`, `-hair-samples`, 1; per prim
+  `primvars:rray:hairSamples`): light samples on hair the camera sees,
+  times the usual.
+
 ## [0.3.26] - 2026-12-04
 
 ### Added

@@ -34,6 +34,7 @@ Options:
     -hair-depth n           Bounces off hair, apart from those (default 10).
     -soft-hair 0|1          Hair lobes widened after the first bounce (default 1): far fewer
                             fireflies in grooms; the camera's view of the hair stays as sharp.
+    -hair-samples n         Light samples on hair the camera sees, times the usual (default 1).
     -far-hair 0|1           Hair averaged across each fibre (default 1): far less noise for
                             strands thinner than a pixel; 0 for close-ups of thick strands.
     -sampler name           zsobol4d (default; joint 4D stratification per bounce and light
@@ -126,6 +127,7 @@ struct Args {
     hair_depth: u32,
     soft_hair: bool,
     far_hair: bool,
+    hair_samples: u32,
     sampler: SamplerKind,
     filter: PixelFilter,
     filter_width: f32,
@@ -175,6 +177,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         hair_depth: 10,
         soft_hair: true,
         far_hair: true,
+        hair_samples: 1,
         sampler: SamplerKind::ZSobol4D,
         filter: PixelFilter::Box,
         filter_width: 0.0,
@@ -245,6 +248,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-spp" | "-pixel-samples" => a.spp = num(value(&mut it, "-spp")?, "-spp")?,
             "-max-depth" => a.max_depth = num(value(&mut it, "-max-depth")?, "-max-depth")?,
             "-hair-depth" => a.hair_depth = num(value(&mut it, "-hair-depth")?, "-hair-depth")?,
+            "-hair-samples" => a.hair_samples = num(value(&mut it, "-hair-samples")?, "-hair-samples")?,
             "-far-hair" => a.far_hair = num::<u32>(value(&mut it, "-far-hair")?, "-far-hair")? != 0,
             "-soft-hair" => a.soft_hair = num::<u32>(value(&mut it, "-soft-hair")?, "-soft-hair")? != 0,
             "-sampler" => {
@@ -512,6 +516,7 @@ fn main() -> ExitCode {
         hair_bounces: args.hair_depth,
         soft_hair: args.soft_hair,
         far_hair: args.far_hair,
+        hair_samples: args.hair_samples,
         sampler: args.sampler,
         filter: args.filter,
         filter_width: args.filter_width.max(0.0),

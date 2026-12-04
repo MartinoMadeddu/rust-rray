@@ -39,6 +39,9 @@ pub struct RenderSettings {
     /// narrower than a pixel, far less noise; off for close-ups of thick
     /// strands, where where a ray lands across one shows
     pub far_hair: bool,
+    /// Light samples on hair the camera sees, times the usual
+    /// (`rray:hairSamples`; up to 24 environment and 32 local in all)
+    pub hair_samples: u32,
     /// Motion blur: each camera path gets a time within the shutter (camera and,
     /// later, objects move during it). Off = an instant, bit-identical to before
     pub motion_blur: bool,
@@ -168,6 +171,7 @@ impl Default for RenderSettings {
             hair_bounces: 10,
             soft_hair: true,
             far_hair: true,
+            hair_samples: 1,
             motion_blur: false,
             allow_motion_blur: true,
             depth_of_field: true,

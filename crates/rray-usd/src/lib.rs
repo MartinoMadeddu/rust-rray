@@ -98,7 +98,7 @@ struct Inherit {
     subdiv_level: Option<u32>,
     subdiv_pixels: Option<f32>,
     /// Hair noise settings (soft, far field), inherited like primvars
-    hair: [Option<bool>; 2],
+    hair: rray_render::geom::HairPrim,
 }
 
 /// Geometry tagged with a material key. `key == None` inside a prototype means

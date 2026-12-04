@@ -46,6 +46,7 @@ cargo install --path apps/rray
 | `-max-depth n` | Maximum path depth (bounces). | `4` |
 | `-hair-depth n` | Bounces off hair (curves), counted apart from `-max-depth`. | `10` |
 | `-soft-hair 0\|1` | Hair lobes widened after the first bounce: far fewer fireflies; the camera's view as sharp. | `1` |
+| `-hair-samples n` | Light samples on hair the camera sees, times the usual. | `1` |
 | `-far-hair 0\|1` | Hair averaged across each fibre (4 offsets): far less noise for strands thinner than a pixel; off for close-ups of thick strands. | `1` |
 | `-sampler name` | `zsobol4d` (joint 4D stratification per bounce and light sample), `zsobol` (Z-ordered Sobol, 2D pairs) or `random`. See [Sampling](rendering.md#sampling). | `zsobol4d` |
 | `-legacy-rr` | Previous Russian roulette, for comparisons. | off |
@@ -168,7 +169,7 @@ See [Rendering and output](rendering.md#ray-counters) for what the counters mean
 
 A stage's RenderSettings apply to `rray` renders: its resolution and camera, and rray's own
 `rray:*` attributes (as written by the GUI's *Export layer…*): `samplesPerPixel` (`-spp`),
-`maxBounces` (`-max-depth`), `hairBounces` (`-hair-depth`), `softHair` (`-soft-hair`), `farHair` (`-far-hair`), `pathRegularization` (`-path-regularisation`),
+`maxBounces` (`-max-depth`), `hairBounces` (`-hair-depth`), `softHair` (`-soft-hair`), `farHair` (`-far-hair`), `hairSamples` (`-hair-samples`), `pathRegularization` (`-path-regularisation`),
 `transmissiveShadows` (`-transmit-shadow`), `indirectClamp` (`-clamp`), `sampler`
 (`-sampler`), `pixelFilter` (`-filter`), `filterWidth` (`-filter-width`), `lightSamples`,
 `envLightSamples`. A flag given on the command line wins over the stage's value; with `-info`,

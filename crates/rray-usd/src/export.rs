@@ -148,6 +148,7 @@ impl OverrideLayer {
         self.set(path, "custom uniform int rray:hairBounces", &s.hair_bounces.to_string());
         self.set(path, "custom uniform bool rray:softHair", if s.soft_hair { "1" } else { "0" });
         self.set(path, "custom uniform bool rray:farHair", if s.far_hair { "1" } else { "0" });
+        self.set(path, "custom uniform int rray:hairSamples", &s.hair_samples.to_string());
         self.set(path, "custom uniform bool rray:pathRegularization", b(s.regularize));
         self.set(path, "custom uniform bool rray:transmissiveShadows", b(s.transmissive_shadows));
         self.set(path, "custom uniform float rray:indirectClamp", &fmt_f(s.clamp as f64));

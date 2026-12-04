@@ -82,7 +82,7 @@ pub struct Surface {
     pub strand_v: f32,
     pub strand: u32,
     /// Curves: Soft Bounces and Far Field set on the prim
-    pub hair: [Option<bool>; 2],
+    pub hair: crate::geom::HairPrim,
 }
 
 /// Bottom-level acceleration structure: indexed geometry stored once in local
@@ -124,7 +124,7 @@ pub struct Blas {
     /// Per part: shadow opacity override (see `Part::shadow_opaque`)
     pub part_opaque: Vec<Option<bool>>,
     /// Per part: hair settings (see `Part::hair`)
-    pub part_hair: Vec<[Option<bool>; 2]>,
+    pub part_hair: Vec<crate::geom::HairPrim>,
     /// Primitives in BVH leaf order
     pub prims: Vec<Prim>,
     pub bvh: Option<FlatBvh>,
@@ -250,7 +250,7 @@ impl Blas {
     pub fn build(parts: Vec<Part>) -> Blas {
         let t_start = std::time::Instant::now();
         let part_opaque: Vec<Option<bool>> = parts.iter().map(|p| p.shadow_opaque).collect();
-        let part_hair: Vec<[Option<bool>; 2]> = parts.iter().map(|p| p.hair).collect();
+        let part_hair: Vec<crate::geom::HairPrim> = parts.iter().map(|p| p.hair).collect();
         // Primvars: the union of names over the parts (largest component count wins)
         let mut primvars: Vec<BlasPrimvar> = Vec::new();
         for p in parts.iter().flat_map(|p| p.primvars.iter()) {
@@ -703,7 +703,7 @@ impl Blas {
                 smooth: false,
                 strand_v: 0.0,
                 strand: u32::MAX,
-                hair: [None; 2],
+                hair: crate::geom::HairPrim::default(),
             };
         }
         let [i0, i1, i2] = pr.v;
@@ -762,7 +762,7 @@ impl Blas {
             }
             (st, if world_area > 0.0 { (det.abs() / world_area).sqrt() } else { 0.0 })
         };
-        Surface { n, ng, tangent, bitangent, dpdu, dpdv, dpdb: [e1, e2], dndb, uv, uv_density, curve: false, lift, smooth: !self.normals.is_empty(), strand_v: 0.0, strand: u32::MAX, hair: [None; 2] }
+        Surface { n, ng, tangent, bitangent, dpdu, dpdv, dpdb: [e1, e2], dndb, uv, uv_density, curve: false, lift, smooth: !self.normals.is_empty(), strand_v: 0.0, strand: u32::MAX, hair: crate::geom::HairPrim::default() }
     }
 
     /// (geometry bytes, BVH node bytes)

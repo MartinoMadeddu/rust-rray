@@ -299,12 +299,9 @@ impl<'s> Ctx<'s> {
         if let Some(px) = prim.subdiv_pixels {
             inh.subdiv_pixels = Some(px);
         }
-        if prim.soft_hair.is_some() {
-            inh.hair[0] = prim.soft_hair;
-        }
-        if prim.far_hair.is_some() {
-            inh.hair[1] = prim.far_hair;
-        }
+        inh.hair.soft = prim.soft_hair.or(inh.hair.soft);
+        inh.hair.far = prim.far_hair.or(inh.hair.far);
+        inh.hair.samples = prim.hair_samples.or(inh.hair.samples);
 
         // Native instancing: the prototype's subtree is translated once
         if let rs::PrimKind::Instance { prototype } = &prim.kind {
