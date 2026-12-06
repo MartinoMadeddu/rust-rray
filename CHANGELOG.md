@@ -6,6 +6,8 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.37] - 2026-12-06
+
 ### Fixed
 
 - `Cargo.lock`: 0.3.35's version bump also moved the futures crates and
