@@ -73,7 +73,7 @@ Names, ranges and defaults follow the OpenPBR 1.1 parameter reference.
 |---|---|---|
 | `subsurface_weight` | 0 | Mix toward subsurface. |
 | `subsurface_color` | (0.8, 0.8, 0.8) | Subsurface albedo. |
-| `subsurface_radius`, `subsurface_radius_scale`, `subsurface_scatter_anisotropy` | — | Read, not used yet. |
+| `subsurface_radius`, `subsurface_radius_scale`, `subsurface_scatter_anisotropy` | — | The random walk's mean free path per channel, radius × radius scale, in scene units (Standard Surface: `subsurface_radius` × `subsurface_scale`), and its anisotropy. The radius scale is a distance per channel: not converted to the working space as colours are. |
 
 Subsurface is currently rendered as a diffuse lobe with `subsurface_color`.
 

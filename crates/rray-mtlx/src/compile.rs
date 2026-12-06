@@ -368,7 +368,7 @@ impl<'a> Compiler<'a> {
             .and_then(|d| d.inputs.get(name).map(|(t, _)| t.clone()))
             .or_else(|| (node.category == "constant" && name == "value").then(|| node.ty.clone()))
             .unwrap_or_default();
-        if !ty.starts_with("color") {
+        if !ty.starts_with("color") || is_distance(name) {
             return v;
         }
         let from = node.colorspace.get(name).map_or(ColorSpace::LinRec709, |cs| primaries_of(cs));
@@ -1445,6 +1445,15 @@ fn affine(pivot: [f32; 2], scale: [f32; 2], rot_deg: f32, t: [f32; 2]) -> [f32; 
     let tx = -(a * pivot[0] + b * pivot[1]) + pivot[0] + t[0];
     let ty = -(d * pivot[0] + e * pivot[1]) + pivot[1] + t[1];
     [a, b, tx, d, e, ty]
+}
+
+/// Colour-typed inputs that are distances per channel, not colours: the
+/// subsurface radius (OpenPBR's `subsurface_radius_scale`, Standard Surface's
+/// `subsurface_radius`, Disney's `subsurfaceDistance`, `subsurface_bsdf`'s
+/// `radius`). Not converted to the working space: that would shorten red's
+/// and lengthen blue's.
+fn is_distance(name: &str) -> bool {
+    matches!(name, "subsurface_radius_scale" | "subsurface_radius" | "subsurfaceDistance" | "radius")
 }
 
 #[cfg(test)]

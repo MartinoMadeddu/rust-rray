@@ -6,6 +6,18 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.35] - 2026-12-06
+
+### Fixed
+
+- Subsurface: the radius per channel (OpenPBR's `subsurface_radius_scale`,
+  Standard Surface's `subsurface_radius`) was converted to the working space
+  as a colour, Rec.709 to ACEScg: red's radius shortened by a quarter, blue's
+  lengthened. Light now goes as far as authored. In the test scene's shadow,
+  red is 3 to 8 times what it was, within 5 to 25 % of a reference walk
+  computed apart (Arnold's still about twice that).
+- Docs: the subsurface radius was listed as read but not used.
+
 ### Fixed
 
 - The subsurface and light-linking test scenes were not valid USD (two
