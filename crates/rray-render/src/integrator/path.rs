@@ -284,7 +284,7 @@ impl<'a> Tracer<'a> {
                     let first = [in_u, in_v, ps.get1(dim::SSS_CHANNEL), ps.get1(dim::SSS_STEP), turn_u, turn_v];
                     let seed = (h.P.x.to_bits() as u64) << 32 ^ (h.P.y.to_bits() as u64) << 16 ^ h.P.z.to_bits() as u64 ^ (ps.get1(dim::RR).to_bits() as u64) << 7 ^ path.depth as u64;
                     let mut rng = Rng::new(seed);
-                    let (exit, w) = match self.walk(&h, &sss, first, &mut rng, stats) {
+                    let (exit, w) = match self.walk(&h, &-ray.direction, &sss, first, &mut rng, stats) {
                         Walk::Out(hx, w) => (hx, w),
                         Walk::Absorbed => break,
                         Walk::Lost => {
@@ -541,17 +541,34 @@ enum Walk {
 const WALK_STEPS: usize = 256;
 
 impl Tracer<'_> {
-    /// A random walk into the mesh at `h` (from outside): in by a cosine
-    /// about the inward normal, exponential steps, Henyey-Greenstein turns,
+    /// A random walk into the mesh at `h` (from outside, seen from `wo`): in
+    /// by a rough refraction through its surface (else a cosine about the
+    /// inward normal), exponential steps, Henyey-Greenstein turns,
     /// until it crosses the same object's surface. Each step's distance by
     /// one channel, chosen by what the walk still carries of it (its weight
     /// times its albedo, as Cycles), the three weighed together (spectral
     /// MIS). `first`: the way in (2), the channel, the distance and the first
     /// turn (2), from the path's sampler; then `rng`.
-    fn walk(&self, h: &Hit, sss: &Subsurface, first: [f32; 6], rng: &mut Rng, stats: &mut Stats) -> Walk {
+    fn walk(&self, h: &Hit, wo: &V3, sss: &Subsurface, first: [f32; 6], rng: &mut Rng, stats: &mut Stats) -> Walk {
         let (sigma_t, alpha) = sss.medium();
         let inward = -h.Ng;
-        let mut dir = Frame::from_normal(inward).to_world(&crate::shading::microfacet::cosine_hemisphere(first[0], first[1])).normalize();
+        let cosine = || Frame::from_normal(inward).to_world(&crate::shading::microfacet::cosine_hemisphere(first[0], first[1])).normalize();
+        // In through the surface's specular interface (a rough refraction,
+        // as Cycles since 4.0), else as a diffuse transmission. The energy
+        // going in is already the BSDF's share: only the way in changes
+        let mut dir = match sss.entry {
+            Some((eta, ggx)) if eta > 1.0 + 1e-4 => {
+                let f = Frame::from_normal(h.N);
+                let wo_l = f.to_local(wo);
+                let refracted = (wo_l.z > 1e-4)
+                    .then(|| ggx.sample_vndf(&wo_l, first[0], first[1]))
+                    .and_then(|m| crate::shading::microfacet::refract(&wo_l, &m, eta))
+                    .map(|t| f.to_world(&t).normalize())
+                    .filter(|d| d.dot(&h.Ng) < -1e-4);
+                refracted.unwrap_or_else(cosine)
+            }
+            _ => cosine(),
+        };
         let mut pos = h.P + inward * self.eps;
         let mut w = V3::repeat(1.0);
         for step in 0..WALK_STEPS {

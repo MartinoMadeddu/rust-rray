@@ -343,6 +343,9 @@ impl OpenPbrBsdf {
                 color: v3(m.subsurface_color).map(|x| x.max(0.0)),
                 radius: v3(m.subsurface_radius_scale).map(|x| x.max(0.0) * r),
                 g: m.subsurface_scatter_anisotropy.clamp(-0.95, 0.95),
+                // Entered through the base's specular interface: its IOR
+                // (the material's, whatever the specular weight) and roughness
+                entry: Some((n_b, spec)),
             });
         }
         let metal_f = fresnel::f82_tint(mu_o, base_color, spec_tint).component_mul(&metal_scale);

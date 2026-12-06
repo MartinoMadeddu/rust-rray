@@ -6,6 +6,24 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.34] - 2026-12-06
+
+### Changed
+
+- Subsurface walk: in by a rough refraction through the material's specular
+  interface (its IOR and roughness; the dielectric over it in a MaterialX
+  network), as Cycles since 4.0, not a diffuse transmission. Light goes in
+  straighter and deeper: redder in shadow edges (red over green up to 15 %
+  more in the test scene's penumbra), slightly darker (5 to 10 %), more so
+  in green and blue. Out of the mesh still as a diffuse.
+
+### Added
+
+- Test scenes for subsurface (`tests/scenes`): `sss_slab.usda`, a thick
+  slab under an even dome (its colour after many bounces), and
+  `sss_terminator.usda`, a head-sized ball with a shadow edge and an
+  ear-thin plate lit from behind, for comparing renderers.
+
 ## [0.3.33] - 2026-12-06
 
 ### Changed

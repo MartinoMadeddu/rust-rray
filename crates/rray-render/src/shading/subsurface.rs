@@ -22,6 +22,10 @@ pub struct Subsurface {
     pub radius: V3,
     /// Henyey-Greenstein anisotropy, in (-1, 1)
     pub g: f32,
+    /// The surface it is entered through: its IOR and roughness. The way in
+    /// is refracted through it (as Cycles since 4.0); `None`, a cosine about
+    /// the inward normal (a diffuse transmission)
+    pub entry: Option<(f32, crate::shading::microfacet::Ggx)>,
 }
 
 impl Subsurface {
@@ -80,7 +84,7 @@ mod tests {
     /// radius, a thinner medium.
     #[test]
     fn colour_and_radius_to_a_medium() {
-        let s = |c: f32, r: f32| Subsurface { weight: V3::repeat(1.0), color: V3::repeat(c), radius: V3::repeat(r), g: 0.0 }.medium();
+        let s = |c: f32, r: f32| Subsurface { weight: V3::repeat(1.0), color: V3::repeat(c), radius: V3::repeat(r), g: 0.0, entry: None }.medium();
         let (_, white) = s(1.0, 1.0);
         let (_, grey) = s(0.5, 1.0);
         assert!(white.x > 0.99 && grey.x < white.x && grey.x > 0.5, "{white:?} {grey:?}");

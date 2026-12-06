@@ -199,6 +199,13 @@ impl Layered {
         if let Some(c) = &surface.bsdf {
             l.flatten(c, outs, V3::repeat(1.0), front, regularize, main);
         }
+        // The walk enters through the dielectric over it, if there is one
+        if let Some(s) = l.subsurface.as_mut() {
+            s.entry = l.lobes[..l.n].iter().find_map(|lobe| match lobe.kind {
+                Kind::Dielectric { eta, ggx, .. } => Some((eta, ggx)),
+                _ => None,
+            });
+        }
         // Sampling probabilities from estimated reflectance at the view direction
         let mut total = 0.0;
         for i in 0..l.n {
@@ -316,6 +323,7 @@ impl Layered {
                         color,
                         radius: v3(g(*radius)).map(|x| x.max(0.0)),
                         g: g(*anisotropy)[0].clamp(-0.95, 0.95),
+                        entry: None,
                     });
                 } else {
                     self.push(Kind::Diffuse { color, sigma: 0.0 }, weight, lobe_n(normal), TAG_SSS);

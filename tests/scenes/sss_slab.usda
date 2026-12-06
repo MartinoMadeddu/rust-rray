@@ -1,0 +1,47 @@
+#usda 1.0
+(
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+# Subsurface check: a slab ten red radii thick under an even white dome,
+# specular off. Seen from above, its centre comes out near the subsurface
+# colour (in ACEScg: about 0.70, 0.57, 0.47), the albedo after many bounces.
+# With a diffuse way in (0.3.33) the walk matched a plain diffuse to 0.3 %;
+# refracted in (0.3.34) it goes deeper: 7 % darker in red, 11 % in green,
+# 14 % in blue.
+def Camera "cam" {
+    float focalLength = 50
+    float2 clippingRange = (0.01, 100)
+    float horizontalAperture = 24
+    float verticalAperture = 24
+    double3 xformOp:translate = (0, 0.5, 0)
+    float3 xformOp:rotateXYZ = (-90, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+}
+def RenderSettings "settings" { rel camera = </cam> uniform int2 resolution = (128, 128) }
+def DomeLight "dome" { float inputs:intensity = 1 color3f inputs:color = (1, 1, 1) }
+def Mesh "slab" {
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+    int[] faceVertexIndices = [4, 5, 6, 7, 1, 0, 3, 2, 0, 4, 7, 3, 5, 1, 2, 6, 3, 7, 6, 2, 0, 1, 5, 4]
+    point3f[] points = [(-0.300000, -0.050000, -0.300000), (0.300000, -0.050000, -0.300000), (0.300000, 0.050000, -0.300000), (-0.300000, 0.050000, -0.300000), (-0.300000, -0.050000, 0.300000), (0.300000, -0.050000, 0.300000), (0.300000, 0.050000, 0.300000), (-0.300000, 0.050000, 0.300000)]
+    rel material:binding = </mtl/skin>
+}
+def Scope "mtl" {
+  def Material "skin" {
+   token outputs:surface.connect = </mtl/skin/s.outputs:surface>
+   def Shader "s" {
+    uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+    float inputs:base_weight = 1
+    color3f inputs:base_color = (0.8, 0.55, 0.45)
+    float inputs:specular_weight = 0
+    float inputs:specular_roughness = 0.4
+    float inputs:specular_ior = 1.4
+    float inputs:subsurface_weight = 1
+    color3f inputs:subsurface_color = (0.8, 0.55, 0.45)
+    float inputs:subsurface_radius = 0.01
+    color3f inputs:subsurface_radius_scale = (1, 0.35, 0.2)
+    token outputs:surface
+   }
+  }
+}

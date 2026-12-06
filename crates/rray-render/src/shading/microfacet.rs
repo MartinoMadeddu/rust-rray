@@ -3,7 +3,7 @@
 use crate::geom::V3;
 use std::f32::consts::PI;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ggx {
     pub ax: f32,
     pub ay: f32,
