@@ -6,6 +6,13 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.32] - 2026-12-06
+
+### Fixed
+
+- The live test of a shader input set for the first time expected a load
+  again; since 0.3.23 it is applied live. Tests only.
+
 ## [0.3.31] - 2026-12-04
 
 ### Removed

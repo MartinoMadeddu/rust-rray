@@ -146,7 +146,7 @@ fn a_shader_input_compiles_its_material_again() {
     let loaded = load(&material_scene((0.1, 0.2, 0.8)), "mat_after.usda", false);
     let d = differs(&render(&live), &render(&loaded));
     assert!(d < 1e-3, "live and loaded differ by {d}");
-    // An input it doesn't have (a connection to make): load again
+    // An input set for the first time: added, live too (0.3.23)
     let new = LiveEdit::Attributes { path: "/mtl/red/surface".into(), values: vec![("inputs:clearcoat".into(), LiveValue::Float(1.0))] };
-    assert_eq!(live.apply(&[new]), Ok(false));
+    assert_eq!(live.apply(&[new]), Ok(true));
 }
