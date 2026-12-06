@@ -6,9 +6,9 @@
 |---|---|
 | USD | `.mtlx` references are found in `.usda` root layers only (not binary or nested layers). Most MaterialX standard-library nodes aren't implemented yet. Collection-based material bindings, UsdSkel skinning, NURBS, volumes and RenderProduct/RenderVar aren't supported. Textures inside `.usdz` archives aren't extracted. |
 | Geometry | Subdivision is uniform (no adaptive refinement), UVs refine linearly, no displacement. |
-| Subsurface | Random walk inside closed meshes (Chiang 2016's mapping, as Cycles); an open mesh or a single sheet shades as diffuse, with a warning. Not guided yet: skin converges slowly. |
+| Subsurface | Random walk inside closed meshes (Chiang 2016's mapping, as Cycles): its first steps stratified by the path's sampler, its channel chosen by what it carries (spectral MIS). An open mesh or a single sheet shades as diffuse, with a warning. Not guided yet. |
 | Curves | Hair: MaterialX `chiang_hair_bsdf` (Chiang 2016), and Rray Hair (`rray_hair`) on it; Rray Hair's medulla is a simplified Yan 2015; other materials shade them as surfaces. No round-tube mode for thick curves. Curve leaves use axis-aligned boxes (split into up to 3 pieces). Oriented bounding boxes, as Embree uses for hair, would traverse faster but build slower; they're planned once load times match other renderers. |
-| Materials | Generalized-Schlick transmission isn't supported; subsurface renders as diffuse; transmission scattering is ignored; anisotropy direction doesn't follow UV tangents yet. |
+| Materials | Generalized-Schlick transmission isn't supported; transmission scattering is ignored; anisotropy direction doesn't follow UV tangents yet. |
 | Ray offsets | Secondary rays start a fixed, scene-scaled distance off the surface (on smooth-shaded meshes, from the smooth surface: see [Rendering](rendering.md#shadow-terminator)). The robust offset of Wächter & Binder 2019 needs hit points reconstructed from barycentrics, planned together. |
 | Lights | No mesh or portal lights, RectLight textures or IES profiles. Transmissive shadows ignore refraction; sharp refractive caustics need a dedicated technique (manifold next-event estimation, planned). |
 | Camera | Far clipping isn't applied (near is). No lens shapes (bokeh blades) or tilt-shift. |

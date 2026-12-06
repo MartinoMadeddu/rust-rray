@@ -117,7 +117,8 @@ Subsurface is currently rendered as a diffuse lobe with `subsurface_color`.
 
 These are documented departures from the full physical model:
 
-- Subsurface is rendered as diffuse (no volumetric random walk).
+- Subsurface is a random walk inside the mesh (on by default; `-sss-walk 0`
+  or Subsurface Walk off: a diffuse lobe of its colour). Not guided yet.
 - Translucent interiors absorb but don't scatter.
 - Fuzz uses a Charlie sheen lobe rather than the Zeltner LTC fit.
 - Thin-film interference is evaluated at three RGB wavelengths rather than spectrally.

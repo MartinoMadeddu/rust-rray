@@ -141,6 +141,9 @@ pub struct OpenPbrBsdf {
     pub interior_absorption: Option<V3>,
     /// The subsurface part, for a random walk (the BSDF holds the rest)
     pub subsurface: Option<super::subsurface::Subsurface>,
+    /// The sampling estimate of the lobes other than diffuse (see
+    /// [`Self::glossy_estimate`])
+    glossy: f32,
     /// Wavelength channel this path is locked to (dispersion)
     pub selected_channel: Option<usize>,
     /// Throughput factor for a newly selected channel (3 × one-hot)
@@ -303,6 +306,7 @@ impl OpenPbrBsdf {
             emission: V3::zeros(),
             interior_absorption,
             subsurface: None,
+            glossy: 0.0,
             selected_channel,
             channel_weight,
             preview: PreviewTerms::default(),
@@ -323,6 +327,7 @@ impl OpenPbrBsdf {
         let w_diffuse = (V3::repeat(1.0) - e_gloss_rgb).map(|x| x.max(0.0)) * w_gloss;
         bsdf.push(Kind::Diffuse, w_diffuse, true, lum(&w_diffuse.component_mul(&rho)) * atten0);
         let total: f32 = bsdf.lobes[..bsdf.n_lobes].iter().map(|l| l.prob).sum();
+        bsdf.glossy = bsdf.lobes[..bsdf.n_lobes].iter().filter(|l| l.kind != Kind::Diffuse).map(|l| l.prob).sum();
         if total > 0.0 {
             for l in &mut bsdf.lobes[..bsdf.n_lobes] {
                 l.prob /= total;
@@ -412,6 +417,7 @@ impl OpenPbrBsdf {
             emission,
             interior_absorption: None,
             subsurface: layered.subsurface,
+            glossy: 0.0,
             selected_channel: None,
             channel_weight: None,
             preview: PreviewTerms { diffuse, specular, transmission, roughness },
@@ -545,6 +551,16 @@ impl OpenPbrBsdf {
     }
 
     /// The diffuse lobe's colour, unlit (the `diffuse_albedo` AOV).
+    /// What the lobes other than diffuse reflect, roughly (their sampling
+    /// estimates): with the diffuse albedo, what a subsurface walk is
+    /// weighed against.
+    pub fn glossy_estimate(&self) -> f32 {
+        match &self.layered {
+            Some(l) => l.glossy,
+            None => self.glossy,
+        }
+    }
+
     pub fn diffuse_albedo(&self) -> V3 {
         if let Some(l) = &self.layered {
             return l.diffuse_albedo();

@@ -117,6 +117,10 @@ pub struct Layered {
     walk: bool,
     /// The subsurface part, for the walk
     pub subsurface: Option<super::subsurface::Subsurface>,
+    /// The sampling estimate of every lobe but the diffuse ones (luminance
+    /// of their reflectance at the view): what a subsurface walk is weighed
+    /// against, with the diffuse albedo
+    pub glossy: f32,
 }
 
 #[inline]
@@ -191,7 +195,7 @@ impl Layered {
     pub fn build(surface: &Surface, outs: &[V4], wo: V3, front: bool, regularize: bool, main: &Frame, fibre: Option<(V3, V3, f32)>, walk: bool, soft_hair: bool, spread_hair: bool) -> Layered {
         let empty = Lobe { kind: Kind::Translucent { color: V3::zeros() }, weight: V3::zeros(), prob: 0.0, frame: None, wo, tag: TAG_DIFFUSE };
         let fibre = fibre.map(|(t, n, h)| (main.to_local(&t), main.to_local(&n), h));
-        let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0, in_coat: 0, hair: None, fibre, walk, soft_hair, spread_hair, subsurface: None };
+        let mut l = Layered { lobes: [empty; MAX_LOBES], n: 0, wo, overflow: 0, in_coat: 0, hair: None, fibre, walk, soft_hair, spread_hair, subsurface: None, glossy: 0.0 };
         if let Some(c) = &surface.bsdf {
             l.flatten(c, outs, V3::repeat(1.0), front, regularize, main);
         }
@@ -204,6 +208,9 @@ impl Layered {
             };
             l.lobes[i].prob = a;
             total += a;
+            if !matches!((&l.lobes[i].kind, l.lobes[i].tag), (Kind::Diffuse { .. } | Kind::Translucent { .. }, TAG_DIFFUSE)) {
+                l.glossy += a;
+            }
         }
         if total > 0.0 {
             for lobe in &mut l.lobes[..l.n] {

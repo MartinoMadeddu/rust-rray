@@ -6,6 +6,20 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.33] - 2026-12-06
+
+### Changed
+
+- Subsurface walk: less noise at the same samples (on a skin-like sphere,
+  16 samples: 27 % less noise, 30 % less colour noise; brightness the same).
+  Its way in, first step and first turn come from the path's sampler, not
+  a generator of its own; each step's channel is chosen by what the walk
+  still carries of it (as Cycles), the three weighed together; walk or the
+  rest of the BSDF is chosen by what each reflects, the specular counted
+  (an all-subsurface material always walks).
+- Docs: subsurface was still described as rendered as diffuse; it is a
+  random walk.
+
 ## [0.3.32] - 2026-12-06
 
 ### Fixed

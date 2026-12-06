@@ -68,6 +68,14 @@ pub mod dim {
     pub const RR: u32 = 6;
     /// Sun / distant-light cone (2D)
     pub const SUN: u32 = 7;
+    /// Subsurface: walk or the rest of the BSDF (1D)
+    pub const SSS: u32 = 9;
+    /// Subsurface walk's first steps: the way in (2D), the channel (1D),
+    /// the distance (1D), the first turn (2D)
+    pub const SSS_IN: u32 = 10;
+    pub const SSS_CHANNEL: u32 = 12;
+    pub const SSS_STEP: u32 = 13;
+    pub const SSS_TURN: u32 = 14;
     /// Environment light samples: 2D each, `ENV + 2k`
     pub const ENV: u32 = 16;
     /// Local-light samples: selection 1D + position 2D each, `LIGHTS + 3k` (up to 32)

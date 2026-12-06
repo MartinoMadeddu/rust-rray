@@ -270,12 +270,21 @@ impl<'a> Tracer<'a> {
             // the BSDF's sample; out of it, on as a white diffuse surface
             if let Some(sss) = bsdf.subsurface {
                 let mean = |v: &V3| (v.x + v.y + v.z) / 3.0;
+                // The walk against what the rest of the BSDF reflects (its
+                // diffuse and its glossy lobes): all subsurface, always a walk
                 let mine = mean(&sss.weight.component_mul(&sss.color));
-                let p = (mine / (mine + mean(&bsdf.diffuse_albedo()) + 0.05)).clamp(0.05, 0.95);
-                let seed = (h.P.x.to_bits() as u64) << 32 ^ (h.P.y.to_bits() as u64) << 16 ^ h.P.z.to_bits() as u64 ^ (ps.get1(dim::RR).to_bits() as u64) << 7 ^ path.depth as u64;
-                let mut rng = Rng::new(seed);
-                if rng.next() < p {
-                    let (exit, w) = match self.walk(&h, &sss, &mut rng, stats) {
+                let rest = mean(&bsdf.diffuse_albedo()) + bsdf.glossy_estimate();
+                let p = if rest <= 1e-4 { 1.0 } else { (mine / (mine + rest)).clamp(0.05, 0.98) };
+                if ps.get1(dim::SSS) < p {
+                    // Its first steps from the path's sampler (stratified
+                    // across the pixel's samples), the rest from a generator
+                    // seeded by it
+                    let [in_u, in_v] = ps.get2(dim::SSS_IN);
+                    let [turn_u, turn_v] = ps.get2(dim::SSS_TURN);
+                    let first = [in_u, in_v, ps.get1(dim::SSS_CHANNEL), ps.get1(dim::SSS_STEP), turn_u, turn_v];
+                    let seed = (h.P.x.to_bits() as u64) << 32 ^ (h.P.y.to_bits() as u64) << 16 ^ h.P.z.to_bits() as u64 ^ (ps.get1(dim::RR).to_bits() as u64) << 7 ^ path.depth as u64;
+                    let mut rng = Rng::new(seed);
+                    let (exit, w) = match self.walk(&h, &sss, first, &mut rng, stats) {
                         Walk::Out(hx, w) => (hx, w),
                         Walk::Absorbed => break,
                         Walk::Lost => {
@@ -533,23 +542,38 @@ const WALK_STEPS: usize = 256;
 
 impl Tracer<'_> {
     /// A random walk into the mesh at `h` (from outside): in by a cosine
-    /// about the inward normal, exponential steps (one channel chosen, the
-    /// three weighed: spectral MIS), Henyey-Greenstein turns, until it
-    /// crosses the same object's surface.
-    fn walk(&self, h: &Hit, sss: &Subsurface, rng: &mut Rng, stats: &mut Stats) -> Walk {
+    /// about the inward normal, exponential steps, Henyey-Greenstein turns,
+    /// until it crosses the same object's surface. Each step's distance by
+    /// one channel, chosen by what the walk still carries of it (its weight
+    /// times its albedo, as Cycles), the three weighed together (spectral
+    /// MIS). `first`: the way in (2), the channel, the distance and the first
+    /// turn (2), from the path's sampler; then `rng`.
+    fn walk(&self, h: &Hit, sss: &Subsurface, first: [f32; 6], rng: &mut Rng, stats: &mut Stats) -> Walk {
         let (sigma_t, alpha) = sss.medium();
         let inward = -h.Ng;
-        let mut dir = Frame::from_normal(inward).to_world(&crate::shading::microfacet::cosine_hemisphere(rng.next(), rng.next())).normalize();
+        let mut dir = Frame::from_normal(inward).to_world(&crate::shading::microfacet::cosine_hemisphere(first[0], first[1])).normalize();
         let mut pos = h.P + inward * self.eps;
         let mut w = V3::repeat(1.0);
         for step in 0..WALK_STEPS {
-            let c = ((rng.next() * 3.0) as usize).min(2);
-            let t = -(1.0 - rng.next()).max(1e-12).ln() / sigma_t[c];
+            let (u_c, u_t) = if step == 0 { (first[2], first[3]) } else { (rng.next(), rng.next()) };
+            // The channels' chances: what the walk carries of each
+            let carried = w.component_mul(&alpha).map(|x| x.max(0.0));
+            let sum = carried.x + carried.y + carried.z;
+            let chance = if sum > 1e-12 { carried / sum } else { V3::repeat(1.0 / 3.0) };
+            let c = if u_c < chance.x {
+                0
+            } else if u_c < chance.x + chance.y {
+                1
+            } else {
+                2
+            };
+            let t = -(1.0 - u_t).max(1e-12).ln() / sigma_t[c];
             let Some((mut hx, d)) = self.boundary(pos, dir, h.instance, stats) else { return Walk::Lost };
             if d <= t {
-                // Out: the chance of getting this far, over the three channels
+                // Out: the chance of getting this far, each channel's by its
+                // chance of being the one chosen
                 let tr = (-sigma_t * d).map(f32::exp);
-                w = w.component_mul(&tr) / ((tr.x + tr.y + tr.z) / 3.0).max(1e-12);
+                w = w.component_mul(&tr) / chance.dot(&tr).max(1e-12);
                 let out = if hx.Ng.dot(&dir) > 0.0 { hx.Ng } else { -hx.Ng };
                 hx.N = if hx.N.dot(&out) > 0.0 { hx.N } else { -hx.N };
                 hx.Ng = out;
@@ -561,10 +585,11 @@ impl Tracer<'_> {
             }
             // Scattered at t
             let tr = (-sigma_t * t).map(f32::exp);
-            let pdf = sigma_t.component_mul(&tr);
-            w = w.component_mul(&alpha.component_mul(&sigma_t).component_mul(&tr)) / ((pdf.x + pdf.y + pdf.z) / 3.0).max(1e-12);
+            let pdf = chance.dot(&sigma_t.component_mul(&tr));
+            w = w.component_mul(&alpha.component_mul(&sigma_t).component_mul(&tr)) / pdf.max(1e-12);
             pos += dir * t;
-            dir = sample_hg(&dir, sss.g, rng.next(), rng.next());
+            let (u1, u2) = if step == 0 { (first[4], first[5]) } else { (rng.next(), rng.next()) };
+            dir = sample_hg(&dir, sss.g, u1, u2);
             if step >= 8 {
                 let q = w.max().min(0.99);
                 if rng.next() >= q {
