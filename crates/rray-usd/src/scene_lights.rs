@@ -9,14 +9,25 @@ use rray_scene as rs;
 
 impl<'s> Ctx<'s> {
     /// `light_radiance`: intensity · 2^exposure · color (· color temperature), and the scalar part.
-    fn light_radiance_scene(l: &rs::Light, t: f64) -> (V3, f32) {
+    /// Its radiance in the working space and its scale (intensity, exposure).
+    /// The colour is authored in the working space, as every constant colour
+    /// is; the colour temperature's colour, worked out in linear Rec.709, is
+    /// converted with `to_working`.
+    fn light_radiance_scene(l: &rs::Light, t: f64, to_working: &[[f32; 3]; 3]) -> (V3, f32) {
         let intensity = l.intensity.at(t).unwrap_or(1.0) as f64;
         let exposure = l.exposure.at(t).unwrap_or(0.0) as f64;
         let color = l.color.at(t).unwrap_or([1.0; 3]);
         let scale = (intensity * 2f64.powf(exposure)) as f32;
         let mut c = V3::new(color[0], color[1], color[2]);
         if l.enable_color_temperature {
-            c = c.component_mul(&lights::color_temperature(l.color_temperature));
+            let k = lights::color_temperature(l.color_temperature);
+            let m = to_working;
+            let k = V3::new(
+                m[0][0] * k.x + m[0][1] * k.y + m[0][2] * k.z,
+                m[1][0] * k.x + m[1][1] * k.y + m[1][2] * k.z,
+                m[2][0] * k.x + m[2][1] * k.y + m[2][2] * k.z,
+            );
+            c = c.component_mul(&k);
         }
         (c * scale, scale)
     }
@@ -32,14 +43,8 @@ impl<'s> Ctx<'s> {
     /// A scene-layer light as the renderer's (None for a dome), its link bits
     /// left at 0. Also used by live edits (`crate::live`).
     pub(crate) fn light_desc(name: &str, l: &rs::Light, world: &M4, t: f64, to_working: &[[f32; 3]; 3], warnings: &mut Vec<String>) -> Option<LightDesc> {
-        let (mut radiance, _) = Self::light_radiance_scene(l, t);
-        // Colour (and colour temperature) are linear Rec.709: into the working space
-        let m = *to_working;
-        radiance = V3::new(
-            m[0][0] * radiance.x + m[0][1] * radiance.y + m[0][2] * radiance.z,
-            m[1][0] * radiance.x + m[1][1] * radiance.y + m[1][2] * radiance.z,
-            m[2][0] * radiance.x + m[2][1] * radiance.y + m[2][2] * radiance.z,
-        );
+        // In the working space already (see `light_radiance_scene`)
+        let (mut radiance, _) = Self::light_radiance_scene(l, t, to_working);
         let normalize = l.normalize;
         let m3: Matrix3<f64> = world.fixed_view::<3, 3>(0, 0).into_owned();
         let vec = |x: f64, y: f64, z: f64| {
@@ -125,11 +130,10 @@ impl<'s> Ctx<'s> {
     /// `dome`, from a scene-layer dome light (`type_name`: `DomeLight` or `DomeLight_1`).
     pub(crate) fn dome_scene(&mut self, type_name: &str, l: &rs::Light, world: &M4, t: f64) {
         let rs::LightKind::Dome { texture: authored, pole_axis, texture_colour, .. } = &l.kind else { return };
-        let (_, scale) = Self::light_radiance_scene(l, t);
-        let c = l.color.at(t).unwrap_or([1.0; 3]);
-        // Dome colour into the working space (the texture is converted when loaded)
-        let m = self.to_working;
-        let color: [f32; 3] = std::array::from_fn(|i| m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2]);
+        let (_, scale) = Self::light_radiance_scene(l, t, &self.to_working);
+        // The dome's colour is authored in the working space (its texture is
+        // converted when loaded)
+        let color = l.color.at(t).unwrap_or([1.0; 3]);
         let authored = authored.clone().filter(|a| !a.is_empty());
         let texture = authored.as_ref().and_then(|a| {
             let p = PathBuf::from(a);

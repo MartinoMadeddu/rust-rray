@@ -6,6 +6,21 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.36] - 2026-12-06
+
+### Changed
+
+- Colour values authored in the scene are taken as the working space, as
+  Arnold takes them: material and MaterialX constants, colour primvars
+  (`displayColor`), light and dome colours. They were taken as linear
+  Rec.709 and converted (ACEScg: (0.8, 0.55, 0.45) became 0.70, 0.57, 0.47,
+  paler). Rendering is in the working space and textures are converted to
+  it, so a typed value means the same. A MaterialX input naming its own
+  `colorspace` is still converted from it; colour temperature and the
+  procedural sky, worked out in Rec.709, still are. With a linear Rec.709
+  working space nothing changes. Against Arnold on the subsurface test
+  scene, the lit side now matches within 5 %.
+
 ## [0.3.35] - 2026-12-06
 
 ### Fixed

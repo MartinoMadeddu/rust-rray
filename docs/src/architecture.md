@@ -445,11 +445,12 @@ once per image (matrix from the working space, LUT loaded on first use).
 8/16-bit and a float file; the texture system picks one once the file is
 read and applies the matrix after filtering (`Texture::sample`).
 
-**Working space.** Colour inputs are converted where they enter: the MaterialX compiler
-(`compile_in`) converts colour-typed constants (by their nodedef type) at compile time and colour
-primvar reads with three dot products; texture reads come converted from the texture system
-(`TextureSlot::colour`; data is never converted); the importer converts
-material constants (`Material::convert_colors`), light radiance and the dome colour; the HDRI
+**Working space.** Authored colour values are in the working space already: material constants,
+colour primvars, light and dome colours are taken as they are. The MaterialX compiler
+(`compile_in`) converts a colour-typed constant only when its input names a `colorspace`
+(`color_value`; the subsurface radius never: `is_distance`); texture reads come converted from the
+texture system (`TextureSlot::colour`; data is never converted); colour temperature is worked out
+in linear Rec.709 and converted (`light_radiance_scene`); the HDRI
 loader (`load_colour`) converts texels through the config; the procedural sky is built per working space
 (`RenderSettings::working_space`). ACEScg is the default; with linear Rec.709 every conversion is
 skipped (renders identical to before colour management). EXRs carry the working space's `chromaticities`; the GUI's layer export converts edited

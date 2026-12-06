@@ -377,13 +377,15 @@ With the **Raw** view, linear values look dark and contrasty. That's expected, a
 that nothing is baking a curve into the render.
 
 **Working space.** Rendering happens in **ACEScg** (default) or linear Rec.709
-(`-working-space lin_rec709`, or *Working space* in the GUI). Colour inputs are converted into it at
-load: textures by their colour space (colour textures only, data never), material and
-MaterialX colour constants, colour primvars (`displayColor`), light colours and colour
-temperature, and the HDRI (by its colour space through the OCIO config, see
-[Textures](textures.md#color-spaces): Auto, a float HDRI is the rendering
-space). Greys and white lights are unchanged; saturated
-colours bounce more richly in ACEScg's wider gamut. EXRs are written in the working space and
+(`-working-space lin_rec709`, or *Working space* in the GUI). Textures are converted into it at
+load by their colour space (colour textures only, data never), and the HDRI (by its colour space
+through the OCIO config, see [Textures](textures.md#color-spaces): Auto, a float HDRI is the
+rendering space). Colour values authored in the scene (material and MaterialX constants, colour
+primvars such as `displayColor`, light and dome colours) are taken as the working space already,
+as Arnold takes them: an ACEScg scene's (0.8, 0.55, 0.45) is that in ACEScg. A MaterialX input
+with its own `colorspace` is converted from it. Colours Rray works out itself in linear Rec.709
+(colour temperature, the procedural sky) are converted. The subsurface radius is a distance
+per channel and never converted. EXRs are written in the working space and
 tagged with its chromaticities, and the views convert from it. Demo-scene and OBJ / STL materials
 and the built-in procedural sky (used without an HDRI) are converted too.
 

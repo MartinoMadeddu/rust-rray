@@ -356,10 +356,12 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// Convert a colour value to the working space: `v` (in the colour space authored
-    /// on the input, else linear Rec.709) when the input is colour-typed.
+    /// Convert a colour value to the working space: `v`, in the colour space
+    /// authored on the input, when the input is colour-typed. A colour with
+    /// none authored is in the working space already (as Arnold takes it):
+    /// rendering is in the working space, textures are converted to it.
     fn color_value(&mut self, node: &Node, name: &str, v: Val) -> Val {
-        if self.working == ColorSpace::LinRec709 && node.colorspace.get(name).is_none() {
+        if node.colorspace.get(name).is_none() {
             return v; // the common case: nothing to convert
         }
         let ty = self
@@ -371,7 +373,7 @@ impl<'a> Compiler<'a> {
         if !ty.starts_with("color") || is_distance(name) {
             return v;
         }
-        let from = node.colorspace.get(name).map_or(ColorSpace::LinRec709, |cs| primaries_of(cs));
+        let from = node.colorspace.get(name).map_or(self.working, |cs| primaries_of(cs));
         self.to_working(v, from)
     }
 
@@ -679,11 +681,10 @@ impl<'a> Compiler<'a> {
                 } else {
                     let input = if node.category == "UsdPrimvarReader" { "fallback" } else { "default" };
                     if node.ty.starts_with("color") {
-                        // Colour primvars (displayColor, …) are Rec.709: read with the raw
-                        // default, then convert the whole read once
+                        // Colour primvars (displayColor, …) are in the working space,
+                        // as every authored colour is
                         let default = self.get_raw(scope, node, input, z).unwrap_or(Val::Const(z));
-                        let read = self.primvar(name, default);
-                        Some(self.to_working(read, ColorSpace::LinRec709))
+                        Some(self.primvar(name, default))
                     } else {
                         let default = self.get(scope, node, input, z).unwrap_or(Val::Const(z));
                         Some(self.primvar(name, default))

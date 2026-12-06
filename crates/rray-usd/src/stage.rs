@@ -166,18 +166,15 @@ pub fn load(path: &Path, mut opts: UsdOptions) -> Result<UsdImport, String> {
     let ctx_materials = &ctx.materials;
     let ctx_networks = &ctx.networks;
     let ctx_sources = &ctx.material_sources;
-    // Material colours (USD shader inputs, displayColor) into the working space
-    let (to_working, convert) = (ctx.to_working, ctx.working != rray_color::ColorSpace::LinRec709);
+    // Material colours (USD shader inputs, displayColor) are authored in the
+    // working space, as every constant colour is: taken as they are
     let mut material_of = |key: &str| -> usize {
         if let Some(&i) = mat_index.get(key) {
             return i;
         }
         material_sources.push(ctx_sources.get(key).cloned());
         networks.push(ctx_networks.get(key).filter(|n| !n.is_empty()).cloned().map(Arc::new));
-        let (name, mut mat) = ctx_materials.get(key).cloned().unwrap_or_else(|| ("Unbound (default)".to_string(), Material::default()));
-        if convert {
-            mat.convert_colors(&to_working);
-        }
+        let (name, mat) = ctx_materials.get(key).cloned().unwrap_or_else(|| ("Unbound (default)".to_string(), Material::default()));
         materials.push((name, mat));
         mat_index.insert(key.to_string(), materials.len() - 1);
         materials.len() - 1

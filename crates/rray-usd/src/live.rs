@@ -494,13 +494,11 @@ impl Session {
         // An import context over an empty stage and the kept scene layer
         let empty = empty_stage()?;
         let opts = crate::UsdOptions { working_space: live.materials.working_space, ..Default::default() };
-        let (mut mat, net) = {
+        let (mat, net) = {
             let mut ctx = crate::stage::new_ctx(&empty, Some(&live.scene), &live.materials.layer, &opts, Some(live.time), live.root, (0.0, 0.0), Default::default());
             ctx.resolve_material_scene(&live.scene, path)
         };
-        if live.materials.working_space != rray_color::ColorSpace::LinRec709 {
-            mat.convert_colors(&live.to_working);
-        }
+        // Its colours are in the working space, as authored
         let mut warnings = vec![];
         let net = crate::session::resolve_textures(vec![net.filter(|n| !n.is_empty()).map(Arc::new)], &mut live.materials.textures, &mut warnings, &mut |_| {})
             .pop()
