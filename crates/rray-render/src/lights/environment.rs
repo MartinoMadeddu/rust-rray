@@ -357,7 +357,10 @@ fn load_with(
     };
     let img = decoded.into_rgb32f();
     let (w, h) = (img.width() as usize, img.height() as usize);
-    let clean = |v: f32| if v.is_finite() && v > 0.0 { v.min(65504.0) } else { 0.0 };
+    // Not a number, infinite or negative: none. Bright values stay: a sun in a
+    // float EXR goes far past half-float's 65504 (capped there, a sun of
+    // 117 000 lit about a fifth too dimly)
+    let clean = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
     let decode = |v: f32| if t.srgb && integer { rray_color::srgb_decode(v) } else { v };
     let pixels: Vec<[f32; 3]> = img
         .into_raw()
@@ -370,6 +373,29 @@ fn load_with(
         .collect();
 
     Environment::from_pixels(name, w, h, pixels)
+}
+
+/// Each pixel the brightest (per channel) of its 3 × 3 neighbourhood: the
+/// wrap-around in u, clamped in v. Everything bilinear lookup can return near a
+/// pixel is then under its sampling weight.
+fn dilate(src: &[[f32; 3]], w: usize, h: usize) -> Vec<[f32; 3]> {
+    (0..w * h)
+        .into_par_iter()
+        .map(|k| {
+            let (x, y) = (k % w, k / w);
+            let mut m = src[k];
+            for dy in [-1i64, 0, 1] {
+                let yy = (y as i64 + dy).clamp(0, h as i64 - 1) as usize;
+                for dx in [w - 1, 0, 1] {
+                    let p = src[yy * w + (x + dx) % w];
+                    for c in 0..3 {
+                        m[c] = m[c].max(p[c]);
+                    }
+                }
+            }
+            m
+        })
+        .collect()
 }
 
 /// Area-average resample to (ow, oh).
@@ -423,9 +449,16 @@ impl Environment {
 
         // --- Importance sampling distribution: a coarse <=512-wide grid, refined to full
         // resolution in the cells that are uneven inside (see EnvDistribution) ---
+        // Built on the map widened by a pixel (each its 3 × 3 neighbourhood's
+        // brightest): radiance is looked up bilinearly, so a small bright source
+        // (a sun a few pixels across) lights from half a pixel around its own
+        // pixels too. Sampled from its pixels alone, that rim, about a quarter of
+        // such a sun, was left to BSDF sampling, which almost never finds it: the
+        // sun lit about a quarter too dimly.
+        let widened = dilate(&pixels, w, h);
         let factor = w.div_ceil(512).max(1);
         let (dw, dh) = ((w / factor).max(1), (h / factor).max(1));
-        let small = downsample(&pixels, w, h, dw, dh);
+        let small = downsample(&widened, w, h, dw, dh);
         // MIS compensation (Karlík et al. 2019): sample ∝ max(L − L̄, 0), where L̄ is the
         // map's average over the sphere. Light sampling then concentrates on the bright
         // parts; the flat remainder is covered by BSDF sampling through MIS (which
@@ -458,7 +491,8 @@ impl Environment {
             (0..dw * dh).into_par_iter().map(|k| (luminance(small[k]) + 1e-8) * sin_row(k / dw)).collect()
         };
         let coarse = Distribution2D::new(func, dw, dh);
-        let (cell, tables) = refine_cells(&pixels, w, h, &coarse, mean_lum);
+        let (cell, tables) = refine_cells(&widened, w, h, &coarse, mean_lum);
+        drop(widened);
         let dist = EnvDistribution { coarse, cell, tables };
 
         // --- Diffuse irradiance map (brute-force cosine convolution) ---

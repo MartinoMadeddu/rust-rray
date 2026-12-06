@@ -6,6 +6,24 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.38] - 2026-12-06
+
+### Fixed
+
+- Dome HDRIs: values were capped at 65504 (half-float's largest) as the
+  map was read. A float EXR's sun goes far past it (117 000 in a 2k
+  racetrack HDRI): such a sun lit a quarter too dimly, against Arnold the
+  whole key light 20 to 25 % darker. A white plane under that HDRI now
+  comes out at the map's irradiance exactly.
+
+### Changed
+
+- Dome sampling is built on the map widened by a pixel around bright
+  spots: radiance is looked up between pixels, so a sun a few pixels
+  across also lights from the half pixel around it, which only BSDF
+  sampling could find. Same brightness, 5 times less noise from a small
+  sun at the same samples.
+
 ## [0.3.37] - 2026-12-06
 
 ### Fixed
