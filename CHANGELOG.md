@@ -6,6 +6,12 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+### Fixed
+
+- `Cargo.lock`: 0.3.35's version bump also moved the futures crates and
+  `pkg-config` to 0.3.35, which doesn't exist: the build failed to resolve.
+  Back to 0.3.34.
+
 ## [0.3.36] - 2026-12-06
 
 ### Changed
