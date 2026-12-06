@@ -6,6 +6,12 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+### Fixed
+
+- The subsurface and light-linking test scenes were not valid USD (two
+  properties on one line): Arnold's USD left them out. Rray's reader took
+  them. Checked with Pixar's USD now.
+
 ## [0.3.34] - 2026-12-06
 
 ### Changed

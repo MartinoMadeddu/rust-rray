@@ -18,8 +18,14 @@ def Camera "cam" {
     float3 xformOp:rotateXYZ = (-90, 0, 0)
     uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
 }
-def RenderSettings "settings" { rel camera = </cam> uniform int2 resolution = (128, 128) }
-def DomeLight "dome" { float inputs:intensity = 1 color3f inputs:color = (1, 1, 1) }
+def RenderSettings "settings" {
+    rel camera = </cam>
+    uniform int2 resolution = (128, 128)
+}
+def DomeLight "dome" {
+    float inputs:intensity = 1
+    color3f inputs:color = (1, 1, 1)
+}
 def Mesh "slab" {
     uniform token subdivisionScheme = "none"
     int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
