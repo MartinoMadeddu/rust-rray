@@ -6,6 +6,16 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.39] - 2026-12-07
+
+### Fixed
+
+- A material with both a universal surface (`outputs:surface`) and a
+  MaterialX one (`outputs:mtlx:surface`) rendered the universal one. Rray's
+  own context and MaterialX's now come first, as a renderer takes them in
+  USD: a MaterialX network Imago makes over a file's UsdPreviewSurface, at
+  the same path, is the one rendered, and its edits show.
+
 ## [0.3.38] - 2026-12-06
 
 ### Fixed

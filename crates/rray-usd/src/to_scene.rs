@@ -940,15 +940,22 @@ impl<'s> Translator<'s> {
     fn material(&self, prim: &Prim) -> rs::Material {
         let mut m = rs::Material::default();
         let mut seen = HashSet::new();
-        // Terminals in the importer's order: the universal one, then any render-context
-        // `outputs:<context>:<terminal>` (e.g. `outputs:mtlx:surface`, `outputs:ri:surface`)
-        // in property order
+        // Terminals as a renderer takes them in USD: its own render contexts first
+        // (`outputs:rray:surface`, then MaterialX's `outputs:mtlx:surface`), then
+        // the universal `outputs:surface`, then any other context in property order
+        // (`outputs:ri:surface`). A material made over another's (Imago's MaterialX
+        // over a file's UsdPreviewSurface, at the same path) has both: its own wins.
         let props: Vec<String> = prim.property_names().unwrap_or_default().iter().map(|t| t.as_str().to_string()).collect();
         for (slot, terminal) in ["surface", "displacement", "volume"].into_iter().enumerate() {
             let base = format!("outputs:{terminal}");
             let suffix = format!(":{terminal}");
-            let names: Vec<String> = std::iter::once(base.clone())
-                .chain(props.iter().filter(|p| p.starts_with("outputs:") && p.ends_with(&suffix) && **p != base).cloned())
+            let ours = [format!("outputs:rray:{terminal}"), format!("outputs:mtlx:{terminal}")];
+            let names: Vec<String> = ours
+                .iter()
+                .filter(|n| props.contains(n))
+                .cloned()
+                .chain(std::iter::once(base.clone()))
+                .chain(props.iter().filter(|p| p.starts_with("outputs:") && p.ends_with(&suffix) && **p != base && !ours.contains(p)).cloned())
                 .collect();
             for n in &names {
                 if let Source::Node(node, output) = self.resolve(&prim.attribute(n.as_str()), 0) {

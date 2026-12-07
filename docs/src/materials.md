@@ -244,6 +244,12 @@ transmission isn't supported yet.
 
 ## Converting other shading models
 
+A material's surface is taken from its outputs as a renderer takes them in
+USD: Rray's own (`outputs:rray:surface`), then MaterialX's
+(`outputs:mtlx:surface`), then the universal `outputs:surface`, then any other
+render context. A material with a MaterialX network made over a
+UsdPreviewSurface one, at the same path, renders its MaterialX network.
+
 | Source | Mapping |
 |---|---|
 | **MaterialX OpenPBR Surface** | 1:1. |

@@ -150,3 +150,26 @@ fn a_shader_input_compiles_its_material_again() {
     let new = LiveEdit::Attributes { path: "/mtl/red/surface".into(), values: vec![("inputs:clearcoat".into(), LiveValue::Float(1.0))] };
     assert_eq!(live.apply(&[new]), Ok(true));
 }
+
+/// A material with the universal surface (UsdPreviewSurface, red) and a
+/// MaterialX one over it (green), as Imago makes over a file's material at
+/// the same path: the MaterialX one is rendered, as a renderer's own context
+/// comes before the universal in USD.
+#[test]
+fn a_material_s_materialx_surface_comes_before_its_universal_one() {
+    let text = material_scene((1.0, 0.0, 0.0)).replace(
+        "  token outputs:surface.connect = </mtl/red/surface.outputs:surface>",
+        r#"  token outputs:surface.connect = </mtl/red/surface.outputs:surface>
+  token outputs:mtlx:surface.connect = </mtl/red/green.outputs:out>
+  def Shader "green" {
+   uniform token info:id = "ND_standard_surface_surfaceshader"
+   float inputs:base = 1
+   color3f inputs:base_color = (0, 1, 0)
+   float inputs:specular = 0
+   token outputs:out
+  }"#,
+    );
+    let img = render(&load(&text, "contexts.usda", false));
+    let (r, g) = img.chunks_exact(4).fold((0.0, 0.0), |(r, g), p| (r + p[0], g + p[1]));
+    assert!(g > 5.0 * r, "rendered the universal surface: red {r}, green {g}");
+}
