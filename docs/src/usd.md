@@ -217,7 +217,7 @@ All UsdLux light types except mesh and portal lights. See [Lights](lights.md).
 | `horizontalApertureOffset`, `verticalApertureOffset` | Yes |
 | Aspect conform | USD's default **expandAperture**: when the image aspect differs from the film back, the aperture grows to fit. |
 | `clippingRange` | Near applied (camera rays start on the near plane); far not yet. |
-| `focusDistance`, `fStop` (depth of field) | Yes: a thin lens, focal length / `fStop` wide (focal length in tenths of a scene unit, as USD says), in focus at `focusDistance`. `fStop` 0 = a pinhole. |
+| `focusDistance`, `fStop` (depth of field) | Yes: a thin lens, focal length / `fStop` wide (focal length in millimetres, whatever the stage's units, as cameras and DCCs have it: through `metersPerUnit`, centimetres when unset), in focus at `focusDistance`. `fStop` 0 = a pinhole. |
 | Motion blur (`shutter:open` / `shutter:close`) | Yes. Camera, transforms and deforming meshes. |
 
 `rray` renders through the camera named by `-camera`, else the RenderSettings camera, else the

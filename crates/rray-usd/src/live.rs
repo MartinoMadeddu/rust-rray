@@ -320,7 +320,7 @@ impl Session {
                     // A camera
                     if let Some(c) = self.cameras.iter_mut().find(|c| c.name == *path) {
                         if let Some(rs::PrimKind::Camera(cam)) = rs::Path::new(path).ok().and_then(|p| live.scene.get(&p)).map(|q| &q.kind) {
-                            *c = Ctx::camera_at(path, cam, &world, live.time);
+                            *c = Ctx::camera_at(path, cam, &world, live.time, live.scene.info.meters_per_unit);
                         }
                     }
                 }

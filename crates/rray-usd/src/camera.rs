@@ -32,18 +32,32 @@ pub fn view_from_usd(cam: &UsdCamera, width: usize, height: usize) -> View {
     }
 }
 
+/// The aperture's radius in scene units: a `focal` mm lens at `f_stop`, on a
+/// stage of `meters_per_unit` (centimetres when unset); 0 without depth of
+/// field (f-stop or focus distance 0).
+pub(crate) fn lens_radius(focal: f64, f_stop: f32, focus: f32, meters_per_unit: Option<f64>) -> f32 {
+    if f_stop <= 0.0 || focus <= 0.0 {
+        return 0.0;
+    }
+    let mpu = meters_per_unit.filter(|m| *m > 0.0).unwrap_or(0.01);
+    let focal_units = focal * 0.001 / mpu;
+    (focal_units / f_stop as f64 * 0.5) as f32
+}
+
 impl<'s> Ctx<'s> {
     /// `camera`, from a scene-layer camera. With `close` (its world transform and time
     /// at shutter close), the camera moves during the shutter: `world` / `t` are then
     /// at shutter open, and the close pose is attached for motion blur.
     pub(crate) fn camera_scene(&mut self, name: &str, c: &rs::Camera, world: &M4, t: f64, close: Option<(&M4, f64)>) {
-        let mut cam = Self::camera_at(name, c, world, t);
-        cam.at_close = close.map(|(w, tc)| Box::new(Self::camera_at(name, c, w, tc)));
+        let mpu = self.scene.and_then(|s| s.info.meters_per_unit);
+        let mut cam = Self::camera_at(name, c, world, t, mpu);
+        cam.at_close = close.map(|(w, tc)| Box::new(Self::camera_at(name, c, w, tc, mpu)));
         self.cameras.push(cam);
     }
 
-    /// A camera's pose and lens at time `t` with world transform `world`.
-    pub(crate) fn camera_at(name: &str, c: &rs::Camera, world: &M4, t: f64) -> UsdCamera {
+    /// A camera's pose and lens at time `t` with world transform `world`, on a
+    /// stage of `meters_per_unit` (USD's default, centimetres, when unset).
+    pub(crate) fn camera_at(name: &str, c: &rs::Camera, world: &M4, t: f64, meters_per_unit: Option<f64>) -> UsdCamera {
         let focal = c.focal_length.at(t).unwrap_or(50.0) as f64;
         let (hap, vap) = (c.horizontal_aperture, c.vertical_aperture);
         let (hoff, voff) = (c.horizontal_aperture_offset, c.vertical_aperture_offset);
@@ -57,9 +71,10 @@ impl<'s> Ctx<'s> {
         let focus = c.focus_distance.at(t).unwrap_or(0.0);
         // World units per camera unit (a scaled camera, a stage in other units)
         let unit = (m3.determinant().abs().cbrt() as f32).max(1e-12);
-        // USD: focal length in tenths of a scene unit, f-stop 0 = no depth of field
+        // The lens in millimetres, whatever the stage's units (as DCCs and
+        // cameras have it); f-stop 0 = no depth of field
         let f_stop = c.f_stop.at(t).unwrap_or(0.0);
-        let lens_radius = if f_stop > 0.0 && focus > 0.0 { focal as f32 * 0.1 / f_stop * 0.5 * unit } else { 0.0 };
+        let lens_radius = lens_radius(focal, f_stop, focus, meters_per_unit) * unit;
         UsdCamera {
             name: name.to_string(),
             at_close: None,
@@ -222,3 +237,18 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
     applied
 }
 
+
+#[cfg(test)]
+mod lens_tests {
+    /// A 50 mm lens at f/8 opens 6.25 mm: radius 3.125 mm, in metres on a
+    /// metre stage, in centimetres on a centimetre one (and when unset).
+    #[test]
+    fn the_lens_is_in_millimetres() {
+        let r = super::lens_radius(50.0, 8.0, 2.0, Some(1.0));
+        assert!((r - 0.003125).abs() < 1e-7, "{r}");
+        let r = super::lens_radius(50.0, 8.0, 2.0, Some(0.01));
+        assert!((r - 0.3125).abs() < 1e-6, "{r}");
+        assert_eq!(super::lens_radius(50.0, 8.0, 2.0, None), r);
+        assert_eq!(super::lens_radius(50.0, 0.0, 2.0, Some(1.0)), 0.0);
+    }
+}

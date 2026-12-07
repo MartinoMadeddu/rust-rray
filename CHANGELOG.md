@@ -6,6 +6,15 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.40] - 2026-12-07
+
+### Fixed
+
+- Depth of field: the lens is in millimetres, whatever the stage's units,
+  through `metersPerUnit` (centimetres when unset, as before). It was taken
+  in tenths of a scene unit: on a metre stage the aperture was 100 times too
+  wide (f/8 rendered as f/0.08), the focus far too shallow.
+
 ## [0.3.39] - 2026-12-07
 
 ### Fixed
