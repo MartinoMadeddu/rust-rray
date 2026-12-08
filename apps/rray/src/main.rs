@@ -92,6 +92,8 @@ Options:
                             (default 1). 0 = every camera a pinhole.
     -sss-walk 0|1           Subsurface by random walk (default 1); 0 = a diffuse lobe of
                             its colour (faster, flatter).
+    -sss-guiding 0|1        The walk guided towards the way out (Dwivedi, as Cycles';
+                            default 0): the same result, by other paths.
     -aov a,b,…              AOVs written beside the beauty in the EXR (diffuse.R, …, Z):
                             diffuse specular transmission sss coat sheen diffuse_albedo
                             direct indirect emission background P N restP Z, or all.
@@ -151,6 +153,7 @@ struct Args {
     default_light: bool,
     dof: bool,
     sss_walk: bool,
+    sss_guiding: Option<bool>,
     aovs: Vec<rray_render::film::Aov>,
     clamp: Option<f32>,
     compare: Option<PathBuf>,
@@ -202,6 +205,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         default_light: true,
         dof: true,
         sss_walk: true,
+        sss_guiding: None,
         aovs: vec![],
         clamp: None,
         compare: None,
@@ -281,6 +285,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "-motion-blur" => a.no_motion_blur = !on_off(value(&mut it, "-motion-blur")?, "-motion-blur")?,
             "-dof" => a.dof = on_off(value(&mut it, "-dof")?, "-dof")?,
             "-sss-walk" => a.sss_walk = on_off(value(&mut it, "-sss-walk")?, "-sss-walk")?,
+            "-sss-guiding" => a.sss_guiding = Some(on_off(value(&mut it, "-sss-guiding")?, "-sss-guiding")?),
             "-aov" => {
                 let v = value(&mut it, "-aov")?;
                 let (aovs, unknown) = if v == "all" { (rray_render::film::Aov::ALL.to_vec(), vec![]) } else { rray_render::film::aov::parse(&v) };
@@ -541,6 +546,9 @@ fn main() -> ExitCode {
     settings.default_light = args.default_light;
     settings.depth_of_field = args.dof;
     settings.subsurface_walk = args.sss_walk;
+    if let Some(g) = args.sss_guiding {
+        settings.subsurface_guiding = g;
+    }
     settings.aovs = args.aovs.clone();
     if let Some(c) = args.clamp {
         settings.clamp = c.max(0.0);

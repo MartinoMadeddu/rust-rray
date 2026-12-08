@@ -285,6 +285,17 @@ was, counted: `rray` and Imago warn. `rray:subsurfaceWalk` / `-sss-walk 0`:
 off, the diffuse lobe (faster, flatter). Checked: a white ball under a white
 dome stays at 1; thick grey at 0.5 comes out at 0.52.
 
+`rray:subsurfaceGuiding` / `-sss-guiding 1` (off by default) guides the walk
+as Cycles does (Dwivedi sampling: Křivánek & d'Eon 2014; Meng, Hanika &
+Dachsbacher 2016): after its first step, half of the turns (less with
+anisotropy) head back towards the surface it came in by, or, when the first
+step's ray found a far side near, towards that one, with steps stretched
+along them; each step weighed by every way it could have been taken, so the
+result is the same (checked: a skin-like ball within 4% per channel, with
+and without). Measured against a reference at 16 samples, it did not lower
+the noise: the same on a thin backlit sheet, 2 to 5% higher on a ball at
+long radii. Kept as an option to try on a scene.
+
 ## Shadow terminator
 
 A smooth-shaded low-poly mesh (vertex normals) used to light each face whole or

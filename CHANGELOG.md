@@ -6,6 +6,13 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+### Added
+
+- Subsurface guiding (`rray:subsurfaceGuiding`, `-sss-guiding 1`, off by
+  default): Dwivedi sampling of the random walk, as Cycles', forward and
+  backward with MIS. Unbiased (checked), but measured it does not lower the
+  noise in the test scenes, so it is not on.
+
 ## [0.3.40] - 2026-12-07
 
 ### Fixed

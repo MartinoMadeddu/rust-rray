@@ -129,6 +129,7 @@ pub const RRAY_SETTINGS: &[(&str, &str)] = &[
     ("rray:motionBlur", "-motion-blur"),
     ("rray:depthOfField", "-dof"),
     ("rray:subsurfaceWalk", "-sss-walk"),
+    ("rray:subsurfaceGuiding", "-sss-guiding"),
     ("rray:progressive", "-progressive"),
     ("rray:textureFootprint", "-texture-footprint"),
     ("rray:textureCache", "-texture-cache"),
@@ -202,6 +203,7 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
             "rray:motionBlur" => num(v).map(|x| s.allow_motion_blur = x != 0.0).is_some(),
             "rray:depthOfField" => num(v).map(|x| s.depth_of_field = x != 0.0).is_some(),
             "rray:subsurfaceWalk" => num(v).map(|x| s.subsurface_walk = x != 0.0).is_some(),
+            "rray:subsurfaceGuiding" => num(v).map(|x| s.subsurface_guiding = x != 0.0).is_some(),
             "rray:progressive" => num(v).map(|x| s.progressive = x != 0.0).is_some(),
             "rray:bucketOrder" => match text(v).as_deref() {
                 Some("spiral") => (s.bucket_order = rray_render::render::BucketOrder::Spiral, true).1,

@@ -571,6 +571,20 @@ impl Tracer<'_> {
         };
         let mut pos = h.P + inward * self.eps;
         let mut w = V3::repeat(1.0);
+        // Dwivedi guiding (Křivánek & d'Eon 2014; Meng, Hanika & Dachsbacher
+        // 2016, as Cycles since 3.0): some steps turned and stretched towards
+        // the surface the walk came in by (or, near a far side, towards that
+        // one), so a walk finds its way out in fewer steps, its weight kept
+        // right by weighing the classic and the guided ways together (MIS).
+        // One diffusion length for every channel, the least absorbing one's.
+        let out_n = h.Ng;
+        let guiding = self.s.subsurface_guiding;
+        let v = crate::shading::subsurface::dwivedi_length(alpha.max());
+        let phase_log = ((v + 1.0) / (v - 1.0)).ln();
+        let guided_fraction = if guiding { 1.0 - 0.5f32.max(sss.g.abs().powf(0.125)) } else { 0.0 };
+        // The far side, when the first step's ray found one near: its depth
+        // below the way in
+        let mut opposite: Option<f32> = None;
         for step in 0..WALK_STEPS {
             let (u_c, u_t) = if step == 0 { (first[2], first[3]) } else { (rng.next(), rng.next()) };
             // The channels' chances: what the walk carries of each
@@ -584,13 +598,71 @@ impl Tracer<'_> {
             } else {
                 2
             };
-            let t = -(1.0 - u_t).max(1e-12).ln() / sigma_t[c];
+            // After the first step: a turn, classic (Henyey-Greenstein) or
+            // guided, and how each way would have stretched this step
+            let (mut fwd_factor, mut back_factor, mut fwd_stretch, mut back_stretch, mut back_fraction) = (0.0, 0.0, 1.0, 1.0, 0.0);
+            let mut stretch = 1.0;
+            if step > 0 {
+                let (u1, u2) = if step == 1 { (first[4], first[5]) } else { (rng.next(), rng.next()) };
+                let guided = guided_fraction > 0.0 && rng.next() < guided_fraction;
+                let mut backward = false;
+                if let Some(far) = opposite {
+                    let x = (pos - h.P).dot(&-out_n).clamp(0.0, far);
+                    back_fraction = 1.0 / (1.0 + ((far - 2.0 * x) / v).exp());
+                    backward = guided && rng.next() < back_fraction;
+                }
+                let (new_dir, cos) = if guided {
+                    let mut cos = crate::shading::subsurface::sample_dwivedi(v, phase_log, u1);
+                    if backward {
+                        cos = -cos;
+                    }
+                    (crate::shading::subsurface::about(&out_n, cos, u2), cos)
+                } else {
+                    let d = sample_hg(&dir, sss.g, u1, u2);
+                    (d, d.dot(&out_n))
+                };
+                let hg = crate::shading::subsurface::hg_pdf(dir.dot(&new_dir), sss.g);
+                dir = new_dir;
+                let inv_2pi = 0.5 / PI;
+                fwd_factor = inv_2pi * crate::shading::subsurface::dwivedi_pdf(v, phase_log, cos) / hg.max(1e-12);
+                back_factor = inv_2pi * crate::shading::subsurface::dwivedi_pdf(v, phase_log, -cos) / hg.max(1e-12);
+                fwd_stretch = 1.0 - cos / v;
+                back_stretch = 1.0 + cos / v;
+                if guided {
+                    stretch = if backward { back_stretch } else { fwd_stretch };
+                }
+            }
+            let t = -(1.0 - u_t).max(1e-12).ln() / (sigma_t[c] * stretch);
             let Some((mut hx, d)) = self.boundary(pos, dir, h.instance, stats) else { return Walk::Lost };
-            if d <= t {
-                // Out: the chance of getting this far, each channel's by its
-                // chance of being the one chosen
-                let tr = (-sigma_t * d).map(f32::exp);
-                w = w.component_mul(&tr) / chance.dot(&tr).max(1e-12);
+            if step == 0 && guiding {
+                // A far side within reach: guiding may head for it
+                let reach = t.max(10.0 / sigma_t.min());
+                if d <= reach {
+                    opposite = Some((hx.P - h.P).dot(&-out_n).max(0.0));
+                }
+            }
+            let hit = d <= t;
+            let t = if hit { d } else { t };
+            let tr = (-sigma_t * t).map(f32::exp);
+            // This step's chance per channel: classic, then with the guided
+            // ways weighed in
+            let chance_of = |s: f32| -> V3 {
+                let tr_s = (-sigma_t * (s * t)).map(f32::exp);
+                if hit { tr_s } else { (sigma_t * s).component_mul(&tr_s) }
+            };
+            let mut pdf = if hit { tr } else { sigma_t.component_mul(&tr) };
+            if step > 0 && guided_fraction > 0.0 {
+                let mut g_pdf = chance_of(fwd_stretch) * fwd_factor;
+                if opposite.is_some() {
+                    let back = chance_of(back_stretch) * back_factor;
+                    g_pdf = g_pdf * (1.0 - back_fraction) + back * back_fraction;
+                }
+                pdf = pdf * (1.0 - guided_fraction) + g_pdf * guided_fraction;
+            }
+            let f = if hit { tr } else { alpha.component_mul(&sigma_t).component_mul(&tr) };
+            w = w.component_mul(&f) / chance.dot(&pdf).max(1e-12);
+            if hit {
+                // Out
                 let out = if hx.Ng.dot(&dir) > 0.0 { hx.Ng } else { -hx.Ng };
                 hx.N = if hx.N.dot(&out) > 0.0 { hx.N } else { -hx.N };
                 hx.Ng = out;
@@ -601,12 +673,7 @@ impl Tracer<'_> {
                 return Walk::Out(hx, w);
             }
             // Scattered at t
-            let tr = (-sigma_t * t).map(f32::exp);
-            let pdf = chance.dot(&sigma_t.component_mul(&tr));
-            w = w.component_mul(&alpha.component_mul(&sigma_t).component_mul(&tr)) / pdf.max(1e-12);
             pos += dir * t;
-            let (u1, u2) = if step == 0 { (first[4], first[5]) } else { (rng.next(), rng.next()) };
-            dir = sample_hg(&dir, sss.g, u1, u2);
             if step >= 8 {
                 let q = w.max().min(0.99);
                 if rng.next() >= q {

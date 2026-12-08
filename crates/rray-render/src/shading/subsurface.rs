@@ -60,6 +60,42 @@ pub fn sample_hg(d: &V3, g: f32, u1: f32, u2: f32) -> V3 {
     (t1 * (sin * phi.cos()) + t2 * (sin * phi.sin()) + d * cos).normalize()
 }
 
+/// Henyey-Greenstein's density, per solid angle, at `cos` from the way in.
+pub fn hg_pdf(cos: f32, g: f32) -> f32 {
+    let d = (1.0 + g * g - 2.0 * g * cos).max(1e-12);
+    (1.0 - g * g) / (4.0 * PI * d * d.sqrt())
+}
+
+/// Dwivedi's diffusion length for single-scattering albedo `alpha` (Meng,
+/// Hanika & Dachsbacher 2016, eq. 2, as Cycles): past 1, nearer 1 the less
+/// the medium absorbs (the more a walk is pulled back out).
+pub fn dwivedi_length(alpha: f32) -> f32 {
+    let a = alpha.clamp(0.01, 0.9999);
+    let v = 1.0 / (1.0 - a.powf(2.44294 - 0.0215813 * a + 0.578637 / a)).max(1e-12).sqrt();
+    v.max(1.0 + 1e-4)
+}
+
+/// Dwivedi's density in the cosine to the guiding direction (eq. 9):
+/// `1 / ((v - cos) ln((v + 1) / (v - 1)))`, over -1 to 1.
+pub fn dwivedi_pdf(v: f32, phase_log: f32, cos: f32) -> f32 {
+    1.0 / ((v - cos).max(1e-12) * phase_log)
+}
+
+/// A cosine to the guiding direction, by Dwivedi's density (eq. 10).
+pub fn sample_dwivedi(v: f32, phase_log: f32, u: f32) -> f32 {
+    (v - (v + 1.0) * (-u * phase_log).exp()).clamp(-1.0, 1.0)
+}
+
+/// The direction at `cos` to `n`, turned by `u` about it.
+pub fn about(n: &V3, cos: f32, u: f32) -> V3 {
+    let sin = (1.0 - cos * cos).max(0.0).sqrt();
+    let phi = 2.0 * PI * u;
+    let t = if n.x.abs() > 0.9 { V3::y() } else { V3::x() };
+    let t1 = n.cross(&t).normalize();
+    let t2 = n.cross(&t1);
+    (t1 * (sin * phi.cos()) + t2 * (sin * phi.sin()) + n * cos).normalize()
+}
+
 /// A small generator for the walk's own numbers (its steps vary in count).
 pub struct Rng(u64);
 
@@ -79,6 +115,32 @@ impl Rng {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dwivedi's density is one over -1 to 1, its samples follow it (their
+    /// mean as its), and Henyey-Greenstein's is one over the sphere.
+    #[test]
+    fn dwivedi_and_hg_densities() {
+        for alpha in [0.3f32, 0.8, 0.99] {
+            let v = dwivedi_length(alpha);
+            assert!(v > 1.0, "{v}");
+            let l = ((v + 1.0) / (v - 1.0)).ln();
+            let n = 20000;
+            let (mut integral, mut mean_pdf) = (0.0, 0.0);
+            for k in 0..n {
+                let c = -1.0 + 2.0 * (k as f32 + 0.5) / n as f32;
+                integral += dwivedi_pdf(v, l, c) * 2.0 / n as f32;
+                mean_pdf += c * dwivedi_pdf(v, l, c) * 2.0 / n as f32;
+            }
+            assert!((integral - 1.0).abs() < 1e-2, "{alpha}: {integral}");
+            let mean_samples: f32 = (0..n).map(|k| sample_dwivedi(v, l, (k as f32 + 0.5) / n as f32)).sum::<f32>() / n as f32;
+            assert!((mean_samples - mean_pdf).abs() < 2e-2, "{alpha}: {mean_samples} {mean_pdf}");
+        }
+        for g in [0.0f32, 0.5, -0.3] {
+            let n = 20000;
+            let s: f32 = (0..n).map(|k| hg_pdf(-1.0 + 2.0 * (k as f32 + 0.5) / n as f32, g) * 2.0 * PI * 2.0 / n as f32).sum();
+            assert!((s - 1.0).abs() < 1e-2, "{g}: {s}");
+        }
+    }
 
     /// White, the medium only scatters; darker, it absorbs more; a longer
     /// radius, a thinner medium.
