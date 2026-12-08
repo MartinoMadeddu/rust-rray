@@ -279,7 +279,14 @@ takes exponential steps (one channel picked, all three weighed: spectral
 MIS) and Henyey-Greenstein turns (`anisotropy`) until it crosses the same
 object's surface, then goes on from there as a white diffuse surface. The
 medium comes from colour (the albedo after many bounces) and radius (the
-mean free path) by Chiang, Kutz & Burley 2016's mapping. A walk that finds
+mean free path) by Chiang, Kutz & Burley 2016's mapping, the colour first
+remapped for the way in: the mapping assumes light going in diffusely, and
+Rray refracts it in through the surface's IOR (as Cycles since 4.0), deeper,
+so it lost 10 to 13% at skin's colours (green and blue most: skin went
+orange, and blurred less than Arnold's). The remap is measured: walks in a
+flat medium per colour and IOR (1 to 2), read backwards. Checked: a
+skin-coloured ball comes out as the same ball shaded diffuse within 2% per
+channel (it was 7, 11 and 12% darker in red, green and blue). A walk that finds
 no way out (an open mesh, a single sheet) shades as the diffuse lobe it
 was, counted: `rray` and Imago warn. `rray:subsurfaceWalk` / `-sss-walk 0`:
 off, the diffuse lobe (faster, flatter). Checked: a white ball under a white

@@ -53,7 +53,7 @@ def Scope "mtl" {{
     std::fs::write(&file, scene).unwrap();
     let s = Session::load_usd(&file, &SessionOptions::default(), &mut |_| {}).expect("loads");
     let mut settings = s.settings_for(RenderSettings::default());
-    settings.spp = spp as _;
+    settings.spp = std::env::var("SSS_SPP").ok().and_then(|v| v.parse().ok()).unwrap_or(spp) as _;
     settings.subsurface_guiding = guided;
     let view = rray_usd::view_from_usd(s.camera(None).expect("a camera"), W, H);
     let out = s.render(view, None, W, H, &settings, Some(4), &mut |_| {}).expect("renders").linear;
@@ -73,6 +73,7 @@ fn guiding_keeps_the_subsurface_as_bright() {
     for c in 0..3 {
         assert!(classic[c] > 1.0, "{classic:?}");
         let ratio = guided[c] / classic[c];
+        eprintln!("channel {c}: guided / classic {ratio:.4}");
         assert!((ratio - 1.0).abs() < 0.04, "channel {c}: guided {guided:?} classic {classic:?}");
     }
 }

@@ -6,6 +6,16 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.43] - 2026-12-08
+
+### Fixed
+
+- Subsurface keeps the colour asked: the colour is remapped for the
+  refracted way in (by walks measured per colour and IOR) before Chiang's
+  mapping, which assumes a diffuse one. Skin lost 7, 11 and 12% of red,
+  green and blue (it went orange, and blurred less than Arnold's); now
+  within 2% of the same surface shaded diffuse, as Arnold's.
+
 ## [0.3.42] - 2026-12-08
 
 ### Changed
