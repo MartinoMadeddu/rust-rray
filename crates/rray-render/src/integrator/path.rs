@@ -569,7 +569,15 @@ impl Tracer<'_> {
             }
             _ => cosine(),
         };
-        let mut pos = h.P + inward * self.eps;
+        // In by a step along the way in, counted as travelled: short beside
+        // the shortest scattering distance (the scene-sized `eps` was up to a
+        // whole one at small radii, and lost blue most: a warm tilt), but no
+        // less than the position's float precision
+        let lead = self
+            .eps
+            .min(1e-3 / sigma_t.max())
+            .max(h.P.coords.amax().max(1.0) * 4e-6);
+        let mut pos = h.P + dir * lead;
         let mut w = V3::repeat(1.0);
         // Dwivedi guiding (Křivánek & d'Eon 2014; Meng, Hanika & Dachsbacher
         // 2016, as Cycles since 3.0): some steps turned and stretched towards
@@ -634,6 +642,9 @@ impl Tracer<'_> {
             }
             let t = -(1.0 - u_t).max(1e-12).ln() / (sigma_t[c] * stretch);
             let Some((mut hx, d)) = self.boundary(pos, dir, h.instance, stats) else { return Walk::Lost };
+            // The first step's distances count from the surface
+            let start = if step == 0 { lead } else { 0.0 };
+            let d = d + start;
             if step == 0 && guiding {
                 // A far side within reach: guiding may head for it
                 let reach = t.max(10.0 / sigma_t.min());
@@ -673,7 +684,7 @@ impl Tracer<'_> {
                 return Walk::Out(hx, w);
             }
             // Scattered at t
-            pos += dir * t;
+            pos += dir * (t - start).max(0.0);
             if step >= 8 {
                 let q = w.max().min(0.99);
                 if rng.next() >= q {

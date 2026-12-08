@@ -286,7 +286,11 @@ so it lost 10 to 13% at skin's colours (green and blue most: skin went
 orange, and blurred less than Arnold's). The remap is measured: walks in a
 flat medium per colour and IOR (1 to 2), read backwards. Checked: a
 skin-coloured ball comes out as the same ball shaded diffuse within 2% per
-channel (it was 7, 11 and 12% darker in red, green and blue). A walk that finds
+channel (it was 7, 11 and 12% darker in red, green and blue). The walk
+starts on the surface: its first step from the way in counted from there
+(it started a scene-sized step under it, up to a whole scattering distance
+at small radii, which lost blue most: a warm tilt). Checked: at a 0.001
+radius in a big scene, within 0.3%. A walk that finds
 no way out (an open mesh, a single sheet) shades as the diffuse lobe it
 was, counted: `rray` and Imago warn. `rray:subsurfaceWalk` / `-sss-walk 0`:
 off, the diffuse lobe (faster, flatter). Checked: a white ball under a white

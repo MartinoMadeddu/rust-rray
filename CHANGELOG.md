@@ -6,6 +6,16 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.44] - 2026-12-08
+
+### Fixed
+
+- Subsurface at small radii keeps its colour: the walk started a
+  scene-sized step under the surface, up to a whole scattering distance at
+  a 0.001 radius, and lost the shortest channel most (blue, on skin: a warm
+  tilt). It now starts on the surface. A skin ball at 0.001 radius in a big
+  scene: within 0.3% of diffuse (it was 5, 12 and 19% darker).
+
 ## [0.3.43] - 2026-12-08
 
 ### Fixed
