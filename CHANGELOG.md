@@ -6,6 +6,8 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.41] - 2026-12-08
+
 ### Added
 
 - Subsurface guiding (`rray:subsurfaceGuiding`, `-sss-guiding 1`, off by
