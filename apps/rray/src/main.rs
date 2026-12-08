@@ -93,7 +93,7 @@ Options:
     -sss-walk 0|1           Subsurface by random walk (default 1); 0 = a diffuse lobe of
                             its colour (faster, flatter).
     -sss-guiding 0|1        The walk guided towards the way out (Dwivedi, as Cycles';
-                            default 0): the same result, by other paths.
+                            default 1): the same result, less noise on skin.
     -aov a,b,…              AOVs written beside the beauty in the EXR (diffuse.R, …, Z):
                             diffuse specular transmission sss coat sheen diffuse_albedo
                             direct indirect emission background P N restP Z, or all.

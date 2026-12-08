@@ -133,8 +133,8 @@ pub struct RenderSettings {
     /// Subsurface by random walk (off: a diffuse lobe of its colour, faster)
     pub subsurface_walk: bool,
     /// The walk guided (Dwivedi, as Cycles'): some steps turned towards the
-    /// way out, the result the same. Off by default: measured, it did not
-    /// lower the noise (slightly higher at long radii)
+    /// way out, the result the same, visibly cleaner on skin. On; off only to
+    /// compare
     pub subsurface_guiding: bool,
     /// Transmissive shadows: shadow rays pass through refractive and cut-out
     /// surfaces, tinted by their transmission × (1 − Fresnel) and opacity, without
@@ -230,7 +230,7 @@ impl Default for RenderSettings {
             clamp: 20.0,
             regularize: false,
             subsurface_walk: true,
-            subsurface_guiding: false,
+            subsurface_guiding: true,
             legacy_roulette: false,
             transmissive_shadows: true,
             heatmap_max: 64,

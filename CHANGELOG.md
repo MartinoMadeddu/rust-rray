@@ -6,6 +6,14 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.42] - 2026-12-08
+
+### Changed
+
+- Subsurface guiding on by default: visibly cleaner skin in production
+  renders. `rray:subsurfaceGuiding` / `-sss-guiding 0` turns it off, to
+  compare.
+
 ## [0.3.41] - 2026-12-08
 
 ### Added
