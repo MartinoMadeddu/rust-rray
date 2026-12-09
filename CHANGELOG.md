@@ -6,6 +6,19 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.46] - 2026-12-09
+
+### Added
+
+- The `light_groups` AOV: the beauty split by light group, one AOV each
+  named after it, and one of emissive surfaces; they add up to the beauty.
+  The dome's group has the camera's view of it.
+
+### Changed
+
+- A light with no light group is in a group of its own name (the dome
+  too), not `default`: `<L.'key'>` matches the light called `key`.
+
 ## [0.3.45] - 2026-12-09
 
 ### Added

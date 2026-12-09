@@ -330,7 +330,7 @@ impl<'s> Ctx<'s> {
             rs::PrimKind::Light(l) => {
                 if self.proto_depth == 0 {
                     match &l.kind {
-                        rs::LightKind::Dome { .. } => self.dome_scene(&prim.type_name, l, &world, t),
+                        rs::LightKind::Dome { .. } => self.dome_scene(path.as_str(), &prim.type_name, l, &world, t),
                         _ => self.light_scene(path.as_str(), l, &world, t),
                     }
                 }

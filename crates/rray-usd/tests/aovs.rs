@@ -93,7 +93,8 @@ fn aovs_add_up_to_the_beauty() {
     let s = session();
     let light = [Aov::Direct, Aov::Indirect, Aov::Emission, Aov::Background];
     let shading = [Aov::Diffuse, Aov::Specular, Aov::Transmission, Aov::Sss, Aov::Coat, Aov::Sheen];
-    let all: Vec<Aov> = Aov::ALL.to_vec();
+    // Light groups apart (one AOV per group: tests/light_groups.rs)
+    let all: Vec<Aov> = Aov::ALL.into_iter().filter(|a| *a != Aov::LightGroups).collect();
     let (beauty, aovs) = render(&s, &all);
     assert_eq!(aovs.len(), all.len());
 

@@ -338,6 +338,7 @@ surface with no bounce between is **direct**, the rest **indirect**.
 | `emission` | Emissive surfaces and lights the camera sees |
 | `background` | The dome or sky the camera sees |
 | `diffuse_albedo` | The diffuse lobe's colour, unlit |
+| `light_groups` | One AOV per light group, named after it: a light's `rray:lightGroup`, `primvars:arnold:aov` or `karma:light:lpetag`, else the light's own name (the dome's too, the camera's view of it included; `default` for the default sun and sky); and `emission`, the emissive surfaces'. They add up to the beauty (`tests/light_groups.rs`). A name another AOV has gets `_group` |
 | `hair_combined` | Hair's light, all its lobes (R in `specular`, TT in `transmission`, TRT and the rest in `diffuse` too): the beauty minus it, the hair's shading gone |
 | `P`, `N` | World position, shading normal (after bump) |
 | `restP` | The `rest`, `restP` or `Pref` primvar |
@@ -372,7 +373,8 @@ A path is a string of events from the camera to the light. An event is
 Rray's lobes: diffuse `<RD>`, specular `<RS>`, coat `<RS'coat'>`, sheen
 `<RS'sheen'>`, transmission `<TS>`, subsurface `<TD'sss'>` (the walk is
 one event). A light's group is its `rray:lightGroup`,
-`primvars:arnold:aov` or `karma:light:lpetag`; `default` when none.
+`primvars:arnold:aov` or `karma:light:lpetag`, else the light's own name
+(`default`: the default sun and sky).
 
 In an expression: `.` any event, a letter any event of that type or
 scattering, `'label'` any event with that label, `<…>` an event by its

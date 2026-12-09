@@ -124,12 +124,12 @@ impl<'s> Ctx<'s> {
             camera_visible: l.camera_visible,
             light_link: 0,
             shadow_link: 0,
-            group: l.group.clone(),
+            group: group_of(l, name),
         })
     }
 
     /// `dome`, from a scene-layer dome light (`type_name`: `DomeLight` or `DomeLight_1`).
-    pub(crate) fn dome_scene(&mut self, type_name: &str, l: &rs::Light, world: &M4, t: f64) {
+    pub(crate) fn dome_scene(&mut self, path: &str, type_name: &str, l: &rs::Light, world: &M4, t: f64) {
         let rs::LightKind::Dome { texture: authored, pole_axis, texture_colour, .. } = &l.kind else { return };
         let (_, scale) = Self::light_radiance_scene(l, t, &self.to_working);
         // The dome's colour is authored in the working space (its texture is
@@ -168,7 +168,17 @@ impl<'s> Ctx<'s> {
         }
         let orientation: [f32; 9] = std::array::from_fn(|i| rot[(i / 3, i % 3)] as f32);
         self.dome_links = (l.light_link.clone(), l.shadow_link.clone());
-        self.dome_group = l.group.clone();
+        self.dome_group = group_of(l, path);
         self.dome = Some(DomeInfo { texture, texture_authored: authored, texture_colour: texture_colour.clone(), color, intensity: scale, orientation });
+    }
+}
+
+/// A light's group: its Light Group, else its own name (the last part of its
+/// path).
+fn group_of(l: &rs::Light, path: &str) -> String {
+    if l.group.is_empty() {
+        path.rsplit('/').next().unwrap_or(path).to_string()
+    } else {
+        l.group.clone()
     }
 }

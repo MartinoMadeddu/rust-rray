@@ -12,7 +12,7 @@
 //! * scattering: `D` diffuse, `S` specular or glossy (`G` taken as `S`)
 //! * label: `'coat'`, `'sheen'`, `'sss'` on those lobes; a light's group
 //!   (`primvars:arnold:aov`, `karma:light:lpetag` or `rray:lightGroup`),
-//!   `'default'` when it has none
+//!   else the light's own name (`'default'`: the default sun and sky)
 //!
 //! Rray's lobes are these events: diffuse `<RD>`, specular `<RS>`, coat
 //! `<RS'coat'>`, sheen `<RS'sheen'>`, transmission `<TS>`, subsurface

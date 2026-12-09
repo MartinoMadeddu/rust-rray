@@ -25,6 +25,10 @@ pub enum Aov {
     /// Hair's light, all its lobes (also in the shading AOVs): the beauty
     /// minus it is the beauty without the hair's shading
     HairCombined,
+    /// The beauty split by light group: one AOV per group (a light's Light
+    /// Group, else its name), and one of emissive surfaces; they add up to
+    /// the beauty
+    LightGroups,
     P,
     N,
     RestP,
@@ -35,7 +39,11 @@ pub enum Aov {
 }
 
 /// How many AOVs there are.
-pub const COUNT: usize = 16;
+pub const COUNT: usize = 17;
+
+/// The most light groups `light_groups` tells apart (the rest go with the
+/// last); its emission after them.
+pub const LIGHT_GROUPS: usize = 32;
 
 /// The shading AOVs, in the order [`crate::shading::OpenPbrBsdf::eval_parts`]
 /// gives them.
@@ -55,6 +63,7 @@ impl Aov {
         Aov::Emission,
         Aov::Background,
         Aov::HairCombined,
+        Aov::LightGroups,
         Aov::P,
         Aov::N,
         Aov::RestP,
@@ -76,6 +85,7 @@ impl Aov {
             Aov::Emission => "emission",
             Aov::Background => "background",
             Aov::HairCombined => "hair_combined",
+            Aov::LightGroups => "light_groups",
             Aov::P => "P",
             Aov::N => "N",
             Aov::RestP => "restP",
@@ -123,13 +133,15 @@ pub struct AovSample {
     pub v: [V3; COUNT],
     /// The light path expressions' AOVs, in `RenderSettings::lpes` order
     pub lpe: [V3; crate::film::lpe::MAX],
+    /// `light_groups`: per light group, then emission (`LIGHT_GROUPS`)
+    pub groups: [V3; LIGHT_GROUPS + 1],
     /// The camera ray hit something (P, N, restP, Z are set)
     pub hit: bool,
 }
 
 impl Default for AovSample {
     fn default() -> Self {
-        AovSample { v: [V3::zeros(); COUNT], lpe: [V3::zeros(); crate::film::lpe::MAX], hit: false }
+        AovSample { v: [V3::zeros(); COUNT], lpe: [V3::zeros(); crate::film::lpe::MAX], groups: [V3::zeros(); LIGHT_GROUPS + 1], hit: false }
     }
 }
 

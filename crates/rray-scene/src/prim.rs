@@ -262,8 +262,9 @@ pub struct Light {
     /// the `shadowLink` one (what shadows it); None = everything
     pub light_link: Option<Collection>,
     pub shadow_link: Option<Collection>,
-    /// Its light group, for light path expressions (`primvars:arnold:aov`,
-    /// `karma:light:lpetag` or `rray:lightGroup`); empty: `default`
+    /// Its light group, for light path expressions and `light_groups`
+    /// (`primvars:arnold:aov`, `karma:light:lpetag` or `rray:lightGroup`);
+    /// empty: the light's own name
     pub group: String,
 }
 

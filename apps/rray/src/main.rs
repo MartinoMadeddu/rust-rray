@@ -96,7 +96,9 @@ Options:
                             default 1): the same result, less noise on skin.
     -aov a,b,…              AOVs written beside the beauty in the EXR (diffuse.R, …, Z):
                             diffuse specular transmission sss coat sheen diffuse_albedo
-                            direct indirect emission background P N restP Z, or all.
+                            direct indirect emission background light_groups P N restP Z,
+                            or all. light_groups: one AOV per light group (its Light
+                            Group, else the light's name) and emission's.
                             Default: the stage's RenderVars (sourceName).
     -lpe name=expr          A light path expression AOV, as OSL / Arnold write them
                             (C<RD>L, C<RS[^'coat''sheen']>.*, C.*<L.'key'>); again for

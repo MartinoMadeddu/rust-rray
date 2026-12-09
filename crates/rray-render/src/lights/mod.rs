@@ -76,8 +76,8 @@ pub struct LightDesc {
     /// shadows it). See [`LinkMask`].
     pub light_link: u64,
     pub shadow_link: u64,
-    /// Its light group, for light path expressions (`<L.'group'>`); empty:
-    /// `default`
+    /// Its light group, for light path expressions (`<L.'group'>`) and
+    /// `light_groups`; empty: `default`
     pub group: String,
 }
 
@@ -246,6 +246,14 @@ impl LightSet {
                 (self.groups.len() - 1) as u16
             }
         }
+    }
+
+    /// The groups its lights are in (not the environment's), in order.
+    pub fn used_groups(&self) -> Vec<u16> {
+        let mut g: Vec<u16> = self.local.iter().map(|l| l.group).chain(self.distant.iter().map(|d| d.group)).collect();
+        g.sort_unstable();
+        g.dedup();
+        g
     }
 
     pub fn local_count(&self) -> usize {

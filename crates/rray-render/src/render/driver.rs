@@ -68,17 +68,9 @@ type Sums = [f32; MAX_SUMS];
 struct Slot {
     aov: Aov,
     at: usize,
-    /// A light path expression's: its place in `RenderSettings::lpes`
+    /// A light path expression's: its place in `RenderSettings::lpes`; a
+    /// light group's: in `AovSample::groups`
     lpe: usize,
-}
-
-impl Slot {
-    fn name(&self, s: &crate::render::RenderSettings) -> String {
-        match self.aov {
-            Aov::Lpe => s.lpes[self.lpe].0.clone(),
-            a => a.name().to_string(),
-        }
-    }
 }
 
 /// A pixel's sums before any sample (`Z` at its farthest).
@@ -198,17 +190,35 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     let filter = if shaded { FilterSampler::new(s.filter, s.filter_width) } else { FilterSampler::new(PixelFilter::Box, 1.0) };
     // AOVs: the path tracer's only, each AOV once
     let mut slots: Vec<Slot> = vec![];
+    let mut names: Vec<String> = vec![];
     if shaded && !job.fast {
         let mut at = SUMS;
         for &aov in &s.aovs {
-            if aov != Aov::Lpe && !slots.iter().any(|sl| sl.aov == aov) {
+            if !matches!(aov, Aov::Lpe | Aov::LightGroups) && !slots.iter().any(|sl| sl.aov == aov) {
                 slots.push(Slot { aov, at, lpe: 0 });
+                names.push(aov.name().to_string());
                 at += aov.channels();
             }
         }
         for lpe in 0..s.lpes.len().min(crate::film::lpe::MAX) {
             slots.push(Slot { aov: Aov::Lpe, at, lpe });
+            names.push(s.lpes[lpe].0.clone());
             at += 3;
+        }
+        // Light groups: one AOV each, named after it
+        if s.aovs.contains(&Aov::LightGroups) {
+            for (group, name) in tracer.light_group_aovs() {
+                slots.push(Slot { aov: Aov::LightGroups, at, lpe: group });
+                names.push(name);
+                at += 3;
+            }
+        }
+        // A name taken twice (a light called `diffuse` beside the diffuse
+        // AOV): the later one's `_group`
+        for i in 1..names.len() {
+            while names[..i].contains(&names[i]) {
+                names[i].push_str("_group");
+            }
         }
     }
     let ns = slots.last().map_or(SUMS, |sl| sl.at + sl.aov.channels());
@@ -220,7 +230,7 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
     let shown = job.buckets.as_ref().filter(|img| na > 0 && img.width == w && img.height == h);
     if let Some(img) = shown {
         *img.aovs.lock().unwrap() =
-            slots.iter().map(|sl| AovImage { aov: sl.aov, name: sl.name(s), channels: sl.aov.channels(), data: vec![0.0; w * h * sl.aov.channels()] }).collect();
+            slots.iter().zip(&names).map(|(sl, name)| AovImage { aov: sl.aov, name: name.clone(), channels: sl.aov.channels(), data: vec![0.0; w * h * sl.aov.channels()] }).collect();
     }
     // A bucket's AOV rows (interleaved per pixel) into `aov_px`, and into the
     // caller's image
@@ -305,7 +315,11 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
                         sums[sl.at] = sums[sl.at].min(z);
                     }
                     a => {
-                        let c = if a == Aov::Lpe { aov.lpe[sl.lpe] } else { aov.get(a) };
+                        let c = match a {
+                            Aov::Lpe => aov.lpe[sl.lpe],
+                            Aov::LightGroups => aov.groups[sl.lpe],
+                            a => aov.get(a),
+                        };
                         if c.iter().all(|v| v.is_finite()) {
                             for k in 0..3 {
                                 sums[sl.at + k] += c[k] * wt;
@@ -496,20 +510,21 @@ pub fn render(job: RenderJob, current_gen: &AtomicU64, progress: &AtomicUsize) -
         counters,
         preview: job.preview,
         fast: job.fast,
-        aovs: split_aovs(aov_px.into_inner().unwrap(), slots, na, s),
+        aovs: split_aovs(aov_px.into_inner().unwrap(), slots, na, &names),
     })
 }
 
 /// The AOVs, interleaved per pixel (`na` floats), as one image each.
-fn split_aovs(px: Vec<f32>, slots: &[Slot], na: usize, s: &crate::render::RenderSettings) -> Vec<AovImage> {
+fn split_aovs(px: Vec<f32>, slots: &[Slot], na: usize, names: &[String]) -> Vec<AovImage> {
     let mut off = 0;
     slots
         .iter()
-        .map(|sl| {
+        .zip(names)
+        .map(|(sl, name)| {
             let ch = sl.aov.channels();
             let data = px.chunks_exact(na.max(1)).flat_map(|p| p[off..off + ch].iter().copied()).collect();
             off += ch;
-            AovImage { aov: sl.aov, name: sl.name(s), channels: ch, data }
+            AovImage { aov: sl.aov, name: name.clone(), channels: ch, data }
         })
         .collect()
 }

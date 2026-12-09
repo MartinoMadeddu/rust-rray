@@ -6,7 +6,7 @@ use rray_render::render::RenderSettings;
 use rray_usd::session::{Session, SessionOptions};
 
 /// The AOV test's scene, its key light grouped `key` (Arnold's attribute),
-/// a fill light grouped `fill` (Rray's), the dome `default`.
+/// a fill light grouped `fill` (Rray's), the dome by its name, `sky`.
 const SCENE: &str = r#"#usda 1.0
 (upAxis = "Y")
 def Camera "cam" { double3 xformOp:translate = (0, 1.5, 7)
@@ -114,7 +114,7 @@ fn expressions_match_the_aovs_they_stand_for() {
 
 #[test]
 fn light_groups_split_the_light() {
-    let lpes = [("key", "C.*<L.'key'>"), ("fill", "C.*<L.'fill'>"), ("rest", "C.*<L.'default'>"), ("emit", "C.*O"), ("bg", "CB")];
+    let lpes = [("key", "C.*<L.'key'>"), ("fill", "C.*<L.'fill'>"), ("rest", "C.*<L.'sky'>"), ("emit", "C.*O"), ("bg", "CB")];
     let (beauty, aovs) = render(&lpes, &[]);
     for g in ["key", "fill", "rest"] {
         assert!(named(&aovs, g).iter().sum::<f32>() > 0.0, "{g} is black");

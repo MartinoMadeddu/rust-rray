@@ -139,6 +139,8 @@ pub(crate) struct Tracer<'a> {
     /// Light path expression AOVs asked for, compiled over the lights'
     /// groups
     lpe: Option<crate::film::lpe::LpeSet>,
+    /// The `light_groups` AOV is asked for
+    light_groups: bool,
 }
 
 impl<'a> Tracer<'a> {
@@ -204,11 +206,38 @@ impl<'a> Tracer<'a> {
             ground_y,
             checker: radius * 0.15,
             rest_p: s.aovs.contains(&Aov::RestP),
+            light_groups: s.aovs.contains(&Aov::LightGroups),
             lpe: (!s.lpes.is_empty()).then(|| {
                 let exprs: Vec<String> = s.lpes.iter().map(|l| l.1.clone()).collect();
                 crate::film::lpe::LpeSet::new(&exprs, &lights.groups)
             }),
         }
+    }
+
+    /// `light_groups`' AOVs: (place in `AovSample::groups`, name): the
+    /// groups lighting this render (its lights', the dome's or the default
+    /// sky's, the sun's), then `emission`.
+    pub(crate) fn light_group_aovs(&self) -> Vec<(usize, String)> {
+        let mut used = self.lights.used_groups();
+        if self.env_on {
+            used.push(self.lights.env_group);
+        }
+        if self.sun {
+            used.push(0);
+        }
+        // Past the last, with the last
+        let last = crate::film::aov::LIGHT_GROUPS - 1;
+        for g in used.iter_mut() {
+            *g = (*g).min(last as u16);
+        }
+        used.sort_unstable();
+        used.dedup();
+        let mut out: Vec<(usize, String)> = used
+            .into_iter()
+            .map(|g| (g as usize, self.lights.groups.get(g as usize).cloned().unwrap_or_else(|| "default".into())))
+            .collect();
+        out.push((crate::film::aov::LIGHT_GROUPS, "emission".into()));
+        out
     }
 
     /// World → environment space

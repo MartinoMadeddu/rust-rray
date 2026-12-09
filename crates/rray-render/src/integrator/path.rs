@@ -15,9 +15,16 @@ const CAUSTIC_ALPHA: f32 = 0.3;
 /// Lowest Russian-roulette survival probability (caps the boost of survivors at 20×).
 const MIN_SURVIVAL: f32 = 0.05;
 
-/// Light groups light path expressions tell apart (the rest go with the
-/// last).
-const MAX_GROUPS: usize = 32;
+/// Light groups light path expressions and `light_groups` tell apart (the
+/// rest go with the last).
+const MAX_GROUPS: usize = crate::film::aov::LIGHT_GROUPS;
+/// `light_groups`' emission, in `AovSample::groups`.
+const EMITTED: usize = crate::film::aov::LIGHT_GROUPS;
+
+/// Light group `g`'s place in `AovSample::groups`.
+fn lg(g: u16) -> usize {
+    (g as usize).min(MAX_GROUPS - 1)
+}
 
 impl<'a> Tracer<'a> {
     /// Unidirectional path tracer with next-event estimation.
@@ -116,6 +123,7 @@ impl<'a> Tracer<'a> {
                             radiance += c;
                             if let Some(a) = aov.as_deref_mut() {
                                 a.add(Aov::Emission, c);
+                                a.groups[lg(lh.group)] += c;
                                 ends(&lp, a, lpe.map_or(0, |l| l.alphabet.light(lh.group)), c);
                             }
                         }
@@ -135,6 +143,7 @@ impl<'a> Tracer<'a> {
                                 0 => a.add(Aov::Emission, c),
                                 d => a.light(c, d - 1, parts.as_ref()),
                             }
+                            a.groups[lg(lh.group)] += c;
                             ends(&lp, a, lpe.map_or(0, |l| l.alphabet.light(lh.group)), c);
                         }
                     }
@@ -147,6 +156,8 @@ impl<'a> Tracer<'a> {
                     radiance += c;
                     if let Some(a) = aov.as_deref_mut() {
                         a.add(Aov::Background, c);
+                        // The dome's (or the sky's) group: the camera sees it
+                        a.groups[lg(self.lights.env_group)] += c;
                         ends(&lp, a, crate::film::lpe::BACKGROUND, c);
                     }
                 } else if !through_transmission && self.env_on && self.lights.env_light_link & self.scene.link_mask(prev_link).unlit == 0 {
@@ -156,6 +167,7 @@ impl<'a> Tracer<'a> {
                     let c = add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, path.depth - 1);
                     if let Some(a) = aov.as_deref_mut() {
                         a.light(c, path.depth - 1, parts.as_ref());
+                        a.groups[lg(self.lights.env_group)] += c;
                         ends(&lp, a, lpe.map_or(0, |l| l.alphabet.light(self.lights.env_group)), c);
                     }
                 }
@@ -246,6 +258,7 @@ impl<'a> Tracer<'a> {
                     d => a.light(c, d - 1, parts.as_ref()),
                 }
                 if c.max() > 0.0 {
+                    a.groups[EMITTED] += c;
                     ends(&lp, a, crate::film::lpe::EMISSION, c);
                 }
             }
@@ -268,7 +281,7 @@ impl<'a> Tracer<'a> {
             if !skip_nee {
                 // The first surface's light sampling, split by lobe exactly
                 let split = path.depth == 0 && aov.is_some();
-                let need = split || lp.is_some();
+                let need = split || lp.is_some() || (self.light_groups && aov.is_some());
                 if need {
                     by_group.fill([V3::zeros(); 7]);
                 }
@@ -291,9 +304,12 @@ impl<'a> Tracer<'a> {
                     } else {
                         a.light(c, path.depth, parts.as_ref());
                     }
+                    // As clamped
+                    let k = if t.max() > 0.0 { c.max() / t.max() } else { 0.0 };
+                    if self.light_groups {
+                        Self::by_light_group(&by_group, throughput * k, &mut a.groups);
+                    }
                     if let (Some(set), Some(p)) = (lpe, &lp) {
-                        // As clamped
-                        let k = if t.max() > 0.0 { c.max() / t.max() } else { 0.0 };
                         p.sampled(set, &by_group, throughput * k, &mut a.lpe);
                     }
                 }
@@ -348,16 +364,20 @@ impl<'a> Tracer<'a> {
                     }
                     let white = Material { base_color: [1.0; 3], base_weight: 1.0, specular_weight: 0.0, ..Material::default() };
                     let lambert = OpenPbrBsdf::prepare(&white, &State::new(exit.P, exit.N, exit.N, true), None, 0.0);
-                    if lp.is_some() {
+                    let need = lp.is_some() || (self.light_groups && aov.is_some());
+                    if need {
                         by_group.fill([V3::zeros(); 7]);
                     }
-                    let lit = self.direct_light(&lambert, &exit, (n_env, n_ls), ps, stats, lp.is_some().then_some(&mut by_group[..]));
+                    let lit = self.direct_light(&lambert, &exit, (n_env, n_ls), ps, stats, need.then_some(&mut by_group[..]));
                     let t = throughput.component_mul(&lit);
                     let c = add(&mut radiance, t, path.depth);
                     if let Some(a) = aov.as_deref_mut() {
                         a.light(c, path.depth, parts.as_ref());
+                        let k = if t.max() > 0.0 { c.max() / t.max() } else { 0.0 };
+                        if self.light_groups {
+                            Self::by_light_group(&by_group, throughput * k, &mut a.groups);
+                        }
                         if let (Some(set), Some(p)) = (lpe, &lp) {
-                            let k = if t.max() > 0.0 { c.max() / t.max() } else { 0.0 };
                             p.sampled_here(set, &by_group, throughput * k, &mut a.lpe);
                         }
                     }
@@ -487,6 +507,15 @@ impl<'a> Tracer<'a> {
             }
         }
         (radiance, if covered { 1.0 } else { 0.0 })
+    }
+
+    /// Light sampled, split by group (`by`, as `direct_light` gives it),
+    /// times `scale`, into `groups`.
+    fn by_light_group(by: &[[V3; 7]], scale: V3, groups: &mut [V3]) {
+        for (g, parts) in by.iter().enumerate() {
+            let total = parts[..6].iter().fold(V3::zeros(), |t, p| t + p);
+            groups[lg(g as u16)] += total.component_mul(&scale);
+        }
     }
 
     /// Next-event estimation: sun, USD lights and the environment.
