@@ -54,6 +54,8 @@ pub struct UsdRenderSettings {
     pub rray: Vec<(String, rray_scene::ShaderValue)>,
     /// The AOVs its RenderVars ask for (by `sourceName`; the beauty's too)
     pub aovs: Vec<String>,
+    /// Its light path expression RenderVars: (name, expression)
+    pub lpes: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]

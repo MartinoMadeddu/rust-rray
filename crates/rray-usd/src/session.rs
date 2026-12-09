@@ -235,6 +235,7 @@ impl Session {
         if let Some(l) = Arc::get_mut(&mut lights) {
             l.env_light_link = links.dome_light;
             l.env_shadow_link = links.dome_shadow;
+            l.env_group = l.group(&links.dome_group);
         }
         let t_env = t_env0.elapsed();
         // The import's leftovers (hierarchy tree with paths, per-instance bindings,

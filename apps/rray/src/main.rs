@@ -98,6 +98,9 @@ Options:
                             diffuse specular transmission sss coat sheen diffuse_albedo
                             direct indirect emission background P N restP Z, or all.
                             Default: the stage's RenderVars (sourceName).
+    -lpe name=expr          A light path expression AOV, as OSL / Arnold write them
+                            (C<RD>L, C<RS[^'coat''sheen']>.*, C.*<L.'key'>); again for
+                            more, up to 16. Default: the stage's lpe RenderVars.
     -compare ref.exr        After rendering, print the error (RMSE, relMSE) against a reference.
                             Use EXR references for noise (linear light); a PNG / JPEG reference
                             is compared in display space, against the render encoded as PNG.
@@ -155,6 +158,7 @@ struct Args {
     sss_walk: bool,
     sss_guiding: Option<bool>,
     aovs: Vec<rray_render::film::Aov>,
+    lpes: Vec<(String, String)>,
     clamp: Option<f32>,
     compare: Option<PathBuf>,
     diff: Option<(PathBuf, PathBuf)>,
@@ -207,6 +211,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         sss_walk: true,
         sss_guiding: None,
         aovs: vec![],
+        lpes: vec![],
         clamp: None,
         compare: None,
         diff: None,
@@ -293,6 +298,17 @@ fn parse_args() -> Result<Option<Args>, String> {
                     return Err(format!("-aov: unknown AOV {} (see -help)", unknown.join(", ")));
                 }
                 a.aovs = aovs;
+            }
+            "-lpe" => {
+                let v = value(&mut it, "-lpe")?;
+                let Some((name, expr)) = v.split_once('=').filter(|(n, e)| !n.trim().is_empty() && !e.trim().is_empty()) else {
+                    return Err(format!("-lpe: name=expression expected, got {v}"));
+                };
+                rray_render::film::lpe::check(expr.trim()).map_err(|e| format!("-lpe {name}: {e}"))?;
+                if a.lpes.len() >= rray_render::film::lpe::MAX {
+                    return Err(format!("-lpe: {} at most", rray_render::film::lpe::MAX));
+                }
+                a.lpes.push((name.trim().to_string(), expr.trim().to_string()));
             }
             "-texture-footprint" => a.texture_footprint = num(value(&mut it, "-texture-footprint")?, "-texture-footprint")?,
             "-texture-aniso" => a.texture_max_aniso = num::<u32>(value(&mut it, "-texture-aniso")?, "-texture-aniso")?.clamp(1, 64),
@@ -550,13 +566,14 @@ fn main() -> ExitCode {
         settings.subsurface_guiding = g;
     }
     settings.aovs = args.aovs.clone();
+    settings.lpes = args.lpes.clone();
     if let Some(c) = args.clamp {
         settings.clamp = c.max(0.0);
     }
     // The stage's RenderSettings (rray:* attributes), unless the flag was given
     if let Some(rs) = &session.render_settings {
         let given = &args.given;
-        let keep = |attr: &str| (attr == "aovs" && given.contains("-aov")) || rray_usd::RRAY_SETTINGS.iter().any(|(a, flag)| *a == attr && given.contains(*flag));
+        let keep = |attr: &str| (attr == "aovs" && given.contains("-aov")) || (attr == "lpes" && given.contains("-lpe")) || rray_usd::RRAY_SETTINGS.iter().any(|(a, flag)| *a == attr && given.contains(*flag));
         let applied = rray_usd::apply_render_settings(rs, &mut settings, &keep);
         if !applied.is_empty() {
             log(&format!("Render settings from {}: {}", rs.path, applied.join(", ")));

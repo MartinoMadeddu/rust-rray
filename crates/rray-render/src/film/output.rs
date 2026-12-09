@@ -74,11 +74,11 @@ pub fn write_image_aovs(
     }
     for a in aovs {
         if a.channels == 1 {
-            channels.push(full(a.aov.name().to_string(), &|i| a.data[i]));
+            channels.push(full(a.name.clone(), &|i| a.data[i]));
             continue;
         }
         for (k, c) in ["R", "G", "B"].iter().enumerate() {
-            let name = format!("{}.{c}", a.aov.name());
+            let name = format!("{}.{c}", a.name);
             let f = |i: usize| a.data[i * 3 + k];
             channels.push(if a.aov.is_light() || a.aov == crate::film::Aov::DiffuseAlbedo { half(name, &f) } else { full(name, &f) });
         }

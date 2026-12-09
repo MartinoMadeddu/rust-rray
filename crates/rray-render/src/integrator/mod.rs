@@ -136,6 +136,9 @@ pub(crate) struct Tracer<'a> {
     checker: f32,
     /// The `restP` AOV is asked for
     rest_p: bool,
+    /// Light path expression AOVs asked for, compiled over the lights'
+    /// groups
+    lpe: Option<crate::film::lpe::LpeSet>,
 }
 
 impl<'a> Tracer<'a> {
@@ -201,6 +204,10 @@ impl<'a> Tracer<'a> {
             ground_y,
             checker: radius * 0.15,
             rest_p: s.aovs.contains(&Aov::RestP),
+            lpe: (!s.lpes.is_empty()).then(|| {
+                let exprs: Vec<String> = s.lpes.iter().map(|l| l.1.clone()).collect();
+                crate::film::lpe::LpeSet::new(&exprs, &lights.groups)
+            }),
         }
     }
 

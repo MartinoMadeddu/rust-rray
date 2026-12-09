@@ -76,6 +76,9 @@ pub struct LightDesc {
     /// shadows it). See [`LinkMask`].
     pub light_link: u64,
     pub shadow_link: u64,
+    /// Its light group, for light path expressions (`<L.'group'>`); empty:
+    /// `default`
+    pub group: String,
 }
 
 /// What a surface is left out of: the light links it is not lit by and the
@@ -97,6 +100,7 @@ struct LocalLight {
     one_sided: bool,
     light_link: u64,
     shadow_link: u64,
+    group: u16,
 }
 
 pub struct DistantLight {
@@ -105,6 +109,8 @@ pub struct DistantLight {
     pub irradiance: V3,
     pub light_link: u64,
     pub shadow_link: u64,
+    /// Its light group (in `LightSet::groups`)
+    pub group: u16,
 }
 
 /// A sampled light point / direction for next-event estimation.
@@ -119,6 +125,8 @@ pub struct LightSample {
     /// The light's link bits (see [`LightDesc`])
     pub light_link: u64,
     pub shadow_link: u64,
+    /// Its light group (in `LightSet::groups`)
+    pub group: u16,
 }
 
 /// A BSDF / camera ray hitting a light.
@@ -129,6 +137,8 @@ pub struct LightHit {
     pub n: V3,
     pub camera_visible: bool,
     pub light_link: u64,
+    /// Its light group (in `LightSet::groups`)
+    pub group: u16,
 }
 
 /// Build record for the light intersection BVH.
@@ -164,6 +174,10 @@ pub struct LightSet {
     /// The DomeLight's link bits (the environment), as a light's
     pub env_light_link: u64,
     pub env_shadow_link: u64,
+    /// The lights' groups, for light path expressions: `default` first
+    pub groups: Vec<String>,
+    /// The environment's group (in `groups`)
+    pub env_group: u16,
 }
 
 fn luminance(c: &V3) -> f32 {
@@ -172,8 +186,9 @@ fn luminance(c: &V3) -> f32 {
 
 impl LightSet {
     pub fn new(descs: &[LightDesc]) -> Arc<LightSet> {
-        let mut set = LightSet::default();
+        let mut set = LightSet { groups: vec!["default".into()], ..LightSet::default() };
         for d in descs {
+            let group = set.group(&d.group);
             match &d.kind {
                 LightKind::Distant { dir, angle } => {
                     set.distant.push(DistantLight {
@@ -182,6 +197,7 @@ impl LightSet {
                         irradiance: d.radiance,
                         light_link: d.light_link,
                         shadow_link: d.shadow_link,
+                        group,
                     })
                 }
                 LightKind::Local(shape) => set.local.push(LocalLight {
@@ -193,6 +209,7 @@ impl LightSet {
                     one_sided: matches!(shape, Shape::Rect { .. } | Shape::Disk { .. }),
                     light_link: d.light_link,
                     shadow_link: d.shadow_link,
+                    group,
                 }),
             }
         }
@@ -214,6 +231,21 @@ impl LightSet {
         set.isect = FlatBvh::build(&mut refs);
         set.isect_order = refs.iter().map(|r| r.light).collect();
         Arc::new(set)
+    }
+
+    /// Group `name`'s place in `groups`, added when new (empty: `default`).
+    pub fn group(&mut self, name: &str) -> u16 {
+        let name = if name.is_empty() { "default" } else { name };
+        if self.groups.is_empty() {
+            self.groups.push("default".into());
+        }
+        match self.groups.iter().position(|g| g == name) {
+            Some(i) => i as u16,
+            None => {
+                self.groups.push(name.to_string());
+                (self.groups.len() - 1) as u16
+            }
+        }
     }
 
     pub fn local_count(&self) -> usize {
@@ -264,6 +296,7 @@ impl LightSet {
                 delta: true,
                 light_link: l.light_link,
                 shadow_link: l.shadow_link,
+                group: l.group,
             });
         }
         // Surfaces emit from the side facing the shading point
@@ -280,6 +313,7 @@ impl LightSet {
             delta: false,
             light_link: l.light_link,
             shadow_link: l.shadow_link,
+            group: l.group,
         })
     }
 
@@ -326,6 +360,7 @@ impl LightSet {
             n,
             camera_visible: self.local[light].camera_visible,
             light_link: self.local[light].light_link,
+            group: self.local[light].group,
         })
     }
 

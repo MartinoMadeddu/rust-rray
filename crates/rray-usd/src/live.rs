@@ -461,6 +461,8 @@ impl Session {
             if let Some(l) = Arc::get_mut(&mut set) {
                 l.env_light_link = self.lights.env_light_link;
                 l.env_shadow_link = self.lights.env_shadow_link;
+                let dome = self.lights.groups.get(self.lights.env_group as usize).cloned().unwrap_or_default();
+                l.env_group = l.group(&dome);
             }
             self.lights = set;
         }

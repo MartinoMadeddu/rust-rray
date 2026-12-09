@@ -1067,6 +1067,11 @@ impl<'s> Translator<'s> {
                 .is_some_and(|v| v != 0.0),
             light_link: self.collection(prim, "lightLink"),
             shadow_link: self.collection(prim, "shadowLink"),
+            group: ["rray:lightGroup", "primvars:arnold:aov", "arnold:aov", "karma:light:lpetag"]
+                .iter()
+                .find_map(|n| self.value(prim, n).and_then(|v| tok(&v)))
+                .filter(|g| !g.is_empty())
+                .unwrap_or_default(),
         }
     }
 
@@ -1132,11 +1137,22 @@ impl<'s> Translator<'s> {
             p.relationship(rel).targets().ok().map(|t| t.iter().map(|q| q.to_string()).collect()).unwrap_or_default()
         };
         let mut aovs: Vec<String> = vec![];
+        let mut lpes: Vec<(String, String)> = vec![];
         for product in targets(prim, "products") {
             let Ok(pr) = self.stage.prim(product.as_str()) else { continue };
             for var in targets(&pr, "orderedVars") {
                 let Ok(v) = self.stage.prim(var.as_str()) else { continue };
-                if !matches!(self.token_of(&v, "sourceType").as_deref(), None | Some("raw") | Some("")) {
+                let kind = self.token_of(&v, "sourceType");
+                if kind.as_deref() == Some("lpe") {
+                    // Named as the var; its expression its sourceName
+                    let name = var.rsplit('/').next().unwrap_or("").to_string();
+                    let expr = self.value(&v, "sourceName").and_then(|x| tok(&x)).unwrap_or_default();
+                    if !expr.is_empty() && !lpes.iter().any(|l| l.0 == name) {
+                        lpes.push((name, expr));
+                    }
+                    continue;
+                }
+                if !matches!(kind.as_deref(), None | Some("raw") | Some("")) {
                     continue;
                 }
                 let name = self.token_of(&v, "sourceName").filter(|n| !n.is_empty()).unwrap_or_else(|| var.rsplit('/').next().unwrap_or("").to_string());
@@ -1151,6 +1167,7 @@ impl<'s> Translator<'s> {
             pixel_aspect_ratio: self.value(prim, "pixelAspectRatio").and_then(scalar).map(|v| v as f32),
             attributes,
             aovs,
+            lpes,
         }
     }
 }

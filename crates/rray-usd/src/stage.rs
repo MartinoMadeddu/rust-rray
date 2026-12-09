@@ -425,7 +425,8 @@ pub fn load(path: &Path, mut opts: UsdOptions) -> Result<UsdImport, String> {
     }
 
     // Light linking: the lights' collections as bits, each prim's as groups
-    let links = crate::links::resolve(&mut ctx.lights, &ctx.light_links, &ctx.dome_links, &ctx.tree, &chunks, &bindings, &mut warnings);
+    let mut links = crate::links::resolve(&mut ctx.lights, &ctx.light_links, &ctx.dome_links, &ctx.tree, &chunks, &bindings, &mut warnings);
+    links.dome_group = std::mem::take(&mut ctx.dome_group);
     // Live edits: each material table entry's key (`mat:<path>`, `color:…`)
     let material_keys: Vec<String> = if opts_keep_scene {
         let mut k = vec![String::new(); materials.len()];
@@ -572,6 +573,7 @@ pub(crate) fn new_ctx<'s>(
         live_meshes: Vec::new(),
         light_links: Vec::new(),
         dome_links: (None, None),
+        dome_group: String::new(),
         cameras: Vec::new(),
         dome: None,
         render_settings: None,

@@ -29,6 +29,9 @@ pub enum Aov {
     N,
     RestP,
     Z,
+    /// A light path expression's (see [`crate::film::lpe`]; not in `ALL`,
+    /// its name in [`AovImage::name`])
+    Lpe,
 }
 
 /// How many AOVs there are.
@@ -77,6 +80,7 @@ impl Aov {
             Aov::N => "N",
             Aov::RestP => "restP",
             Aov::Z => "Z",
+            Aov::Lpe => "lpe",
         }
     }
 
@@ -117,13 +121,15 @@ pub fn parse(names: &str) -> (Vec<Aov>, Vec<String>) {
 #[derive(Clone, Copy, Debug)]
 pub struct AovSample {
     pub v: [V3; COUNT],
+    /// The light path expressions' AOVs, in `RenderSettings::lpes` order
+    pub lpe: [V3; crate::film::lpe::MAX],
     /// The camera ray hit something (P, N, restP, Z are set)
     pub hit: bool,
 }
 
 impl Default for AovSample {
     fn default() -> Self {
-        AovSample { v: [V3::zeros(); COUNT], hit: false }
+        AovSample { v: [V3::zeros(); COUNT], lpe: [V3::zeros(); crate::film::lpe::MAX], hit: false }
     }
 }
 
@@ -159,6 +165,8 @@ impl AovSample {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AovImage {
     pub aov: Aov,
+    /// Its name: the AOV's, or the light path expression's AOV name
+    pub name: String,
     pub channels: usize,
     pub data: Vec<f32>,
 }

@@ -226,6 +226,8 @@ struct Ctx<'s> {
     /// Per light (as `lights`), then the dome's: its light and shadow links
     light_links: Vec<(Option<rray_scene::Collection>, Option<rray_scene::Collection>)>,
     dome_links: (Option<rray_scene::Collection>, Option<rray_scene::Collection>),
+    /// The dome's light group (light path expressions)
+    dome_group: String,
     cameras: Vec<UsdCamera>,
     dome: Option<DomeInfo>,
     render_settings: Option<UsdRenderSettings>,

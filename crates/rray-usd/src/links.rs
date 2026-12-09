@@ -22,6 +22,8 @@ pub struct Links {
     /// The DomeLight's bits (the environment)
     pub dome_light: u64,
     pub dome_shadow: u64,
+    /// The dome's light group (light path expressions; empty: `default`)
+    pub dome_group: String,
 }
 
 impl Links {
@@ -90,5 +92,5 @@ pub(crate) fn resolve(
     };
     let objects = chunks.iter().map(|c| group_of(c.node)).collect();
     let bindings = bindings.iter().map(|b| b.nodes.iter().map(|&n| group_of(n)).collect()).collect();
-    Links { objects, bindings, groups, dome_light, dome_shadow }
+    Links { objects, bindings, groups, dome_light, dome_shadow, dome_group: String::new() }
 }

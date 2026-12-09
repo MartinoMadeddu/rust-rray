@@ -4,7 +4,9 @@
 use super::*;
 use crate::shading::material::Material;
 use crate::shading::subsurface::{sample_hg, Rng, Subsurface};
+use crate::film::lpe::LpePath;
 use crate::shading::Frame;
+use crate::shading::LobeClass;
 
 /// GGX α below which reflection lobes count as smooth for "caustics off" (the same
 /// threshold path regularization roughens up to).
@@ -12,6 +14,10 @@ const CAUSTIC_ALPHA: f32 = 0.3;
 
 /// Lowest Russian-roulette survival probability (caps the boost of survivors at 20×).
 const MIN_SURVIVAL: f32 = 0.05;
+
+/// Light groups light path expressions tell apart (the rest go with the
+/// last).
+const MAX_GROUPS: usize = 32;
 
 impl<'a> Tracer<'a> {
     /// Unidirectional path tracer with next-event estimation.
@@ -30,6 +36,19 @@ impl<'a> Tracer<'a> {
     /// splits by shading AOV, set once the path leaves it.
     pub(super) fn trace_path(&self, primary: &Ray<f32, 3>, diff: Option<RayDiff>, ps: &mut PathSampler, stats: &mut Stats, mut aov: Option<&mut AovSample>) -> (V3, f32) {
         let mut parts: Option<[V3; 7]> = None;
+        // Light path expressions: where the path stands in each (see
+        // `crate::film::lpe`)
+        let lpe = self.lpe.as_ref().filter(|_| aov.is_some());
+        let mut lp = lpe.map(|l| l.start());
+        // Light sampled, split by group and lobe: only with AOVs
+        let groups = self.lights.groups.len().clamp(1, MAX_GROUPS);
+        let mut by_group: Vec<[V3; 7]> = if aov.is_some() { vec![[V3::zeros(); 7]; groups] } else { Vec::new() };
+        // Light `c` arriving by `event` into the expressions it ends
+        let ends = |lp: &Option<LpePath>, a: &mut AovSample, event: u16, c: V3| {
+            if let (Some(set), Some(p)) = (lpe, lp) {
+                p.light(set, event, c, &mut a.lpe);
+            }
+        };
         let max_depth = self.s.max_bounces;
         // Bounces off hair count apart, up to their own limit: light goes
         // deep into a groom (light hair most)
@@ -97,6 +116,7 @@ impl<'a> Tracer<'a> {
                             radiance += c;
                             if let Some(a) = aov.as_deref_mut() {
                                 a.add(Aov::Emission, c);
+                                ends(&lp, a, lpe.map_or(0, |l| l.alphabet.light(lh.group)), c);
                             }
                         }
                     } else if le.max() > 0.0 && !through_transmission && lh.light_link & self.scene.link_mask(prev_link).unlit == 0 {
@@ -115,6 +135,7 @@ impl<'a> Tracer<'a> {
                                 0 => a.add(Aov::Emission, c),
                                 d => a.light(c, d - 1, parts.as_ref()),
                             }
+                            ends(&lp, a, lpe.map_or(0, |l| l.alphabet.light(lh.group)), c);
                         }
                     }
                 }
@@ -126,6 +147,7 @@ impl<'a> Tracer<'a> {
                     radiance += c;
                     if let Some(a) = aov.as_deref_mut() {
                         a.add(Aov::Background, c);
+                        ends(&lp, a, crate::film::lpe::BACKGROUND, c);
                     }
                 } else if !through_transmission && self.env_on && self.lights.env_light_link & self.scene.link_mask(prev_link).unlit == 0 {
                     // MIS against environment sampling (power or balance heuristic, per map)
@@ -134,6 +156,7 @@ impl<'a> Tracer<'a> {
                     let c = add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, path.depth - 1);
                     if let Some(a) = aov.as_deref_mut() {
                         a.light(c, path.depth - 1, parts.as_ref());
+                        ends(&lp, a, lpe.map_or(0, |l| l.alphabet.light(self.lights.env_group)), c);
                     }
                 }
                 break;
@@ -222,6 +245,9 @@ impl<'a> Tracer<'a> {
                     0 => a.add(Aov::Emission, c),
                     d => a.light(c, d - 1, parts.as_ref()),
                 }
+                if c.max() > 0.0 {
+                    ends(&lp, a, crate::film::lpe::EMISSION, c);
+                }
             }
             if terminal {
                 break;
@@ -242,11 +268,21 @@ impl<'a> Tracer<'a> {
             if !skip_nee {
                 // The first surface's light sampling, split by lobe exactly
                 let split = path.depth == 0 && aov.is_some();
-                let mut by = [V3::zeros(); 7];
-                let lit = self.direct_light(&bsdf, &h, counts, ps, stats, split.then_some(&mut by));
-                let c = add(&mut radiance, throughput.component_mul(&lit), path.depth);
+                let need = split || lp.is_some();
+                if need {
+                    by_group.fill([V3::zeros(); 7]);
+                }
+                let lit = self.direct_light(&bsdf, &h, counts, ps, stats, need.then_some(&mut by_group[..]));
+                let t = throughput.component_mul(&lit);
+                let c = add(&mut radiance, t, path.depth);
                 if let Some(a) = aov.as_deref_mut() {
                     if split {
+                        let mut by = [V3::zeros(); 7];
+                        for g in &by_group {
+                            for (b, p) in by.iter_mut().zip(g) {
+                                *b += p;
+                            }
+                        }
                         a.add(Aov::Direct, c);
                         for (k, b) in crate::film::aov::SHADING.iter().zip(&by) {
                             a.add(*k, throughput.component_mul(b));
@@ -254,6 +290,11 @@ impl<'a> Tracer<'a> {
                         a.add(Aov::HairCombined, throughput.component_mul(&by[6]));
                     } else {
                         a.light(c, path.depth, parts.as_ref());
+                    }
+                    if let (Some(set), Some(p)) = (lpe, &lp) {
+                        // As clamped
+                        let k = if t.max() > 0.0 { c.max() / t.max() } else { 0.0 };
+                        p.sampled(set, &by_group, throughput * k, &mut a.lpe);
                     }
                 }
             }
@@ -299,12 +340,26 @@ impl<'a> Tracer<'a> {
                         one[3] = V3::repeat(1.0);
                         parts = Some(one);
                     }
+                    // The walk is the subsurface event; out of it, no other
+                    if let (Some(set), Some(p)) = (lpe, lp.as_mut()) {
+                        let mut sss_only = [V3::zeros(); 6];
+                        sss_only[3] = V3::repeat(1.0);
+                        p.bounce(set, &sss_only);
+                    }
                     let white = Material { base_color: [1.0; 3], base_weight: 1.0, specular_weight: 0.0, ..Material::default() };
                     let lambert = OpenPbrBsdf::prepare(&white, &State::new(exit.P, exit.N, exit.N, true), None, 0.0);
-                    let lit = self.direct_light(&lambert, &exit, (n_env, n_ls), ps, stats, None);
-                    let c = add(&mut radiance, throughput.component_mul(&lit), path.depth);
+                    if lp.is_some() {
+                        by_group.fill([V3::zeros(); 7]);
+                    }
+                    let lit = self.direct_light(&lambert, &exit, (n_env, n_ls), ps, stats, lp.is_some().then_some(&mut by_group[..]));
+                    let t = throughput.component_mul(&lit);
+                    let c = add(&mut radiance, t, path.depth);
                     if let Some(a) = aov.as_deref_mut() {
                         a.light(c, path.depth, parts.as_ref());
+                        if let (Some(set), Some(p)) = (lpe, &lp) {
+                            let k = if t.max() > 0.0 { c.max() / t.max() } else { 0.0 };
+                            p.sampled_here(set, &by_group, throughput * k, &mut a.lpe);
+                        }
                     }
                     let Some(sample) = lambert.sample(ps.bsdf_sample()) else { break };
                     prev = Some((exit.P, exit.N));
@@ -349,6 +404,22 @@ impl<'a> Tracer<'a> {
                 // The shading six add up to it (the 7th, hair's, is within them)
                 let total = by[..6].iter().fold(V3::zeros(), |t, b| t + b);
                 parts = Some(by.map(|b| V3::from_fn(|i, _| if total[i] > 0.0 { b[i] / total[i] } else { 0.0 })));
+            }
+            // The expressions: the path split among the lobes by their share
+            // of this direction (a delta lobe's, which has none: by the
+            // lobe sampled)
+            if let (Some(set), Some(p)) = (lpe, lp.as_mut()) {
+                let by = bsdf.eval_parts(&sample.wi);
+                let total = by[..6].iter().fold(V3::zeros(), |t, b| t + b);
+                let picked = match sample.lobe {
+                    LobeClass::Diffuse => 0,
+                    LobeClass::Glossy => 1,
+                    LobeClass::Transmission => 2,
+                };
+                let shares: [V3; 6] = std::array::from_fn(|k| {
+                    V3::from_fn(|i, _| if total[i] > 0.0 { by[k][i] / total[i] } else if k == picked { 1.0 } else { 0.0 })
+                });
+                p.bounce(set, &shares);
             }
             prev = Some((h.P, h.N));
             prev_counts = counts;
@@ -419,14 +490,17 @@ impl<'a> Tracer<'a> {
     }
 
     /// Next-event estimation: sun, USD lights and the environment.
-    /// With `by`, also split by shading AOV there (adding up to the sum).
-    fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, (n_env, n_ls): (u32, u32), ps: &mut PathSampler, stats: &mut Stats, mut by: Option<&mut [V3; 7]>) -> V3 {
+    /// With `by`, also split by light group and shading AOV there (`by[g]`
+    /// adding up to group `g`'s; `by` as long as `LightSet::groups`, at least
+    /// one).
+    fn direct_light(&self, bsdf: &OpenPbrBsdf, h: &Hit, (n_env, n_ls): (u32, u32), ps: &mut PathSampler, stats: &mut Stats, mut by: Option<&mut [[V3; 7]]>) -> V3 {
         let mut sum = V3::zeros();
-        // f·k into the sum, and its parts into `by`
-        let mut put = |sum: &mut V3, f: V3, k: V3, wi: &V3| {
+        // f·k of group g into the sum, and its parts into `by`
+        let mut put = |sum: &mut V3, g: u16, f: V3, k: V3, wi: &V3| {
             *sum += f.component_mul(&k);
             if let Some(by) = by.as_deref_mut() {
-                for (b, p) in by.iter_mut().zip(bsdf.eval_parts(wi)) {
+                let at = (g as usize).min(by.len() - 1);
+                for (b, p) in by[at].iter_mut().zip(bsdf.eval_parts(wi)) {
                     *b += p.component_mul(&k);
                 }
             }
@@ -437,7 +511,7 @@ impl<'a> Tracer<'a> {
             let f = bsdf.eval(&l);
             if f.max() > 0.0 {
                 let vis = if self.s.shadows { self.visibility(self.offset(h, &l), l, f32::INFINITY, stats, 0).0 } else { V3::repeat(1.0) };
-                put(&mut sum, f, vis * self.s.sun_intensity, &l);
+                put(&mut sum, 0, f, vis * self.s.sun_intensity, &l);
             }
         }
 
@@ -462,7 +536,7 @@ impl<'a> Tracer<'a> {
             if vis.max() <= 0.0 {
                 continue;
             }
-            put(&mut sum, f, dl.irradiance.component_mul(&vis) * self.s.usd_light_scale, &l);
+            put(&mut sum, dl.group, f, dl.irradiance.component_mul(&vis) * self.s.usd_light_scale, &l);
         }
 
         // Local lights: picked through the light BVH by importance at this point,
@@ -496,7 +570,7 @@ impl<'a> Tracer<'a> {
                     let pb = bsdf.pdf(&ls.wi);
                     pl * pl / (pl * pl + pb * pb)
                 };
-                put(&mut sum, f, ls.radiance.component_mul(&vis) * (self.s.usd_light_scale * w / pl), &ls.wi);
+                put(&mut sum, ls.group, f, ls.radiance.component_mul(&vis) * (self.s.usd_light_scale * w / pl), &ls.wi);
             }
         }
 
@@ -521,7 +595,7 @@ impl<'a> Tracer<'a> {
             let light_pdf = env_pdf * n_env as f32;
             // Full weight through transmissive surfaces (BSDF sampling is suppressed there)
             let w = if crossed { 1.0 } else { self.env.mis_light_weight(light_pdf, bsdf.pdf(&wi)) };
-            put(&mut sum, f, self.env.radiance(&d_env).component_mul(&vis) * (self.env_scale * w / light_pdf), &wi);
+            put(&mut sum, self.lights.env_group, f, self.env.radiance(&d_env).component_mul(&vis) * (self.env_scale * w / light_pdf), &wi);
         }
         sum
     }

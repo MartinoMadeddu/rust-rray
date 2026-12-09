@@ -108,6 +108,7 @@ impl<'s> Ctx<'s> {
             camera: r.camera.as_ref().map(|p| p.as_str().to_string()),
             rray: r.attributes.iter().filter(|(n, _)| n.starts_with("rray:")).cloned().collect(),
             aovs: r.aovs.clone(),
+            lpes: r.lpes.clone(),
         });
     }
 }
@@ -235,6 +236,21 @@ pub fn apply_render_settings(rs: &UsdRenderSettings, s: &mut rray_render::render
             applied.push(format!("AOVs {}", aovs.iter().map(|a| a.name()).collect::<Vec<_>>().join(" ")));
         }
         s.aovs = aovs;
+    }
+    // Light path expressions: those read, the others said; `keep("lpes")`
+    // keeps the caller's
+    if !keep("lpes") {
+        s.lpes.clear();
+        for (name, expr) in &rs.lpes {
+            match rray_render::film::lpe::check(expr) {
+                Ok(()) if s.lpes.len() < rray_render::film::lpe::MAX => {
+                    applied.push(format!("LPE {name} = {expr}"));
+                    s.lpes.push((name.clone(), expr.clone()));
+                }
+                Ok(()) => applied.push(format!("LPE {name} left out: {} at most", rray_render::film::lpe::MAX)),
+                Err(e) => applied.push(format!("LPE {name} left out: {expr}: {e}")),
+            }
+        }
     }
     applied
 }

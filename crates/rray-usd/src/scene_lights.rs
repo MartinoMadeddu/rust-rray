@@ -124,6 +124,7 @@ impl<'s> Ctx<'s> {
             camera_visible: l.camera_visible,
             light_link: 0,
             shadow_link: 0,
+            group: l.group.clone(),
         })
     }
 
@@ -167,6 +168,7 @@ impl<'s> Ctx<'s> {
         }
         let orientation: [f32; 9] = std::array::from_fn(|i| rot[(i / 3, i % 3)] as f32);
         self.dome_links = (l.light_link.clone(), l.shadow_link.clone());
+        self.dome_group = l.group.clone();
         self.dome = Some(DomeInfo { texture, texture_authored: authored, texture_colour: texture_colour.clone(), color, intensity: scale, orientation });
     }
 }

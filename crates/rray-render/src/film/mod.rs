@@ -5,6 +5,7 @@ pub mod aov;
 pub mod display;
 pub mod filter;
 mod framebuffer;
+pub mod lpe;
 pub mod output;
 
 pub use aov::{Aov, AovImage, AovSample};

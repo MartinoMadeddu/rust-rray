@@ -352,6 +352,52 @@ samples) a pixel may be off by a little. A render into a `ProgressImage`
 (rray-gui, Imago) fills its `aovs` bucket by bucket, every pass, as the
 beauty, and lists the rectangles changed (`take_aov_rects`).
 
+### Light path expressions
+
+An LPE AOV is the light that reached the camera along the paths its
+expression matches, as OSL, Arnold and Karma write them. Asked for by a
+RenderVar of `sourceType` `lpe` (named as the var, its `sourceName` the
+expression), `-lpe name=expr`, or `RenderSettings::lpes`; up to 16. One
+that does not read is left out and said in the settings log.
+
+A path is a string of events from the camera to the light. An event is
+`<type scattering 'label'>`:
+
+- type: `C` camera, `R` reflection, `T` transmission, `L` a light (the dome
+  once the path has bounced), `O` an emissive surface, `B` the background
+  (the dome or sky the camera sees directly)
+- scattering: `D` diffuse, `S` specular or glossy (`G` read as `S`)
+- label: `'coat'`, `'sheen'`, `'sss'` on those lobes; a light's group
+
+Rray's lobes: diffuse `<RD>`, specular `<RS>`, coat `<RS'coat'>`, sheen
+`<RS'sheen'>`, transmission `<TS>`, subsurface `<TD'sss'>` (the walk is
+one event). A light's group is its `rray:lightGroup`,
+`primvars:arnold:aov` or `karma:light:lpetag`; `default` when none.
+
+In an expression: `.` any event, a letter any event of that type or
+scattering, `'label'` any event with that label, `<…>` an event by its
+parts (`.` for any), `[…]` any of the events in it, `[^…]` any other, and
+`*`, `+`, `?`, `{n}`, `{n,m}`, `|`, `(…)`.
+
+| Expression | What |
+|---|---|
+| `C<RD>.*` | `diffuse` |
+| `C<RS[^'coat''sheen']>.*` | `specular` |
+| `C<RS'coat'>.*` | `coat` |
+| `C<TD>.*` | `sss` |
+| `C.[LO]`, `C..+[LO]` | `direct`, `indirect` |
+| `C[LO]`, `CB` | `emission`, `background` |
+| `C<RD>L` | Diffuse lit directly |
+| `C.*<L.'key'>` | Light group `key` |
+
+Each expression is compiled to a small automaton over the events a render
+can produce. A path carries, per expression, how its light splits among
+the automaton's states, split exactly by each lobe's share at every bounce
+(light sampling by lobe and light group), so the expressions above match
+their AOVs per pixel and the groups add up to the beauty (`tests/lpe.rs`).
+With none asked, nothing is done for them. Beyond 32 light groups, the
+rest count as the 32nd.
+
 ## Ray differentials
 
 Each camera ray carries a **ray differential** (Igehy 1999): how its origin and direction change

@@ -262,6 +262,9 @@ pub struct Light {
     /// the `shadowLink` one (what shadows it); None = everything
     pub light_link: Option<Collection>,
     pub shadow_link: Option<Collection>,
+    /// Its light group, for light path expressions (`primvars:arnold:aov`,
+    /// `karma:light:lpetag` or `rray:lightGroup`); empty: `default`
+    pub group: String,
 }
 
 /// A UsdCollectionAPI collection, as light linking reads it.
@@ -363,6 +366,9 @@ pub struct RenderSettings {
     /// What its products' RenderVars ask for (`sourceName`, else the var's
     /// name), raw ones only, in order
     pub aovs: Vec<String>,
+    /// Its RenderVars of `sourceType` `lpe`: (the var's name, its
+    /// expression), in order
+    pub lpes: Vec<(String, String)>,
 }
 
 /// What a prim is.

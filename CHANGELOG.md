@@ -6,6 +6,20 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.3.45] - 2026-12-09
+
+### Added
+
+- Light path expressions (LPEs): an AOV of the light along the paths an
+  expression matches, as OSL, Arnold and Karma write them (`C<RD>L`,
+  `C<RS[^'coat''sheen']>.*`, `C.*<L.'key'>`). From RenderVars of
+  `sourceType` `lpe`, `-lpe name=expr` or `RenderSettings::lpes`; up to 16.
+  Each compiled to an automaton; the path's light split exactly by lobe at
+  every bounce. Arnold's built-in expressions match Rray's AOVs per pixel.
+- Light groups: `rray:lightGroup`, `primvars:arnold:aov` or
+  `karma:light:lpetag` on a light (the dome too), `default` when none.
+- `AovImage::name`: an AOV's name, an LPE's as asked.
+
 ## [0.3.44] - 2026-12-08
 
 ### Fixed
