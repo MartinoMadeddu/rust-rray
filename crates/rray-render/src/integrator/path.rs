@@ -118,7 +118,19 @@ impl<'a> Tracer<'a> {
             let hit = self.closest_hit(&ray, stats);
             // Volumes: where the ray collides in one before the surface, if
             // it does (delta tracking)
-            let collision = if volumes { self.media_collision(&ray, hit.as_ref().map_or(f32::INFINITY, |h| h.Rl), &mut throughput, &mut vrng) } else { None };
+            let mut glow = V3::zeros();
+            let collision = if volumes { self.media_collision(&ray, hit.as_ref().map_or(f32::INFINITY, |h| h.Rl), &mut throughput, &mut glow, &mut vrng) } else { None };
+            // Volumes' emission along the ray (fire): not light-sampled, so no
+            // MIS weight
+            if glow.max() > 0.0 {
+                let c = add(&mut radiance, glow, path.depth.saturating_sub(1));
+                if let Some(a) = aov.as_deref_mut() {
+                    match path.depth {
+                        0 => a.add(Aov::Emission, c),
+                        d => a.light(c, d - 1, None),
+                    }
+                }
+            }
             if volumes && throughput.max() <= 0.0 {
                 break;
             }

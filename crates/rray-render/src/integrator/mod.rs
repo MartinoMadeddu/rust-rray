@@ -630,11 +630,12 @@ impl<'a> Tracer<'a> {
     /// (spectral tracking in each, in turn; the nearest scattering wins).
     /// Volumes that overlap are tracked one after the other: an
     /// approximation where they do.
-    fn media_collision(&self, ray: &Ray<f32, 3>, t_max: f32, throughput: &mut V3, rng: &mut crate::shading::subsurface::Rng) -> Option<(f32, usize)> {
+    /// Their emission met on the way is added to `emitted`.
+    fn media_collision(&self, ray: &Ray<f32, 3>, t_max: f32, throughput: &mut V3, emitted: &mut V3, rng: &mut crate::shading::subsurface::Rng) -> Option<(f32, usize)> {
         let mut best: Option<(f32, usize)> = None;
         for (i, m) in self.scene.media.iter().enumerate() {
             let limit = best.map_or(t_max, |b| b.0);
-            if let Some(t) = m.sample_scattering(&ray.origin, &ray.direction, limit, throughput, rng) {
+            if let Some(t) = m.sample_scattering(&ray.origin, &ray.direction, limit, throughput, emitted, rng) {
                 best = Some((t, i));
             }
             if throughput.max() <= 0.0 {

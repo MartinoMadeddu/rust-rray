@@ -33,6 +33,14 @@ a release moves it under its version (see
   Color (extra absorption per channel); two phase lobes; approximate
   multiple scattering (Wrenninge et al. 2015, octaves), added where a path
   stops scattering in a volume.
+- Volume emission (fire): blackbody from a temperature grid (Planck's law
+  through the CIE observer, physical or art-directed) or a grid × a colour,
+  gathered at every tracking step, whatever the density. For `rray_volume`
+  (`emission_mode`, `emission`, `emission_color`, `emission_channel`,
+  `temperature_channel`, `temperature_scale`, `kelvin`, `physical`) and
+  `standard_volume` (its emission modes, blackbody its default where a
+  temperature grid is there). The emission grid is laid out with the
+  density's.
 
 ## [0.3.46] - 2026-12-09
 

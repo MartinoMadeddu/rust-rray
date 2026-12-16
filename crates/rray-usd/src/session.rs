@@ -202,8 +202,9 @@ impl Session {
             let mut media = vec![];
             for (v, m) in imp.volumes.iter().zip(read) {
                 match m {
-                    Ok(m) => {
+                    Ok((m, notes)) => {
                         log(&format!("Volume {}: {} blocks of 8³ voxels ({:.1} MB)", v.path, m.grid.block_count(), m.grid.block_count() as f64 * 2048.0 / 1e6));
+                        warnings.extend(notes.into_iter().map(|n| format!("volume {}: {n}", v.path)));
                         media.push(Arc::new(m));
                     }
                     Err(e) => warnings.push(format!("volume {}: {e}", v.path)),

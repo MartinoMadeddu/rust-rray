@@ -45,10 +45,26 @@ not in its file is a note.
   | `color` | The colour it ends up after many bounces: Rray works out the single-scattering albedo that gives it (Chiang et al. 2016's fit; 0.5 becomes about 0.89). Black only absorbs, white never does |
   | `transparency_color` | Extra absorption per channel: the colour light keeps through one unit at density 1 (white: none) |
   | `anisotropy`, `back_anisotropy`, `back_mix` | Two Henyey-Greenstein lobes: forwards, and a backwards one with its share (clouds) |
+  | `emission_mode` | `none`, `channel` (a grid × Emission Color), `blackbody` (from a temperature grid) |
+  | `emission`, `emission_color`, `emission_channel` | Its intensity; channel mode's colour and grid (`heat`) |
+  | `temperature_channel`, `temperature_scale`, `kelvin` | Blackbody: Kelvin = the grid (`temperature`) × Temperature Scale × Kelvin |
+  | `physical` | Off: the colour of that temperature, its brightness the grid × Temperature Scale × Emission (easy to art-direct). On: Planck's law's visible brightness, 1 at 1500 K and rising steeply (a hot core blows out, as real fire), × Emission |
   | `multiple_scattering`, `octaves` | Approximate multiple scattering (Wrenninge et al. 2015): the brightness of many bounces without tracing them. Each octave halves the extinction, the contribution and the anisotropy. It is added where a path stops scattering in the volume (at Volume Depth 0, the first scattering), so it stands in for the bounces not traced. Not energy-conserving: an artistic control |
 
   Its graph, of standard nodes, is for other renderers: Color as the
   albedo, one lobe, no approximation.
+- **Emission** (fire, explosions): radiance per unit of world distance,
+  whatever the density, so flames show where there is little smoke. Its grid
+  is laid out with the density's (resampled when the two are placed
+  differently); where it emits, tracking takes steps about half a voxel
+  apart. Emission is gathered at every step (unbiased). Blackbody colours
+  and brightness come from Planck's law through the CIE observer (Wyman et
+  al. 2013's curves), 400 K to 12000 K. A volume's emission lights other
+  things only by paths that bounce into it (it is not light-sampled): noisy
+  on what is near fire. `standard_volume`'s emission is read too:
+  `emission_mode` none, channel, density or blackbody (its default, where a
+  temperature grid is there), `blackbody_kelvin`, `blackbody_intensity`,
+  `temperature`, physical.
 - **Unbiased tracking**: spectral tracking finds where a ray scatters in it
   (delta tracking whose weights carry colour, so absorption may differ by
   channel), ratio tracking how much light a shadow ray carries through it,
@@ -64,7 +80,7 @@ not in its file is a note.
 
 ## Not yet
 
-Emission and fire (`standard_volume`'s emission and blackbody), colour and
-other inputs read from grids or connections, MaterialX's volume nodes,
+Volume emission as a light (sampled), colour and other inputs read from
+grids or connections, MaterialX's volume nodes,
 motion blur from `vel`, volume AOVs and LPE `V` events, frustum-transformed
 grids.

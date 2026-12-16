@@ -503,7 +503,8 @@ impl<'s> Ctx<'s> {
             return;
         }
         let bounds = crate::volumes::world_bounds(&grids, world);
-        let shading = inh.material.as_deref().and_then(|m| self.volume_shading(path, m)).unwrap_or_default();
+        let names: Vec<String> = grids.iter().flat_map(|g| [g.field.clone(), g.grid.clone()]).collect();
+        let shading = inh.material.as_deref().and_then(|m| self.volume_shading(path, m, &names)).unwrap_or_default();
         self.volumes.push(VolumeDesc { path: path.to_string(), world: *world, grids, material: inh.material.clone().map(|m| format!("mat:{m}")), bounds, shading });
     }
 
@@ -511,7 +512,9 @@ impl<'s> Ctx<'s> {
     /// Rray shades volumes: Arnold's `standard_volume`, its inputs' values
     /// (a connected input keeps its default, with a note). None: no volume
     /// shader, or one not read (a note).
-    fn volume_shading(&mut self, volume: &str, mat: &str) -> Option<rray_render::volume::VolumeShading> {
+    /// `grids`: the volume's grids' names (Arnold's emission is blackbody by
+    /// default: only where a temperature grid is there to read).
+    fn volume_shading(&mut self, volume: &str, mat: &str, grids: &[String]) -> Option<rray_render::volume::VolumeShading> {
         let scene = self.scene?;
         let rs::PrimKind::Material(m) = &scene.get(&rs::Path::new(mat).ok()?)?.kind else { return None };
         let (node, _) = m.volume.as_ref()?;
@@ -544,8 +547,10 @@ impl<'s> Ctx<'s> {
             Some(rs::ShaderValue::String(x)) if !x.is_empty() => x.clone(),
             _ => d.to_string(),
         };
+        use rray_render::volume::Emission;
+        let mode = text(get("emission_mode"), "");
         let shading = if ours {
-            rray_render::volume::VolumeShading::rray(
+            let mut s = rray_render::volume::VolumeShading::rray(
                 f(get("density"), 1.0),
                 &text(get("density_channel"), "density"),
                 c(get("color"), 0.8),
@@ -555,9 +560,22 @@ impl<'s> Ctx<'s> {
                 f(get("back_mix"), 0.0),
                 f(get("multiple_scattering"), 0.0),
                 f(get("octaves"), 4.0).max(0.0) as u32,
-            )
+            );
+            let intensity = f(get("emission"), 1.0);
+            s.emission = match mode.as_str() {
+                "channel" => Emission::Channel { channel: text(get("emission_channel"), "heat"), color: c(get("emission_color"), 1.0) * intensity },
+                "blackbody" => Emission::Blackbody {
+                    channel: text(get("temperature_channel"), "temperature"),
+                    scale: f(get("temperature_scale"), 1.0),
+                    kelvin: f(get("kelvin"), 5000.0),
+                    intensity,
+                    physical: matches!(get("physical"), Some(rs::ShaderValue::Bool(true))) || f(get("physical"), 0.0) > 0.5,
+                },
+                _ => Emission::None,
+            };
+            s
         } else {
-            rray_render::volume::VolumeShading::arnold(
+            let mut s = rray_render::volume::VolumeShading::arnold(
             f(get("density"), 1.0),
             &text(get("density_channel"), "density"),
             f(get("scatter"), 1.0),
@@ -565,7 +583,30 @@ impl<'s> Ctx<'s> {
             c(get("transparent"), 0.3679),
             f(get("transparent_depth"), 1.0),
             f(get("scatter_anisotropy"), 0.0),
-        )
+        );
+            // Arnold's emission: blackbody by default, from the temperature
+            // grid if there is one
+            let colour = c(get("emission_color"), 1.0) * f(get("emission"), 1.0);
+            s.emission = match mode.as_str() {
+                "none" => Emission::None,
+                "channel" => Emission::Channel { channel: text(get("emission_channel"), "heat"), color: colour },
+                "density" => Emission::Channel { channel: s.density_channel.clone(), color: colour * f(get("density"), 1.0) },
+                m => {
+                    let channel = text(get("temperature_channel"), "temperature");
+                    if m.is_empty() && !grids.contains(&channel) {
+                        Emission::None
+                    } else {
+                        Emission::Blackbody {
+                            channel,
+                            scale: f(get("temperature"), 1.0),
+                            kelvin: f(get("blackbody_kelvin"), 5000.0),
+                            intensity: f(get("blackbody_intensity"), 1.0),
+                            physical: true,
+                        }
+                    }
+                }
+            };
+            s
         };
         if !connected.is_empty() {
             self.warnings.push(format!("volume {volume}: {} connected: not read yet, its default used", connected.join(", ")));

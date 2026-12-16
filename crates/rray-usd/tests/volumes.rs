@@ -65,7 +65,9 @@ fn shaded_scene(dir: &std::path::Path, volume: bool, material: &str) -> std::pat
     let mut fog: FloatGrid = vdb::tools::level_set_sphere::create_level_set_sphere(1.0, Vec3f::zero(), 0.05, 3.0, false).unwrap();
     vdb::tools::level_set_util::sdf_to_fog_volume(&mut fog, 0.15);
     fog.set_name("density");
-    vdb::io::write_file(dir.join("fog.vdb"), &[fog.into()], &MetaMap::new()).unwrap();
+    let mut temperature = fog.clone();
+    temperature.set_name("temperature");
+    vdb::io::write_file(dir.join("fog.vdb"), &[fog.into(), temperature.into()], &MetaMap::new()).unwrap();
     let binding = if material.is_empty() { "" } else { "rel material:binding = </mat>" };
     let vol = if volume {
         r#"def Volume "smoke" ( prepend apiSchemas = ["MaterialBindingAPI"] ) {
@@ -73,7 +75,9 @@ fn shaded_scene(dir: &std::path::Path, volume: bool, material: &str) -> std::pat
     double3 xformOp:translate = (0, 1.3, 0)
     uniform token[] xformOpOrder = ["xformOp:translate"]
     rel field:density = </smoke/density>
+    rel field:temperature = </smoke/temperature>
     def OpenVDBAsset "density" { asset filePath = @./fog.vdb@ token fieldName = "density" }
+    def OpenVDBAsset "temperature" { asset filePath = @./fog.vdb@ token fieldName = "temperature" }
 }"#
     } else {
         ""
@@ -161,6 +165,7 @@ fn standard_volume(inputs: &str) -> String {
     token outputs:arnold:volume.connect = </mat/vol.outputs:volume>
     def Shader "vol" {{
         uniform token info:id = "arnold:standard_volume"
+        token inputs:emission_mode = "none"
         {inputs}
         token outputs:volume
     }}
@@ -229,5 +234,33 @@ fn rray_volume_shades_it() {
     let fast = render(&shaded_scene(&dir, true, &rray_volume("color3f inputs:color = (0.9, 0.9, 0.9)\n float inputs:multiple_scattering = 1")), 0);
     let top = |img: &[f32]| mean(img, H / 2 - 12..H / 2 - 6, W / 2 - 6..W / 2 + 6);
     assert!(top(&fast) > 1.15 * top(&plain), "octaves add light: {} vs {}", top(&fast), top(&plain));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn blackbody_fire_glows() {
+    let dir = std::env::temp_dir().join(format!("rray-fire-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let thin = "float inputs:density = 0.2\n color3f inputs:color = (0.2, 0.2, 0.2)";
+    let plain = render(&shaded_scene(&dir, true, &rray_volume(thin)), 0);
+    let fire = render(&shaded_scene(&dir, true, &rray_volume(&format!("{thin}\n string inputs:emission_mode = \"blackbody\"\n float inputs:temperature_scale = 0.3"))), 0);
+    if let Ok(out) = std::env::var("RRAY_FIRE_PNG") {
+        let ch = fire.len() / (W * H);
+        let px: Vec<u8> = (0..W * H).flat_map(|i| (0..3).map(move |c| i * ch + c)).map(|k| ((fire[k].max(0.0) / (1.0 + fire[k].max(0.0))).powf(1.0 / 2.2) * 255.0) as u8).collect();
+        image::save_buffer(out, &px, W as u32, H as u32, image::ColorType::Rgb8).unwrap();
+    }
+    let ch = fire.len() / (W * H);
+    let at = |img: &[f32], c: usize| {
+        let mut s = 0.0;
+        for y in H / 2 - 12..H / 2 - 6 {
+            for x in W / 2 - 6..W / 2 + 6 {
+                s += img[(y * W + x) * ch + c];
+            }
+        }
+        s
+    };
+    // 1500 K: it glows, red over blue
+    assert!(at(&fire, 0) > 2.0 * at(&plain, 0), "it glows: {} vs {}", at(&fire, 0), at(&plain, 0));
+    assert!(at(&fire, 0) - at(&plain, 0) > 2.0 * (at(&fire, 2) - at(&plain, 2)), "orange, not white");
     std::fs::remove_dir_all(&dir).ok();
 }
