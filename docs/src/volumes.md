@@ -30,8 +30,8 @@ not in its file is a note.
   | Input | Read as |
   |---|---|
   | `density`, `density_channel` | A multiplier on the grid, and which grid |
-  | `scatter`, `scatter_color` | Scattering: density × scatter × scatter colour |
-  | `transparent`, `transparent_depth` | Absorption: what is left of light after Transparent Depth at density 1 (default e⁻¹ at 1) |
+  | `transparent`, `transparent_depth` | The extinction: what is left of light after Transparent Depth at density 1 (default e⁻¹ at 1: extinction 1) |
+  | `scatter`, `scatter_color` | The albedo: the share of the extinction scattered, per channel (default 0.5); the rest is absorbed |
   | `scatter_anisotropy` | Henyey-Greenstein: −1 backwards, 0 evenly, 1 forwards |
 
   A connected input keeps its default, with a note; with no shader bound, a

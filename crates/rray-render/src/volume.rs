@@ -163,38 +163,40 @@ impl BlockGrid {
     }
 }
 
-/// How a volume shades, as Arnold's `standard_volume`: coefficients per unit
-/// of the density grid, per unit of world distance.
+/// How a volume shades: coefficients per unit of the density grid, per unit
+/// of world distance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VolumeShading {
     /// The density grid's field (`density_channel`)
     pub density_channel: String,
-    /// Scattering: `density` × `scatter` × `scatter_color`
     pub scattering: V3,
-    /// Absorption: `density` × −ln(`transparent`) / `transparent_depth`
     pub absorption: V3,
-    /// Henyey-Greenstein anisotropy (`scatter_anisotropy`): −1 back, 0 even,
-    /// 1 forward
+    /// Henyey-Greenstein anisotropy: −1 back, 0 even, 1 forward
     pub g: f32,
 }
 
 impl Default for VolumeShading {
-    /// `standard_volume`'s defaults: density 1, scatter 1 of grey 0.5,
-    /// transparent e⁻¹ at depth 1 (absorption 1), isotropic.
+    /// `standard_volume`'s defaults: extinction 1 (transparent e⁻¹ at depth
+    /// 1), half of it scattered (scatter 1 of grey 0.5), isotropic.
     fn default() -> Self {
         VolumeShading::arnold(1.0, "density", 1.0, V3::repeat(0.5), V3::repeat(0.3679), 1.0, 0.0)
     }
 }
 
 impl VolumeShading {
-    /// From `standard_volume`'s inputs.
+    /// From Arnold's `standard_volume`, as its documentation has it:
+    /// **Transparent** (and its Depth) is the extinction: what is left of
+    /// light after Transparent Depth at density 1, so the extinction is
+    /// −ln(transparent) / depth, times `density`. **Scatter** × **Scatter
+    /// Color** is the albedo: "the ratio of light that is scattered rather
+    /// than absorbed". The rest is absorbed.
     pub fn arnold(density: f32, density_channel: &str, scatter: f32, scatter_color: V3, transparent: V3, transparent_depth: f32, anisotropy: f32) -> VolumeShading {
-        let density = density.max(0.0);
-        let depth = transparent_depth.max(1e-6);
+        let extinction = transparent.map(|t| -t.clamp(1e-6, 1.0).ln() / transparent_depth.max(1e-6)) * density.max(0.0);
+        let albedo = scatter_color.map(|c| (c * scatter).clamp(0.0, 1.0));
         VolumeShading {
             density_channel: density_channel.to_string(),
-            scattering: scatter_color.map(|c| c.max(0.0)) * (scatter.max(0.0) * density),
-            absorption: transparent.map(|t| -t.clamp(1e-6, 1.0).ln() / depth) * density,
+            scattering: extinction.component_mul(&albedo),
+            absorption: extinction.component_mul(&albedo.map(|a| 1.0 - a)),
             g: anisotropy.clamp(-0.99, 0.99),
         }
     }
@@ -422,8 +424,12 @@ mod tests {
 
     #[test]
     fn arnold_defaults() {
+        // Extinction 1, half of it scattered
         let s = VolumeShading::default();
-        assert!((s.scattering - V3::repeat(0.5)).abs().max() < 1e-6);
-        assert!((s.absorption - V3::repeat(1.0)).abs().max() < 1e-3, "transparent e⁻¹ at depth 1");
+        assert!((s.scattering - V3::repeat(0.5)).abs().max() < 1e-3, "{s:?}");
+        assert!((s.absorption - V3::repeat(0.5)).abs().max() < 1e-3, "{s:?}");
+        // Scatter colour white: nothing absorbed
+        let white = VolumeShading::arnold(2.0, "density", 1.0, V3::repeat(1.0), V3::repeat(0.3679), 1.0, 0.0);
+        assert!((white.scattering - V3::repeat(2.0)).abs().max() < 1e-3 && white.absorption.max() < 1e-6, "{white:?}");
     }
 }

@@ -22,11 +22,11 @@ a release moves it under its version (see
 - **Volume Depth** (`rray:volumeDepth`, 0): scattering in volumes past the
   first, counted apart from bounces, as Arnold's `GI_volume_depth`.
 - Volume shading: the bound material's Arnold `standard_volume` (Imago's
-  `ai_standard_volume`) is read: density and its channel, scatter and its
-  colour, transparent and its depth (absorption), anisotropy. Absorption
-  may differ by channel: spectral tracking (Kutz et al. 2017) in place of
-  delta tracking, shadow transmittance a colour. Unbound volumes use its
-  defaults (absorption included: darker than before).
+  `ai_standard_volume`) is read, as Arnold documents it: transparent and its
+  depth the extinction, scatter × scatter colour the albedo (the share
+  scattered), density and its channel, anisotropy. Extinction may differ by
+  channel: spectral tracking (Kutz et al. 2017) in place of delta tracking,
+  shadow transmittance a colour. Unbound volumes use its defaults.
 
 ## [0.3.46] - 2026-12-09
 

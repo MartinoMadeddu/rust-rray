@@ -174,8 +174,10 @@ fn a_standard_volume_shades_it() {
     std::fs::create_dir_all(&dir).unwrap();
     let imp = rray_usd::load(&shaded_scene(&dir, true, &standard_volume("float inputs:density = 2\n color3f inputs:scatter_color = (0.9, 0.2, 0.2)")), rray_usd::UsdOptions::default()).unwrap();
     let s = &imp.volumes[0].shading;
-    assert!((s.scattering.x - 1.8).abs() < 1e-5 && (s.scattering.z - 0.4).abs() < 1e-5, "{s:?}");
-    assert!((s.absorption.x - 2.0).abs() < 1e-3, "transparent's default, at density 2: {s:?}");
+    // Extinction 2 (transparent's default, at density 2), the scatter colour
+    // the share scattered
+    assert!((s.scattering.x - 1.8).abs() < 1e-3 && (s.scattering.z - 0.4).abs() < 1e-3, "{s:?}");
+    assert!((s.absorption.x - 0.2).abs() < 1e-3 && (s.absorption.z - 1.6).abs() < 1e-3, "{s:?}");
     // Red, lit from above
     let red = render(&shaded_scene(&dir, true, &standard_volume("color3f inputs:scatter_color = (0.9, 0.2, 0.2)")), 0);
     let ch = red.len() / (W * H);
