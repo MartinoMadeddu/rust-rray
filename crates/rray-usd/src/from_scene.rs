@@ -516,7 +516,8 @@ impl<'s> Ctx<'s> {
         let rs::PrimKind::Material(m) = &scene.get(&rs::Path::new(mat).ok()?)?.kind else { return None };
         let (node, _) = m.volume.as_ref()?;
         let n = m.nodes.iter().find(|n| n.path == *node)?;
-        if n.id != "arnold:standard_volume" {
+        let ours = n.id == "ND_rray_volume" || n.id == "rray_volume";
+        if !ours && n.id != "arnold:standard_volume" {
             self.warnings.push(format!("volume {volume}: its shader {} ({}) is not read yet: standard_volume's defaults", n.path, n.id));
             return None;
         }
@@ -543,7 +544,20 @@ impl<'s> Ctx<'s> {
             Some(rs::ShaderValue::String(x)) if !x.is_empty() => x.clone(),
             _ => d.to_string(),
         };
-        let shading = rray_render::volume::VolumeShading::arnold(
+        let shading = if ours {
+            rray_render::volume::VolumeShading::rray(
+                f(get("density"), 1.0),
+                &text(get("density_channel"), "density"),
+                c(get("color"), 0.8),
+                c(get("transparency_color"), 1.0),
+                f(get("anisotropy"), 0.0),
+                f(get("back_anisotropy"), -0.3),
+                f(get("back_mix"), 0.0),
+                f(get("multiple_scattering"), 0.0),
+                f(get("octaves"), 4.0).max(0.0) as u32,
+            )
+        } else {
+            rray_render::volume::VolumeShading::arnold(
             f(get("density"), 1.0),
             &text(get("density_channel"), "density"),
             f(get("scatter"), 1.0),
@@ -551,7 +565,8 @@ impl<'s> Ctx<'s> {
             c(get("transparent"), 0.3679),
             f(get("transparent_depth"), 1.0),
             f(get("scatter_anisotropy"), 0.0),
-        );
+        )
+        };
         if !connected.is_empty() {
             self.warnings.push(format!("volume {volume}: {} connected: not read yet, its default used", connected.join(", ")));
         }

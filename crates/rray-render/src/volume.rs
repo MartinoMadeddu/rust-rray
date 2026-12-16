@@ -164,15 +164,53 @@ impl BlockGrid {
 }
 
 /// How a volume shades: coefficients per unit of the density grid, per unit
-/// of world distance.
+/// of world distance, its phase, and its approximate multiple scattering.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VolumeShading {
     /// The density grid's field (`density_channel`)
     pub density_channel: String,
     pub scattering: V3,
     pub absorption: V3,
-    /// Henyey-Greenstein anisotropy: −1 back, 0 even, 1 forward
+    pub phase: Phase,
+    /// Approximate multiple scattering (Wrenninge et al. 2015): its weight
+    /// (0 off) and octaves
+    pub multiple_scattering: f32,
+    pub octaves: u32,
+}
+
+/// Two Henyey-Greenstein lobes: `g` forwards, `back` with weight `mix`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Phase {
     pub g: f32,
+    pub back: f32,
+    pub mix: f32,
+}
+
+impl Phase {
+    pub fn single(g: f32) -> Phase {
+        Phase { g: g.clamp(-0.99, 0.99), back: 0.0, mix: 0.0 }
+    }
+
+    /// Its value for the cosine between the ray's direction and the new one
+    /// (also its pdf: sampled exactly).
+    pub fn eval(&self, cos: f32) -> f32 {
+        use crate::shading::subsurface::hg_pdf;
+        if self.mix <= 0.0 {
+            return hg_pdf(cos, self.g);
+        }
+        (1.0 - self.mix) * hg_pdf(cos, self.g) + self.mix * hg_pdf(cos, self.back)
+    }
+
+    /// A new direction for a ray going along `d`: a lobe picked by its weight.
+    pub fn sample(&self, d: &V3, pick: f32, u1: f32, u2: f32) -> V3 {
+        let g = if pick < self.mix { self.back } else { self.g };
+        crate::shading::subsurface::sample_hg(d, g, u1, u2)
+    }
+
+    /// The phase flattened by `c` (an octave of the multiple scattering).
+    fn flattened(&self, c: f32) -> Phase {
+        Phase { g: self.g * c, back: self.back * c, mix: self.mix }
+    }
 }
 
 impl Default for VolumeShading {
@@ -181,6 +219,15 @@ impl Default for VolumeShading {
     fn default() -> Self {
         VolumeShading::arnold(1.0, "density", 1.0, V3::repeat(0.5), V3::repeat(0.3679), 1.0, 0.0)
     }
+}
+
+/// The single-scattering albedo that makes a thick volume end up `colour`
+/// after many bounces (Chiang et al. 2016's fit, as Disney's subsurface
+/// uses): 0 stays 0, 1 stays 1, 0.5 becomes about 0.89.
+pub fn albedo_from_colour(colour: f32) -> f32 {
+    let a = colour.clamp(0.0, 0.999);
+    let s = 4.09712 + 4.20863 * a - (9.59217 + 41.6808 * a + 17.7126 * a * a).sqrt();
+    (1.0 - s * s).clamp(0.0, 1.0)
 }
 
 impl VolumeShading {
@@ -197,8 +244,56 @@ impl VolumeShading {
             density_channel: density_channel.to_string(),
             scattering: extinction.component_mul(&albedo),
             absorption: extinction.component_mul(&albedo.map(|a| 1.0 - a)),
-            g: anisotropy.clamp(-0.99, 0.99),
+            phase: Phase::single(anisotropy),
+            multiple_scattering: 0.0,
+            octaves: 0,
         }
+    }
+
+    /// From Rray's own `rray_volume`: `density` the extinction; `color` what
+    /// the volume ends up after many bounces (the albedo worked out from it);
+    /// `transparency` extra absorption per channel, what light keeps through
+    /// one unit at density 1 (white: none); two phase lobes; approximate
+    /// multiple scattering.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rray(density: f32, density_channel: &str, color: V3, transparency: V3, anisotropy: f32, back_anisotropy: f32, back_mix: f32, multiple_scattering: f32, octaves: u32) -> VolumeShading {
+        let density = density.max(0.0);
+        let albedo = color.map(albedo_from_colour);
+        let extra = transparency.map(|t| -t.clamp(1e-6, 1.0).ln());
+        VolumeShading {
+            density_channel: density_channel.to_string(),
+            scattering: albedo * density,
+            absorption: (albedo.map(|a| 1.0 - a) + extra) * density,
+            phase: Phase { g: anisotropy.clamp(-0.99, 0.99), back: back_anisotropy.clamp(-0.99, 0.99), mix: back_mix.clamp(0.0, 1.0) },
+            multiple_scattering: multiple_scattering.max(0.0),
+            octaves: octaves.min(16),
+        }
+    }
+}
+
+/// Wrenninge et al. 2015's octaves: each one's extinction (a), contribution
+/// (b) and phase (c) scaled by these to its power.
+pub const OCTAVE_EXTINCTION: f32 = 0.5;
+pub const OCTAVE_CONTRIBUTION: f32 = 0.5;
+pub const OCTAVE_PHASE: f32 = 0.5;
+
+impl Phase {
+    /// Single scattering's phase times `tr`, plus, with approximate multiple
+    /// scattering, its octaves: each its transmittance raised to aⁱ (the
+    /// extinction scaled), its contribution bⁱ, its phase flattened by cⁱ.
+    pub fn with_octaves(&self, cos: f32, tr: &V3, weight: f32, octaves: u32) -> V3 {
+        let mut sum = tr * self.eval(cos);
+        if weight <= 0.0 {
+            return sum;
+        }
+        let (mut a, mut b, mut c) = (1.0f32, 1.0f32, 1.0f32);
+        for _ in 1..=octaves {
+            a *= OCTAVE_EXTINCTION;
+            b *= OCTAVE_CONTRIBUTION;
+            c *= OCTAVE_PHASE;
+            sum += tr.map(|t| t.max(0.0).powf(a)) * (weight * b * self.flattened(c).eval(cos));
+        }
+        sum
     }
 }
 
@@ -216,7 +311,9 @@ pub struct Medium {
     pub absorption: V3,
     /// The largest channel of their sum: majorants are the grid's times it
     extinction_max: f32,
-    pub g: f32,
+    pub phase: Phase,
+    pub multiple_scattering: f32,
+    pub octaves: u32,
 }
 
 impl Medium {
@@ -243,7 +340,9 @@ impl Medium {
             scattering: shading.scattering,
             absorption: shading.absorption,
             extinction_max,
-            g: shading.g,
+            phase: shading.phase,
+            multiple_scattering: shading.multiple_scattering,
+            octaves: shading.octaves,
         })
     }
 
@@ -399,7 +498,7 @@ mod tests {
         // Density 1 in voxels of 0.1: a box 2 wide, crossed in x. Scatters 1,
         // absorbs red and green less than blue
         let scale = Matrix4::new_scaling(0.1);
-        let shading = VolumeShading { density_channel: "density".into(), scattering: V3::repeat(0.5), absorption: V3::new(0.0, 0.25, 1.0), g: 0.0 };
+        let shading = VolumeShading { density_channel: "density".into(), scattering: V3::repeat(0.5), absorption: V3::new(0.0, 0.25, 1.0), phase: Phase::single(0.0), multiple_scattering: 0.0, octaves: 0 };
         let m = Medium::new("slab".into(), BlockGrid::new(&cube(20, 1.0)), scale, &shading).unwrap();
         let o = P3::new(-1.0, 1.0, 1.0);
         let d = V3::new(1.0, 0.0, 0.0);
@@ -431,5 +530,55 @@ mod tests {
         // Scatter colour white: nothing absorbed
         let white = VolumeShading::arnold(2.0, "density", 1.0, V3::repeat(1.0), V3::repeat(0.3679), 1.0, 0.0);
         assert!((white.scattering - V3::repeat(2.0)).abs().max() < 1e-3 && white.absorption.max() < 1e-6, "{white:?}");
+    }
+
+    /// A thick volume of the albedo worked out from a colour ends up that
+    /// colour: light sent into a half-space of it, isotropic, comes back out
+    /// in about that share (a random walk).
+    #[test]
+    fn colour_comes_back_after_many_bounces() {
+        assert!(albedo_from_colour(0.0) < 1e-4);
+        assert!(albedo_from_colour(0.999) > 0.99);
+        let mut rng = Rng::new(3);
+        for colour in [0.2f32, 0.5, 0.8] {
+            let albedo = albedo_from_colour(colour);
+            let n = 20000;
+            let mut out = 0.0f32;
+            for _ in 0..n {
+                // Light falling evenly on it (cosine-weighted), extinction 1
+                let mut z = 0.0f32;
+                let mut dz = -(rng.next()).sqrt();
+                let mut w = 1.0f32;
+                loop {
+                    z += dz * -(1.0 - rng.next()).max(1e-12).ln();
+                    if z > 0.0 {
+                        out += w;
+                        break;
+                    }
+                    w *= albedo;
+                    if w < 1e-3 {
+                        break;
+                    }
+                    dz = 1.0 - 2.0 * rng.next();
+                }
+            }
+            let got = out / n as f32;
+            assert!((got - colour).abs() < 0.06, "colour {colour}: albedo {albedo} gives {got}");
+        }
+    }
+
+    #[test]
+    fn two_lobes_integrate_to_one_and_sample_as_they_weigh() {
+        let p = Phase { g: 0.7, back: -0.4, mix: 0.3 };
+        // ∫ p dω over the sphere: 2π ∫ p(cos) dcos
+        let n = 20000;
+        let sum: f32 = (0..n).map(|i| p.eval(-1.0 + 2.0 * (i as f32 + 0.5) / n as f32)).sum::<f32>() * 2.0 / n as f32 * 2.0 * std::f32::consts::PI;
+        assert!((sum - 1.0).abs() < 1e-2, "{sum}");
+        let mut rng = Rng::new(9);
+        let d = V3::new(0.0, 0.0, 1.0);
+        let back = (0..n).filter(|_| p.sample(&d, rng.next(), rng.next(), rng.next()).z < 0.0).count() as f32 / n as f32;
+        // What lies behind: ∫ from −1 to 0
+        let expect: f32 = (0..n).map(|i| p.eval(-1.0 + (i as f32 + 0.5) / n as f32)).sum::<f32>() / n as f32 * 2.0 * std::f32::consts::PI;
+        assert!((back - expect).abs() < 0.02, "{back} vs {expect}");
     }
 }

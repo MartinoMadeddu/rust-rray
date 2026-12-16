@@ -23,9 +23,9 @@ not in its file is a note.
   the first float grid) scales its scattering and absorption. Voxels are
   kept in blocks of 8³, only those holding density; values between voxel
   centres are trilinear.
-- **Its shader**: the material bound to it, by its `volume` output. Rray
-  reads Arnold's `standard_volume` (Imago's `ai_standard_volume`), so one
-  material shades it in both:
+- **Its shader**: the material bound to it, by its `volume` output: Rray's
+  own `rray_volume` (below), or Arnold's `standard_volume` (Imago's
+  `ai_standard_volume`), so one material shades it in both:
 
   | Input | Read as |
   |---|---|
@@ -36,6 +36,19 @@ not in its file is a note.
 
   A connected input keeps its default, with a note; with no shader bound, a
   volume renders with `standard_volume`'s defaults.
+- **Rray Volume** (`rray_volume`, in `libraries/bxdf/rray_volume.mtlx`): few
+  controls, named for what you see.
+
+  | Input | What it does |
+  |---|---|
+  | `density`, `density_channel` | How thick it is (the extinction), and the grid |
+  | `color` | The colour it ends up after many bounces: Rray works out the single-scattering albedo that gives it (Chiang et al. 2016's fit; 0.5 becomes about 0.89). Black only absorbs, white never does |
+  | `transparency_color` | Extra absorption per channel: the colour light keeps through one unit at density 1 (white: none) |
+  | `anisotropy`, `back_anisotropy`, `back_mix` | Two Henyey-Greenstein lobes: forwards, and a backwards one with its share (clouds) |
+  | `multiple_scattering`, `octaves` | Approximate multiple scattering (Wrenninge et al. 2015): the brightness of many bounces without tracing them. Each octave halves the extinction, the contribution and the anisotropy. It is added where a path stops scattering in the volume (at Volume Depth 0, the first scattering), so it stands in for the bounces not traced. Not energy-conserving: an artistic control |
+
+  Its graph, of standard nodes, is for other renderers: Color as the
+  albedo, one lobe, no approximation.
 - **Unbiased tracking**: spectral tracking finds where a ray scatters in it
   (delta tracking whose weights carry colour, so absorption may differ by
   channel), ratio tracking how much light a shadow ray carries through it,

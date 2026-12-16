@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::shading::material::Material;
-use crate::shading::subsurface::{hg_pdf, sample_hg, Rng, Subsurface};
+use crate::shading::subsurface::{sample_hg, Rng, Subsurface};
 use crate::film::lpe::LpePath;
 use crate::shading::Frame;
 use crate::shading::LobeClass;
@@ -176,7 +176,7 @@ impl<'a> Tracer<'a> {
                 let goes_on = volume_depth < self.s.volume_depth;
                 ps.set_bounce(path.depth + 4000);
                 let counts = (n_env, n_ls);
-                let lit = self.direct_light_medium(&p, &ray.direction, m.g, counts, goes_on, ps, stats);
+                let lit = self.direct_light_medium(&p, &ray.direction, m, counts, goes_on, ps, stats);
                 let c = add(&mut radiance, throughput.component_mul(&lit), path.depth);
                 if let Some(a) = aov.as_deref_mut() {
                     a.light(c, path.depth, None);
@@ -185,8 +185,8 @@ impl<'a> Tracer<'a> {
                     break;
                 }
                 volume_depth += 1;
-                let wi = sample_hg(&ray.direction, m.g, vrng.next(), vrng.next());
-                last_pdf = hg_pdf(ray.direction.dot(&wi), m.g);
+                let wi = m.phase.sample(&ray.direction, vrng.next(), vrng.next(), vrng.next());
+                last_pdf = m.phase.eval(ray.direction.dot(&wi));
                 prev = Some((p, V3::zeros()));
                 prev_counts = counts;
                 prev_link = 0;
@@ -695,40 +695,48 @@ impl<'a> Tracer<'a> {
 
 impl Tracer<'_> {
     /// Next-event estimation at a point in a volume, seen along `d`: sun,
-    /// USD lights and the environment, through the Henyey-Greenstein phase
-    /// of anisotropy `g`, their shadow rays through surfaces and volumes.
-    /// `mis`: the path goes on by sampling the phase, so light samples are
-    /// weighed against it (power heuristic); else they take all the weight.
-    fn direct_light_medium(&self, p: &P3, d: &V3, g: f32, (n_env, n_ls): (u32, u32), mis: bool, ps: &mut PathSampler, stats: &mut Stats) -> V3 {
+    /// USD lights and the environment, through the medium's phase, their
+    /// shadow rays through surfaces and volumes. `mis`: the path goes on by
+    /// sampling the phase, so light samples are weighed against it (power
+    /// heuristic); else they take all the weight, and the medium's
+    /// approximate multiple scattering, if it has some, stands in for the
+    /// bounces not traced.
+    #[allow(clippy::too_many_arguments)]
+    fn direct_light_medium(&self, p: &P3, d: &V3, m: &crate::volume::Medium, (n_env, n_ls): (u32, u32), mis: bool, ps: &mut PathSampler, stats: &mut Stats) -> V3 {
         let mut sum = V3::zeros();
-        let phase = |wi: &V3| hg_pdf(d.dot(wi), g);
+        let octaves = if mis { 0.0 } else { m.multiple_scattering };
+        // The phase (and octaves) times what reaches p along wi: surfaces'
+        // visibility, volumes' transmittance
+        let lit = |wi: &V3, max_t: f32, link: u64, stats: &mut Stats| -> V3 {
+            let (surf, _) = if self.s.shadows { self.surfaces_visibility(*p, *wi, max_t, stats, link) } else { (V3::repeat(1.0), false) };
+            if surf.max() <= 0.0 {
+                return V3::zeros();
+            }
+            let tr = if self.s.shadows { self.media_transmittance(p, wi, max_t) } else { V3::repeat(1.0) };
+            surf.component_mul(&m.phase.with_octaves(d.dot(wi), &tr, octaves, m.octaves))
+        };
         if self.sun {
             let l = self.light_dir;
-            let vis = if self.s.shadows { self.visibility(*p, l, f32::INFINITY, stats, 0).0 } else { V3::repeat(1.0) };
-            sum += vis * (phase(&l) * self.s.sun_intensity);
+            sum += lit(&l, f32::INFINITY, 0, stats) * self.s.sun_intensity;
         }
         for (li, dl) in self.lights.distant.iter().enumerate() {
             let u = ps.get2(dim::DISTANT + 2 * li as u32);
             let l = if dl.angle > 0.0 { cone_sample(&dl.dir, dl.angle * 0.5, u) } else { dl.dir };
-            let vis = if self.s.shadows { self.visibility(*p, l, f32::INFINITY, stats, dl.shadow_link).0 } else { V3::repeat(1.0) };
-            if vis.max() <= 0.0 {
-                continue;
-            }
-            sum += dl.irradiance.component_mul(&vis) * (phase(&l) * self.s.usd_light_scale);
+            sum += dl.irradiance.component_mul(&lit(&l, f32::INFINITY, dl.shadow_link, stats)) * self.s.usd_light_scale;
         }
         if self.lights.local_count() > 0 {
             for k in 0..n_ls {
                 let (us, u) = ps.light_sample(k);
                 // No normal: lights picked by their power and distance alone
                 let Some(ls) = self.lights.sample_local(p, &V3::zeros(), us, u) else { continue };
-                let f = phase(&ls.wi);
-                let vis = if self.s.shadows { self.visibility(*p, ls.wi, ls.dist * (1.0 - 1e-4) - self.eps * 4.0, stats, ls.shadow_link).0 } else { V3::repeat(1.0) };
-                if vis.max() <= 0.0 {
+                let f = m.phase.eval(d.dot(&ls.wi));
+                let l = lit(&ls.wi, ls.dist * (1.0 - 1e-4) - self.eps * 4.0, ls.shadow_link, stats);
+                if l.max() <= 0.0 {
                     continue;
                 }
                 let pl = ls.pdf * n_ls as f32;
                 let w = if ls.delta || !mis { 1.0 } else { pl * pl / (pl * pl + f * f) };
-                sum += ls.radiance.component_mul(&vis) * (f * self.s.usd_light_scale * w / pl);
+                sum += ls.radiance.component_mul(&l) * (self.s.usd_light_scale * w / pl);
             }
         }
         if self.env_on {
@@ -736,14 +744,14 @@ impl Tracer<'_> {
                 let [e1, e2] = ps.get2(dim::ENV + 2 * k);
                 let Some((d_env, env_pdf)) = self.env.sample(e1, e2) else { continue };
                 let wi = self.from_env(&d_env);
-                let f = phase(&wi);
-                let vis = self.visibility(*p, wi, f32::INFINITY, stats, self.lights.env_shadow_link).0;
-                if vis.max() <= 0.0 {
+                let f = m.phase.eval(d.dot(&wi));
+                let l = lit(&wi, f32::INFINITY, self.lights.env_shadow_link, stats);
+                if l.max() <= 0.0 {
                     continue;
                 }
                 let light_pdf = env_pdf * n_env as f32;
                 let w = if mis { self.env.mis_light_weight(light_pdf, f) } else { 1.0 };
-                sum += self.env.radiance(&d_env).component_mul(&vis) * (f * self.env_scale * w / light_pdf);
+                sum += self.env.radiance(&d_env).component_mul(&l) * (self.env_scale * w / light_pdf);
             }
         }
         sum

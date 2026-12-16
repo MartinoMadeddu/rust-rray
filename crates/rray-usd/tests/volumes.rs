@@ -196,3 +196,38 @@ fn a_standard_volume_shades_it() {
     assert!(below(&dense) < 0.7 * below(&plain), "denser: {} vs {}", below(&dense), below(&plain));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Rray's own `rray_volume`, as Imago writes it, with `inputs`.
+fn rray_volume(inputs: &str) -> String {
+    format!(
+        r#"def Material "mat" {{
+    token outputs:mtlx:volume.connect = </mat/vol.outputs:out>
+    def Shader "vol" {{
+        uniform token info:id = "ND_rray_volume"
+        {inputs}
+        token outputs:out
+    }}
+}}"#
+    )
+}
+
+#[test]
+fn rray_volume_shades_it() {
+    let dir = std::env::temp_dir().join(format!("rray-own-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let imp = rray_usd::load(
+        &shaded_scene(&dir, true, &rray_volume("float inputs:density = 2\n color3f inputs:color = (1, 1, 1)\n float inputs:anisotropy = 0.7\n float inputs:back_mix = 0.25\n float inputs:multiple_scattering = 1\n int inputs:octaves = 3")),
+        rray_usd::UsdOptions::default(),
+    )
+    .unwrap();
+    let s = &imp.volumes[0].shading;
+    // White: everything scattered, nothing absorbed
+    assert!((s.scattering.x - 2.0).abs() < 0.03 && s.absorption.max() < 0.05, "{s:?}");
+    assert!((s.phase.g - 0.7).abs() < 1e-6 && (s.phase.mix - 0.25).abs() < 1e-6 && s.octaves == 3 && s.multiple_scattering == 1.0, "{s:?}");
+    // Approximate multiple scattering: brighter at Volume Bounces 0
+    let plain = render(&shaded_scene(&dir, true, &rray_volume("color3f inputs:color = (0.9, 0.9, 0.9)")), 0);
+    let fast = render(&shaded_scene(&dir, true, &rray_volume("color3f inputs:color = (0.9, 0.9, 0.9)\n float inputs:multiple_scattering = 1")), 0);
+    let top = |img: &[f32]| mean(img, H / 2 - 12..H / 2 - 6, W / 2 - 6..W / 2 + 6);
+    assert!(top(&fast) > 1.15 * top(&plain), "octaves add light: {} vs {}", top(&fast), top(&plain));
+    std::fs::remove_dir_all(&dir).ok();
+}

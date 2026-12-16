@@ -27,6 +27,12 @@ a release moves it under its version (see
   scattered), density and its channel, anisotropy. Extinction may differ by
   channel: spectral tracking (Kutz et al. 2017) in place of delta tracking,
   shadow transmittance a colour. Unbound volumes use its defaults.
+- **Rray Volume** (`rray_volume`, `libraries/bxdf/rray_volume.mtlx`, the same
+  file as Imago's): Color the colour a volume ends up after many bounces,
+  the albedo worked out from it (Chiang et al. 2016); Density; Transparency
+  Color (extra absorption per channel); two phase lobes; approximate
+  multiple scattering (Wrenninge et al. 2015, octaves), added where a path
+  stops scattering in a volume.
 
 ## [0.3.46] - 2026-12-09
 
