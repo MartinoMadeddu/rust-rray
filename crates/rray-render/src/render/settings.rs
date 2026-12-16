@@ -32,6 +32,10 @@ pub struct RenderSettings {
     /// Bounces off hair (curves), counted apart from `max_bounces`
     /// (`rray:hairBounces`)
     pub hair_bounces: u32,
+    /// Scattering events in volumes a path may have past the first, counted
+    /// apart (`rray:volumeDepth`, Arnold's `GI_volume_depth`): 0, volumes
+    /// lit directly only (single scattering)
+    pub volume_depth: u32,
     /// Hair lobes widened after the first bounce (`rray:softHair`): far
     /// fewer fireflies in grooms, the camera's view of the hair as sharp
     pub soft_hair: bool,
@@ -193,6 +197,7 @@ impl Default for RenderSettings {
             spp: 16,
             max_bounces: 4,
             hair_bounces: 10,
+            volume_depth: 0,
             soft_hair: true,
             far_hair: true,
             adaptive: true,

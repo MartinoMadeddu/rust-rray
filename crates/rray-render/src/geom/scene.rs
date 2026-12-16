@@ -108,6 +108,9 @@ pub struct Scene {
     pub usd_instances: usize,
     /// Number of USD prototypes
     pub usd_prototypes: usize,
+    /// Volumes (participating media), apart from the BVH: rays track them
+    /// against their own boxes
+    pub media: Arc<Vec<Arc<crate::volume::Medium>>>,
 }
 
 impl Scene {
@@ -134,6 +137,7 @@ impl Scene {
             unique_triangles: 0,
             usd_instances: 0,
             usd_prototypes: 0,
+            media: Arc::new(Vec::new()),
         }
     }
 
@@ -325,6 +329,7 @@ impl Scene {
             unique_triangles: self.unique_triangles,
             usd_instances: self.usd_instances,
             usd_prototypes: self.usd_prototypes,
+            media: self.media.clone(),
         };
         (scene, needs_rebuild)
     }

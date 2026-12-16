@@ -480,6 +480,7 @@ impl Session {
                 let groups: Vec<u16> = keep.iter().map(|&i| live.links.objects.get(i).copied().unwrap_or(0)).collect();
                 scene = scene.with_links(groups, live.link_maps.clone(), live.links.groups.clone());
             }
+            scene.media = self.scene.media.clone();
             self.scene = Arc::new(scene);
         }
         Ok(true)

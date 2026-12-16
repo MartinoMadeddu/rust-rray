@@ -146,6 +146,7 @@ impl OverrideLayer {
         self.set(path, "custom uniform int rray:samplesPerPixel", &s.spp.to_string());
         self.set(path, "custom uniform int rray:maxBounces", &s.max_bounces.to_string());
         self.set(path, "custom uniform int rray:hairBounces", &s.hair_bounces.to_string());
+        self.set(path, "custom uniform int rray:volumeDepth", &s.volume_depth.to_string());
         self.set(path, "custom uniform bool rray:softHair", if s.soft_hair { "1" } else { "0" });
         self.set(path, "custom uniform bool rray:farHair", if s.far_hair { "1" } else { "0" });
         self.set(path, "custom uniform bool rray:adaptive", if s.adaptive { "1" } else { "0" });

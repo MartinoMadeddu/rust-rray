@@ -170,7 +170,7 @@ See [Rendering and output](rendering.md#ray-counters) for what the counters mean
 
 A stage's RenderSettings apply to `rray` renders: its resolution and camera, and rray's own
 `rray:*` attributes (as written by the GUI's *Export layer…*): `samplesPerPixel` (`-spp`),
-`maxBounces` (`-max-depth`), `hairBounces` (`-hair-depth`), `softHair` (`-soft-hair`), `farHair` (`-far-hair`), `adaptive`, `adaptiveThreshold` (`-adaptive`), `adaptiveMinSamples` (`-adaptive-min`), `pathRegularization` (`-path-regularisation`),
+`maxBounces` (`-max-depth`), `hairBounces` (`-hair-depth`), `volumeDepth`, `softHair` (`-soft-hair`), `farHair` (`-far-hair`), `adaptive`, `adaptiveThreshold` (`-adaptive`), `adaptiveMinSamples` (`-adaptive-min`), `pathRegularization` (`-path-regularisation`),
 `transmissiveShadows` (`-transmit-shadow`), `indirectClamp` (`-clamp`), `sampler`
 (`-sampler`), `pixelFilter` (`-filter`), `filterWidth` (`-filter-width`), `lightSamples`,
 `envLightSamples`. A flag given on the command line wins over the stage's value; with `-info`,

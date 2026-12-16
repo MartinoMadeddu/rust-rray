@@ -601,7 +601,44 @@ impl<'a> Tracer<'a> {
     /// opaque surfaces block; refractive / cut-out ones tint (see `shadow_tint`),
     /// refraction ignored.
     /// `shadow`: the light's shadow-link bit (see `occluded_dist`).
+    /// With volumes, times their transmittance along the ray.
     fn visibility(&self, origin: P3, dir: V3, max_t: f32, stats: &mut Stats, shadow: u64) -> (V3, bool) {
+        let (v, crossed) = self.surfaces_visibility(origin, dir, max_t, stats, shadow);
+        if self.scene.media.is_empty() || v.max() <= 0.0 {
+            return (v, crossed);
+        }
+        (v * self.media_transmittance(&origin, &dir, max_t), crossed)
+    }
+
+    /// The volumes' transmittance along a ray, by ratio tracking: its random
+    /// numbers seeded by the ray.
+    fn media_transmittance(&self, o: &P3, d: &V3, max_t: f32) -> f32 {
+        let seed = (o.x.to_bits() as u64) << 32 ^ (o.y.to_bits() as u64) << 21 ^ (o.z.to_bits() as u64) << 7 ^ (d.x.to_bits() as u64) << 40 ^ (d.y.to_bits() as u64) << 13 ^ d.z.to_bits() as u64;
+        let mut rng = crate::shading::subsurface::Rng::new(seed);
+        let mut tr = 1.0;
+        for m in self.scene.media.iter() {
+            tr *= m.transmittance(o, d, max_t, &mut rng);
+            if tr <= 0.0 {
+                break;
+            }
+        }
+        tr
+    }
+
+    /// The nearest collision with a volume along the ray before `t_max`
+    /// (delta tracking in each; the first wins): its distance and medium.
+    fn media_collision(&self, ray: &Ray<f32, 3>, t_max: f32, rng: &mut crate::shading::subsurface::Rng) -> Option<(f32, usize)> {
+        let mut best: Option<(f32, usize)> = None;
+        for (i, m) in self.scene.media.iter().enumerate() {
+            let limit = best.map_or(t_max, |b| b.0);
+            if let Some(t) = m.sample_distance(&ray.origin, &ray.direction, limit, rng) {
+                best = Some((t, i));
+            }
+        }
+        best
+    }
+
+    fn surfaces_visibility(&self, origin: P3, dir: V3, max_t: f32, stats: &mut Stats, shadow: u64) -> (V3, bool) {
         let (zero, one) = (V3::zeros(), V3::repeat(1.0));
         if !self.occluded_dist(origin, dir, max_t, stats, shadow) {
             return (one, false);

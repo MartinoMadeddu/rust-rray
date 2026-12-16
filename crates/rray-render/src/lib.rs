@@ -38,3 +38,4 @@ pub mod render;
 pub mod sampling;
 pub mod shading;
 pub mod texturing;
+pub mod volume;

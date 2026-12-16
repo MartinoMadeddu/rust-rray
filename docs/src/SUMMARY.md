@@ -11,6 +11,7 @@
 - [Materials (OpenPBR)](materials.md)
     - [Textures and shader networks](textures.md)
 - [Lights](lights.md)
+- [Volumes](volumes.md)
 - [Rendering and output](rendering.md)
 
 # Developer guide

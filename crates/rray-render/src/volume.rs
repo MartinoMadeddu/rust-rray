@@ -1,0 +1,349 @@
+//! Volumes: participating media read from VDB grids (smoke, clouds, fog).
+//!
+//! A medium is a density grid placed in the world, scaled into extinction
+//! (per unit of world distance, as Arnold's `density`), with a scattering
+//! colour (its single-scattering albedo) and a Henyey-Greenstein phase.
+//!
+//! - **The grid** is kept as blocks of 8³ voxels ([`BlockGrid`]), only those
+//!   holding active values: a lookup is two array reads, from every thread.
+//! - **A majorant per block**, the largest density the block's trilinear
+//!   lookups can return (its neighbours' voxels included), bounds the density
+//!   for tracking: blocks are walked by DDA, empty ones skipped.
+//! - **Delta tracking** samples where a path ray scatters (Woodcock), **ratio
+//!   tracking** gives a shadow ray's transmittance: both unbiased against the
+//!   majorant (Novák et al. 2018).
+
+use crate::geom::{P3, V3};
+use crate::shading::subsurface::Rng;
+use nalgebra::Matrix4;
+
+/// Voxels along a block's side.
+const B: i32 = 8;
+const BV: usize = (B * B * B) as usize;
+/// No block stored there: all zero.
+const EMPTY: u32 = u32::MAX;
+
+/// A sparse grid of float voxels in blocks of 8³.
+#[derive(Clone, Debug, Default)]
+pub struct BlockGrid {
+    /// The first block's index (in blocks)
+    origin: [i32; 3],
+    /// Blocks along each axis
+    dims: [i32; 3],
+    /// Per block cell: its place in `blocks`, or EMPTY
+    index: Vec<u32>,
+    blocks: Vec<[f32; BV]>,
+    /// Per block cell: the largest value trilinear lookups in it can return
+    majorant: Vec<f32>,
+}
+
+/// An active value of a grid, as read: one voxel, or a tile of voxels all of
+/// one value (inclusive index box).
+pub struct GridValue {
+    pub min: [i32; 3],
+    pub max: [i32; 3],
+    pub value: f32,
+}
+
+fn div_floor(a: i32, b: i32) -> i32 {
+    a.div_euclid(b)
+}
+
+impl BlockGrid {
+    /// A grid of the active values `values` (voxels and tiles; the rest 0).
+    /// Negative values are kept as 0: a density is not negative.
+    pub fn new(values: &[GridValue]) -> BlockGrid {
+        let mut lo = [i32::MAX; 3];
+        let mut hi = [i32::MIN; 3];
+        for v in values.iter().filter(|v| v.value > 0.0) {
+            for i in 0..3 {
+                lo[i] = lo[i].min(div_floor(v.min[i], B));
+                hi[i] = hi[i].max(div_floor(v.max[i], B));
+            }
+        }
+        if lo[0] > hi[0] {
+            return BlockGrid::default();
+        }
+        // A block of margin all round: the majorant of a block next to the
+        // data covers lookups reaching into it
+        let origin = [lo[0] - 1, lo[1] - 1, lo[2] - 1];
+        let dims = [hi[0] - lo[0] + 3, hi[1] - lo[1] + 3, hi[2] - lo[2] + 3];
+        let cells = dims.iter().map(|d| *d as usize).product::<usize>();
+        let mut g = BlockGrid { origin, dims, index: vec![EMPTY; cells], blocks: vec![], majorant: vec![0.0; cells] };
+        for v in values.iter().filter(|v| v.value > 0.0) {
+            for z in v.min[2]..=v.max[2] {
+                for y in v.min[1]..=v.max[1] {
+                    for x in v.min[0]..=v.max[0] {
+                        g.set([x, y, z], v.value);
+                    }
+                }
+            }
+        }
+        // Each block's largest value, then the largest of it and its 26
+        // neighbours: trilinear lookups in a block read one voxel past it
+        let own: Vec<f32> = g.index.iter().map(|&i| if i == EMPTY { 0.0 } else { g.blocks[i as usize].iter().fold(0.0f32, |m, v| m.max(*v)) }).collect();
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    let mut m = 0.0f32;
+                    for dz in -1..=1 {
+                        for dy in -1..=1 {
+                            for dx in -1..=1 {
+                                if let Some(c) = g.cell([x + dx, y + dy, z + dz]) {
+                                    m = m.max(own[c]);
+                                }
+                            }
+                        }
+                    }
+                    let c = g.cell([x, y, z]).unwrap();
+                    g.majorant[c] = m;
+                }
+            }
+        }
+        g
+    }
+
+    /// A block cell's place (block coordinates from `origin`).
+    fn cell(&self, b: [i32; 3]) -> Option<usize> {
+        ((0..3).all(|i| b[i] >= 0 && b[i] < self.dims[i])).then(|| (b[0] + self.dims[0] * (b[1] + self.dims[1] * b[2])) as usize)
+    }
+
+    fn set(&mut self, ijk: [i32; 3], v: f32) {
+        let b = [div_floor(ijk[0], B) - self.origin[0], div_floor(ijk[1], B) - self.origin[1], div_floor(ijk[2], B) - self.origin[2]];
+        let Some(c) = self.cell(b) else { return };
+        if self.index[c] == EMPTY {
+            self.index[c] = self.blocks.len() as u32;
+            self.blocks.push([0.0; BV]);
+        }
+        let l = ijk.map(|x| x.rem_euclid(B));
+        self.blocks[self.index[c] as usize][(l[0] + B * (l[1] + B * l[2])) as usize] = v;
+    }
+
+    /// The voxel at `ijk`.
+    pub fn get(&self, ijk: [i32; 3]) -> f32 {
+        let b = [div_floor(ijk[0], B) - self.origin[0], div_floor(ijk[1], B) - self.origin[1], div_floor(ijk[2], B) - self.origin[2]];
+        match self.cell(b).map(|c| self.index[c]) {
+            Some(i) if i != EMPTY => {
+                let l = ijk.map(|x| x.rem_euclid(B));
+                self.blocks[i as usize][(l[0] + B * (l[1] + B * l[2])) as usize]
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Trilinear between voxel centres (voxel `i` centred at index `i`, as
+    /// OpenVDB's).
+    pub fn sample(&self, p: [f32; 3]) -> f32 {
+        let f = p.map(|x| x.floor());
+        let i = f.map(|x| x as i32);
+        let t = [p[0] - f[0], p[1] - f[1], p[2] - f[2]];
+        let mut v = 0.0;
+        for k in 0..8 {
+            let o = [k & 1, (k >> 1) & 1, (k >> 2) & 1];
+            let w = (0..3).map(|a| if o[a] == 1 { t[a] } else { 1.0 - t[a] }).product::<f32>();
+            if w > 0.0 {
+                v += w * self.get([i[0] + o[0], i[1] + o[1], i[2] + o[2]]);
+            }
+        }
+        v
+    }
+
+    /// Stored blocks (memory: 2 KB each).
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// The index box the blocks cover (lookups outside read 0).
+    fn index_box(&self) -> ([f32; 3], [f32; 3]) {
+        let lo = self.origin.map(|o| (o * B) as f32);
+        let hi = [0, 1, 2].map(|i| ((self.origin[i] + self.dims[i]) * B) as f32);
+        (lo, hi)
+    }
+}
+
+/// A medium to render.
+#[derive(Clone, Debug)]
+pub struct Medium {
+    pub name: String,
+    pub grid: BlockGrid,
+    /// World → the grid's index space
+    to_index: Matrix4<f32>,
+    /// Its box in world space
+    pub bounds: (P3, P3),
+    /// Extinction per unit density, per unit of world distance
+    pub density: f32,
+    /// Single-scattering albedo (what a collision scatters; the rest is
+    /// absorbed)
+    pub albedo: V3,
+    /// Henyey-Greenstein anisotropy (−1 back, 0 even, 1 forward)
+    pub g: f32,
+}
+
+impl Medium {
+    /// A medium of the grid `grid`, its index space placed in the world by
+    /// `index_to_world`.
+    pub fn new(name: String, grid: BlockGrid, index_to_world: Matrix4<f64>, density: f32, albedo: V3, g: f32) -> Option<Medium> {
+        let to_index = index_to_world.try_inverse()?.cast::<f32>();
+        let (lo, hi) = grid.index_box();
+        let m = index_to_world.cast::<f32>();
+        let mut bmin = P3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut bmax = P3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for k in 0..8 {
+            let c = P3::new(if k & 1 == 0 { lo[0] } else { hi[0] }, if k & 2 == 0 { lo[1] } else { hi[1] }, if k & 4 == 0 { lo[2] } else { hi[2] });
+            let p = m.transform_point(&c);
+            bmin = bmin.inf(&p);
+            bmax = bmax.sup(&p);
+        }
+        (grid.block_count() > 0).then_some(Medium { name, grid, to_index, bounds: (bmin, bmax), density, albedo, g: g.clamp(-0.99, 0.99) })
+    }
+
+    /// The world ray's span `[t0, t1]` inside the medium's box, cut to `t_max`.
+    fn span(&self, o: &P3, d: &V3, t_max: f32) -> Option<(f32, f32)> {
+        let (mut t0, mut t1) = (0.0f32, t_max);
+        for i in 0..3 {
+            let inv = 1.0 / d[i];
+            let (mut a, mut b) = ((self.bounds.0[i] - o[i]) * inv, (self.bounds.1[i] - o[i]) * inv);
+            if a > b {
+                std::mem::swap(&mut a, &mut b);
+            }
+            t0 = t0.max(a);
+            t1 = t1.min(b);
+        }
+        (t0 < t1).then_some((t0, t1))
+    }
+
+    /// Walks the blocks the ray crosses in `[t0, t1]` (world distances along
+    /// the world ray), giving each one's span and majorant (as extinction):
+    /// `f` returns false to stop.
+    fn blocks(&self, o: &P3, d: &V3, t0: f32, t1: f32, mut f: impl FnMut(f32, f32, f32) -> bool) {
+        // In index space, the same parameter t: o' + d' t
+        let oi = self.to_index.transform_point(o);
+        let di = self.to_index.transform_vector(d);
+        // Blocks are [8b, 8b + 8) in the lookup position (trilinear reads one
+        // voxel beyond: in the majorant)
+        let p = oi + di * t0;
+        let g = &self.grid;
+        let mut b = [0, 1, 2].map(|i| ((p[i] / B as f32).floor() as i32 - g.origin[i]).clamp(-1, g.dims[i]));
+        let step = [0, 1, 2].map(|i| if di[i] >= 0.0 { 1 } else { -1 });
+        let delta = [0, 1, 2].map(|i| if di[i].abs() > 1e-12 { (B as f32 / di[i]).abs() } else { f32::INFINITY });
+        let mut next = [0, 1, 2].map(|i| {
+            if di[i].abs() <= 1e-12 {
+                return f32::INFINITY;
+            }
+            let edge = ((b[i] + g.origin[i] + if step[i] > 0 { 1 } else { 0 }) * B) as f32;
+            t0 + (edge - p[i]) / di[i]
+        });
+        let mut t = t0;
+        while t < t1 {
+            let axis = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
+            let end = next[axis].min(t1);
+            let maj = g.cell(b).map_or(0.0, |c| g.majorant[c]) * self.density;
+            if end > t && !f(t, end, maj) {
+                return;
+            }
+            t = end;
+            b[axis] += step[axis];
+            next[axis] += delta[axis];
+            if b[axis] < -1 || b[axis] > g.dims[axis] {
+                return;
+            }
+        }
+    }
+
+    /// Extinction at world point `p`.
+    pub fn extinction(&self, p: &P3) -> f32 {
+        let q = self.to_index.transform_point(p);
+        self.grid.sample([q.x, q.y, q.z]) * self.density
+    }
+
+    /// Delta tracking: where along the ray, before `t_max`, it collides with
+    /// the medium (a real collision; its albedo then says what scatters).
+    pub fn sample_distance(&self, o: &P3, d: &V3, t_max: f32, rng: &mut Rng) -> Option<f32> {
+        let (t0, t1) = self.span(o, d, t_max)?;
+        let mut hit = None;
+        self.blocks(o, d, t0, t1, |a, b, maj| {
+            if maj <= 0.0 {
+                return true;
+            }
+            let mut t = a;
+            loop {
+                t -= (1.0 - rng.next()).max(1e-12).ln() / maj;
+                if t >= b {
+                    return true;
+                }
+                if rng.next() * maj < self.extinction(&(o + d * t)) {
+                    hit = Some(t);
+                    return false;
+                }
+            }
+        });
+        hit
+    }
+
+    /// Ratio tracking: the transmittance along the ray up to `t_max`
+    /// (unbiased; roulette once it is small).
+    pub fn transmittance(&self, o: &P3, d: &V3, t_max: f32, rng: &mut Rng) -> f32 {
+        let Some((t0, t1)) = self.span(o, d, t_max) else { return 1.0 };
+        let mut tr = 1.0f32;
+        self.blocks(o, d, t0, t1, |a, b, maj| {
+            if maj <= 0.0 {
+                return true;
+            }
+            let mut t = a;
+            loop {
+                t -= (1.0 - rng.next()).max(1e-12).ln() / maj;
+                if t >= b {
+                    return true;
+                }
+                tr *= 1.0 - (self.extinction(&(o + d * t)) / maj).min(1.0);
+                if tr < 0.1 {
+                    if rng.next() < 0.5 {
+                        tr = 0.0;
+                        return false;
+                    }
+                    tr *= 2.0;
+                }
+            }
+        });
+        tr
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cube(n: i32, v: f32) -> Vec<GridValue> {
+        vec![GridValue { min: [0; 3], max: [n - 1; 3], value: v }]
+    }
+
+    #[test]
+    fn lookups_and_majorants() {
+        let g = BlockGrid::new(&cube(20, 2.0));
+        assert_eq!(g.get([5, 5, 5]), 2.0);
+        assert_eq!(g.get([20, 5, 5]), 0.0);
+        assert_eq!(g.get([-1, 0, 0]), 0.0);
+        // Half way between the last voxel and the first empty one
+        assert!((g.sample([19.5, 5.0, 5.0]) - 1.0).abs() < 1e-6);
+        assert!(g.majorant.iter().all(|m| *m == 0.0 || *m == 2.0));
+    }
+
+    #[test]
+    fn a_slab_transmits_as_beer_lambert() {
+        // 1 unit of density 1 per voxel of 0.1: a box 2 wide, crossed in x
+        let scale = Matrix4::new_scaling(0.1);
+        let m = Medium::new("slab".into(), BlockGrid::new(&cube(20, 1.0)), scale, 1.0, V3::repeat(1.0), 0.0).unwrap();
+        let o = P3::new(-1.0, 1.0, 1.0);
+        let d = V3::new(1.0, 0.0, 0.0);
+        let mut rng = Rng::new(7);
+        let n = 4000;
+        let mean = (0..n).map(|_| m.transmittance(&o, &d, f32::INFINITY, &mut rng)).sum::<f32>() / n as f32;
+        // Through 2 units: the voxels' centres 0..1.9, and half a voxel's
+        // ramp at each side from the trilinear lookups
+        let expected = (-2.0f32).exp();
+        assert!((mean - expected).abs() < 0.02, "{mean} vs {expected}");
+        // Delta tracking agrees: the share of rays crossing without a collision
+        let through = (0..n).filter(|_| m.sample_distance(&o, &d, f32::INFINITY, &mut rng).is_none()).count() as f32 / n as f32;
+        assert!((through - expected).abs() < 0.03, "{through} vs {expected}");
+    }
+}

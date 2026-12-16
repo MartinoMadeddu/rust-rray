@@ -108,7 +108,7 @@ impl Session {
             imp.lights.len(),
             imp.cameras.len()
         ));
-        // Volumes: listed, not rendered yet
+        // Volumes: their grids
         for v in &imp.volumes {
             let grids: Vec<String> = v
                 .grids
@@ -119,7 +119,7 @@ impl Session {
                 })
                 .collect();
             let size = v.bounds.map_or(String::new(), |(a, b)| format!(" · {:.2} × {:.2} × {:.2}", b[0] - a[0], b[1] - a[1], b[2] - a[2]));
-            log(&format!("Volume {}: {}{size} · not rendered yet", v.path, grids.join(", ")));
+            log(&format!("Volume {}: {}{size}", v.path, grids.join(", ")));
         }
         let t_import = t0.elapsed();
         let mut warnings = std::mem::take(&mut imp.warnings);
@@ -194,6 +194,23 @@ impl Session {
             objects.resize(n_objects, 0);
             scene = scene.with_links(objects, link_maps, links.groups.clone());
             log(&format!("Light linking: {} link groups", links.groups.len() - 1));
+        }
+        // Volumes: each one's density grid read, in parallel
+        if !imp.volumes.is_empty() {
+            let t_vol = Instant::now();
+            let read: Vec<_> = { use rayon::prelude::*; imp.volumes.par_iter().map(crate::volumes::medium).collect() };
+            let mut media = vec![];
+            for (v, m) in imp.volumes.iter().zip(read) {
+                match m {
+                    Ok(m) => {
+                        log(&format!("Volume {}: {} blocks of 8³ voxels ({:.1} MB)", v.path, m.grid.block_count(), m.grid.block_count() as f64 * 2048.0 / 1e6));
+                        media.push(Arc::new(m));
+                    }
+                    Err(e) => warnings.push(format!("volume {}: {e}", v.path)),
+                }
+            }
+            log(&format!("Volumes read in {:.0} ms", t_vol.elapsed().as_secs_f64() * 1000.0));
+            scene.media = Arc::new(media);
         }
         let scene = Arc::new(scene);
         if moving != (0, 0) {

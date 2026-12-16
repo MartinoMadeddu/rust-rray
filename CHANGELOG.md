@@ -13,7 +13,15 @@ a release moves it under its version (see
   `fieldName`, `fieldIndex`). Their grids are found in the VDB files'
   headers with the `vdb` crate (a Rust port of OpenVDB, the commit Imago
   uses): type, voxel size, box. `rray -info` lists each volume; a grid not
-  found is a note. Not rendered yet.
+  found is a note.
+- Volumes rendered: the density grid as extinction (Arnold's `density`),
+  kept in blocks of 8³ voxels, trilinear. Delta tracking for scattering,
+  ratio tracking for shadow rays, against each block's largest density.
+  Volumes shadow surfaces and each other; light sampled at a scattering
+  point through a Henyey-Greenstein phase. Shaded, until volume shaders are
+  read, as Arnold's `standard_volume` defaults (grey scatter, isotropic).
+- **Volume Depth** (`rray:volumeDepth`, 0): scattering in volumes past the
+  first, counted apart from bounces, as Arnold's `GI_volume_depth`.
 
 ## [0.3.46] - 2026-12-09
 
