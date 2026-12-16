@@ -503,7 +503,59 @@ impl<'s> Ctx<'s> {
             return;
         }
         let bounds = crate::volumes::world_bounds(&grids, world);
-        self.volumes.push(VolumeDesc { path: path.to_string(), world: *world, grids, material: inh.material.clone().map(|m| format!("mat:{m}")), bounds });
+        let shading = inh.material.as_deref().and_then(|m| self.volume_shading(path, m)).unwrap_or_default();
+        self.volumes.push(VolumeDesc { path: path.to_string(), world: *world, grids, material: inh.material.clone().map(|m| format!("mat:{m}")), bounds, shading });
+    }
+
+    /// The volume shader of the material at `mat` (its `volume` output), as
+    /// Rray shades volumes: Arnold's `standard_volume`, its inputs' values
+    /// (a connected input keeps its default, with a note). None: no volume
+    /// shader, or one not read (a note).
+    fn volume_shading(&mut self, volume: &str, mat: &str) -> Option<rray_render::volume::VolumeShading> {
+        let scene = self.scene?;
+        let rs::PrimKind::Material(m) = &scene.get(&rs::Path::new(mat).ok()?)?.kind else { return None };
+        let (node, _) = m.volume.as_ref()?;
+        let n = m.nodes.iter().find(|n| n.path == *node)?;
+        if n.id != "arnold:standard_volume" {
+            self.warnings.push(format!("volume {volume}: its shader {} ({}) is not read yet: standard_volume's defaults", n.path, n.id));
+            return None;
+        }
+        let mut connected = vec![];
+        let mut get = |name: &str| -> Option<&rs::ShaderValue> {
+            let v = &n.inputs.iter().find(|i| i.name == name)?.value;
+            if matches!(v, rs::ShaderValue::Connection { .. }) {
+                connected.push(name.to_string());
+                return None;
+            }
+            Some(v)
+        };
+        let f = |v: Option<&rs::ShaderValue>, d: f32| match v {
+            Some(rs::ShaderValue::Float(x)) => *x,
+            Some(rs::ShaderValue::Int(x)) => *x as f32,
+            _ => d,
+        };
+        let c = |v: Option<&rs::ShaderValue>, d: f32| match v {
+            Some(rs::ShaderValue::Vec3(x)) => V3::new(x[0], x[1], x[2]),
+            Some(rs::ShaderValue::Float(x)) => V3::repeat(*x),
+            _ => V3::repeat(d),
+        };
+        let text = |v: Option<&rs::ShaderValue>, d: &str| match v {
+            Some(rs::ShaderValue::String(x)) if !x.is_empty() => x.clone(),
+            _ => d.to_string(),
+        };
+        let shading = rray_render::volume::VolumeShading::arnold(
+            f(get("density"), 1.0),
+            &text(get("density_channel"), "density"),
+            f(get("scatter"), 1.0),
+            c(get("scatter_color"), 0.5),
+            c(get("transparent"), 0.3679),
+            f(get("transparent_depth"), 1.0),
+            f(get("scatter_anisotropy"), 0.0),
+        );
+        if !connected.is_empty() {
+            self.warnings.push(format!("volume {volume}: {} connected: not read yet, its default used", connected.join(", ")));
+        }
+        Some(shading)
     }
 
     fn points_scene(&mut self, p: &rs::Points, t: f64, world: &M4, inh: &Inherit, out: &mut Emit) {

@@ -118,7 +118,10 @@ impl<'a> Tracer<'a> {
             let hit = self.closest_hit(&ray, stats);
             // Volumes: where the ray collides in one before the surface, if
             // it does (delta tracking)
-            let collision = if volumes { self.media_collision(&ray, hit.as_ref().map_or(f32::INFINITY, |h| h.Rl), &mut vrng) } else { None };
+            let collision = if volumes { self.media_collision(&ray, hit.as_ref().map_or(f32::INFINITY, |h| h.Rl), &mut throughput, &mut vrng) } else { None };
+            if volumes && throughput.max() <= 0.0 {
+                break;
+            }
             // Area lights along this ray (they don't occlude; the ray carries on)
             if self.lights.has_area_lights() {
                 let t_scene = collision.map_or_else(|| hit.as_ref().map_or(f32::INFINITY, |h| h.Rl), |c| c.0);
@@ -167,8 +170,8 @@ impl<'a> Tracer<'a> {
                 if terminal {
                     break;
                 }
+                // (throughput: weighted by what it scatters, by the tracking)
                 let p = ray.origin + ray.direction * t;
-                throughput = throughput.component_mul(&m.albedo);
                 // Past the volume depth, light sampling takes all the weight
                 let goes_on = volume_depth < self.s.volume_depth;
                 ps.set_bounce(path.depth + 4000);

@@ -607,32 +607,38 @@ impl<'a> Tracer<'a> {
         if self.scene.media.is_empty() || v.max() <= 0.0 {
             return (v, crossed);
         }
-        (v * self.media_transmittance(&origin, &dir, max_t), crossed)
+        (v.component_mul(&self.media_transmittance(&origin, &dir, max_t)), crossed)
     }
 
     /// The volumes' transmittance along a ray, by ratio tracking: its random
     /// numbers seeded by the ray.
-    fn media_transmittance(&self, o: &P3, d: &V3, max_t: f32) -> f32 {
+    fn media_transmittance(&self, o: &P3, d: &V3, max_t: f32) -> V3 {
         let seed = (o.x.to_bits() as u64) << 32 ^ (o.y.to_bits() as u64) << 21 ^ (o.z.to_bits() as u64) << 7 ^ (d.x.to_bits() as u64) << 40 ^ (d.y.to_bits() as u64) << 13 ^ d.z.to_bits() as u64;
         let mut rng = crate::shading::subsurface::Rng::new(seed);
-        let mut tr = 1.0;
+        let mut tr = V3::repeat(1.0);
         for m in self.scene.media.iter() {
-            tr *= m.transmittance(o, d, max_t, &mut rng);
-            if tr <= 0.0 {
+            tr = tr.component_mul(&m.transmittance(o, d, max_t, &mut rng));
+            if tr.max() <= 0.0 {
                 break;
             }
         }
         tr
     }
 
-    /// The nearest collision with a volume along the ray before `t_max`
-    /// (delta tracking in each; the first wins): its distance and medium.
-    fn media_collision(&self, ray: &Ray<f32, 3>, t_max: f32, rng: &mut crate::shading::subsurface::Rng) -> Option<(f32, usize)> {
+    /// Where along the ray before `t_max` the path scatters in a volume, if
+    /// it does: its distance and medium, `throughput` weighted on the way
+    /// (spectral tracking in each, in turn; the nearest scattering wins).
+    /// Volumes that overlap are tracked one after the other: an
+    /// approximation where they do.
+    fn media_collision(&self, ray: &Ray<f32, 3>, t_max: f32, throughput: &mut V3, rng: &mut crate::shading::subsurface::Rng) -> Option<(f32, usize)> {
         let mut best: Option<(f32, usize)> = None;
         for (i, m) in self.scene.media.iter().enumerate() {
             let limit = best.map_or(t_max, |b| b.0);
-            if let Some(t) = m.sample_distance(&ray.origin, &ray.direction, limit, rng) {
+            if let Some(t) = m.sample_scattering(&ray.origin, &ray.direction, limit, throughput, rng) {
                 best = Some((t, i));
+            }
+            if throughput.max() <= 0.0 {
+                break;
             }
         }
         best

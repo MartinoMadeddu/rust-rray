@@ -56,12 +56,20 @@ def Volume "smoke" (
 /// A fog sphere (radius 1, density 1 inside, a soft edge) over a ground lit
 /// from straight above, seen from the side and above.
 fn smoke_scene(dir: &std::path::Path, volume: bool) -> std::path::PathBuf {
+    shaded_scene(dir, volume, "")
+}
+
+/// The fog sphere with `material` (USD, a `Material` at `/mat`) bound when
+/// given.
+fn shaded_scene(dir: &std::path::Path, volume: bool, material: &str) -> std::path::PathBuf {
     let mut fog: FloatGrid = vdb::tools::level_set_sphere::create_level_set_sphere(1.0, Vec3f::zero(), 0.05, 3.0, false).unwrap();
     vdb::tools::level_set_util::sdf_to_fog_volume(&mut fog, 0.15);
     fog.set_name("density");
     vdb::io::write_file(dir.join("fog.vdb"), &[fog.into()], &MetaMap::new()).unwrap();
+    let binding = if material.is_empty() { "" } else { "rel material:binding = </mat>" };
     let vol = if volume {
-        r#"def Volume "smoke" {
+        r#"def Volume "smoke" ( prepend apiSchemas = ["MaterialBindingAPI"] ) {
+    BINDING
     double3 xformOp:translate = (0, 1.3, 0)
     uniform token[] xformOpOrder = ["xformOp:translate"]
     rel field:density = </smoke/density>
@@ -69,7 +77,8 @@ fn smoke_scene(dir: &std::path::Path, volume: bool) -> std::path::PathBuf {
 }"#
     } else {
         ""
-    };
+    }
+    .replace("BINDING", binding);
     let usda = format!(
         r#"#usda 1.0
 (upAxis = "Y")
@@ -81,9 +90,10 @@ def Mesh "ground" {{ int[] faceVertexCounts=[4] int[] faceVertexIndices=[0,1,2,3
 def DistantLight "sun" {{ float inputs:intensity = 3 float inputs:angle = 1
  float3 xformOp:rotateXYZ = (-90, 0, 0) uniform token[] xformOpOrder = ["xformOp:rotateXYZ"] }}
 {vol}
+{material}
 "#
     );
-    let file = dir.join(if volume { "smoke.usda" } else { "ground.usda" });
+    let file = dir.join(if !material.is_empty() { "shaded.usda" } else if volume { "smoke.usda" } else { "ground.usda" });
     std::fs::write(&file, usda).unwrap();
     file
 }
@@ -141,5 +151,46 @@ fn a_fog_sphere_renders_and_shadows_the_ground() {
     let deeper = render(&smoke_scene(&dir, true), 8);
     let top = |img: &[f32]| mean(img, H / 2 - 12..H / 2 - 6, W / 2 - 6..W / 2 + 6);
     assert!(top(&deeper) > 1.1 * top(&with), "multiple scattering adds light: {} vs {}", top(&deeper), top(&with));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Arnold's `standard_volume`, as Imago writes it, with `inputs`.
+fn standard_volume(inputs: &str) -> String {
+    format!(
+        r#"def Material "mat" {{
+    token outputs:arnold:volume.connect = </mat/vol.outputs:volume>
+    def Shader "vol" {{
+        uniform token info:id = "arnold:standard_volume"
+        {inputs}
+        token outputs:volume
+    }}
+}}"#
+    )
+}
+
+#[test]
+fn a_standard_volume_shades_it() {
+    let dir = std::env::temp_dir().join(format!("rray-shaded-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let imp = rray_usd::load(&shaded_scene(&dir, true, &standard_volume("float inputs:density = 2\n color3f inputs:scatter_color = (0.9, 0.2, 0.2)")), rray_usd::UsdOptions::default()).unwrap();
+    let s = &imp.volumes[0].shading;
+    assert!((s.scattering.x - 1.8).abs() < 1e-5 && (s.scattering.z - 0.4).abs() < 1e-5, "{s:?}");
+    assert!((s.absorption.x - 2.0).abs() < 1e-3, "transparent's default, at density 2: {s:?}");
+    // Red, lit from above
+    let red = render(&shaded_scene(&dir, true, &standard_volume("color3f inputs:scatter_color = (0.9, 0.2, 0.2)")), 0);
+    let ch = red.len() / (W * H);
+    let (mut r, mut b) = (0.0, 0.0);
+    for y in H / 2 - 12..H / 2 - 6 {
+        for x in W / 2 - 6..W / 2 + 6 {
+            r += red[(y * W + x) * ch];
+            b += red[(y * W + x) * ch + 2];
+        }
+    }
+    assert!(r > 2.5 * b, "a red volume: {r} vs {b}");
+    // Twice as dense: a darker shadow
+    let dense = render(&shaded_scene(&dir, true, &standard_volume("float inputs:density = 2")), 0);
+    let plain = render(&shaded_scene(&dir, true, &standard_volume("")), 0);
+    let below = |img: &[f32]| mean(img, H * 2 / 3..H * 2 / 3 + 4, W / 2 - 3..W / 2 + 3);
+    assert!(below(&dense) < 0.7 * below(&plain), "denser: {} vs {}", below(&dense), below(&plain));
     std::fs::remove_dir_all(&dir).ok();
 }

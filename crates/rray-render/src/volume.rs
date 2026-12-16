@@ -1,17 +1,19 @@
 //! Volumes: participating media read from VDB grids (smoke, clouds, fog).
 //!
-//! A medium is a density grid placed in the world, scaled into extinction
-//! (per unit of world distance, as Arnold's `density`), with a scattering
-//! colour (its single-scattering albedo) and a Henyey-Greenstein phase.
+//! A medium is a density grid placed in the world, with coefficients per unit
+//! of density, per unit of world distance ([`VolumeShading`], as Arnold's
+//! `standard_volume`): scattering and absorption, each a colour, and a
+//! Henyey-Greenstein phase.
 //!
 //! - **The grid** is kept as blocks of 8³ voxels ([`BlockGrid`]), only those
 //!   holding active values: a lookup is two array reads, from every thread.
 //! - **A majorant per block**, the largest density the block's trilinear
 //!   lookups can return (its neighbours' voxels included), bounds the density
 //!   for tracking: blocks are walked by DDA, empty ones skipped.
-//! - **Delta tracking** samples where a path ray scatters (Woodcock), **ratio
-//!   tracking** gives a shadow ray's transmittance: both unbiased against the
-//!   majorant (Novák et al. 2018).
+//! - **Spectral tracking** samples where a path ray scatters (Kutz et al.
+//!   2017: delta tracking whose weights carry colour, no absorption event),
+//!   **ratio tracking** gives a shadow ray's transmittance: both unbiased
+//!   against the majorant (Novák et al. 2018). Grey, it is delta tracking.
 
 use crate::geom::{P3, V3};
 use crate::shading::subsurface::Rng;
@@ -161,6 +163,43 @@ impl BlockGrid {
     }
 }
 
+/// How a volume shades, as Arnold's `standard_volume`: coefficients per unit
+/// of the density grid, per unit of world distance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolumeShading {
+    /// The density grid's field (`density_channel`)
+    pub density_channel: String,
+    /// Scattering: `density` × `scatter` × `scatter_color`
+    pub scattering: V3,
+    /// Absorption: `density` × −ln(`transparent`) / `transparent_depth`
+    pub absorption: V3,
+    /// Henyey-Greenstein anisotropy (`scatter_anisotropy`): −1 back, 0 even,
+    /// 1 forward
+    pub g: f32,
+}
+
+impl Default for VolumeShading {
+    /// `standard_volume`'s defaults: density 1, scatter 1 of grey 0.5,
+    /// transparent e⁻¹ at depth 1 (absorption 1), isotropic.
+    fn default() -> Self {
+        VolumeShading::arnold(1.0, "density", 1.0, V3::repeat(0.5), V3::repeat(0.3679), 1.0, 0.0)
+    }
+}
+
+impl VolumeShading {
+    /// From `standard_volume`'s inputs.
+    pub fn arnold(density: f32, density_channel: &str, scatter: f32, scatter_color: V3, transparent: V3, transparent_depth: f32, anisotropy: f32) -> VolumeShading {
+        let density = density.max(0.0);
+        let depth = transparent_depth.max(1e-6);
+        VolumeShading {
+            density_channel: density_channel.to_string(),
+            scattering: scatter_color.map(|c| c.max(0.0)) * (scatter.max(0.0) * density),
+            absorption: transparent.map(|t| -t.clamp(1e-6, 1.0).ln() / depth) * density,
+            g: anisotropy.clamp(-0.99, 0.99),
+        }
+    }
+}
+
 /// A medium to render.
 #[derive(Clone, Debug)]
 pub struct Medium {
@@ -170,19 +209,18 @@ pub struct Medium {
     to_index: Matrix4<f32>,
     /// Its box in world space
     pub bounds: (P3, P3),
-    /// Extinction per unit density, per unit of world distance
-    pub density: f32,
-    /// Single-scattering albedo (what a collision scatters; the rest is
-    /// absorbed)
-    pub albedo: V3,
-    /// Henyey-Greenstein anisotropy (−1 back, 0 even, 1 forward)
+    /// Scattering and absorption per unit of the grid
+    pub scattering: V3,
+    pub absorption: V3,
+    /// The largest channel of their sum: majorants are the grid's times it
+    extinction_max: f32,
     pub g: f32,
 }
 
 impl Medium {
     /// A medium of the grid `grid`, its index space placed in the world by
-    /// `index_to_world`.
-    pub fn new(name: String, grid: BlockGrid, index_to_world: Matrix4<f64>, density: f32, albedo: V3, g: f32) -> Option<Medium> {
+    /// `index_to_world`, shaded by `shading`.
+    pub fn new(name: String, grid: BlockGrid, index_to_world: Matrix4<f64>, shading: &VolumeShading) -> Option<Medium> {
         let to_index = index_to_world.try_inverse()?.cast::<f32>();
         let (lo, hi) = grid.index_box();
         let m = index_to_world.cast::<f32>();
@@ -194,7 +232,17 @@ impl Medium {
             bmin = bmin.inf(&p);
             bmax = bmax.sup(&p);
         }
-        (grid.block_count() > 0).then_some(Medium { name, grid, to_index, bounds: (bmin, bmax), density, albedo, g: g.clamp(-0.99, 0.99) })
+        let extinction_max = (shading.scattering + shading.absorption).max();
+        (grid.block_count() > 0 && extinction_max > 0.0).then_some(Medium {
+            name,
+            grid,
+            to_index,
+            bounds: (bmin, bmax),
+            scattering: shading.scattering,
+            absorption: shading.absorption,
+            extinction_max,
+            g: shading.g,
+        })
     }
 
     /// The world ray's span `[t0, t1]` inside the medium's box, cut to `t_max`.
@@ -213,8 +261,8 @@ impl Medium {
     }
 
     /// Walks the blocks the ray crosses in `[t0, t1]` (world distances along
-    /// the world ray), giving each one's span and majorant (as extinction):
-    /// `f` returns false to stop.
+    /// the world ray), giving each one's span and majorant (an extinction,
+    /// every channel's below it): `f` returns false to stop.
     fn blocks(&self, o: &P3, d: &V3, t0: f32, t1: f32, mut f: impl FnMut(f32, f32, f32) -> bool) {
         // In index space, the same parameter t: o' + d' t
         let oi = self.to_index.transform_point(o);
@@ -237,7 +285,7 @@ impl Medium {
         while t < t1 {
             let axis = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
             let end = next[axis].min(t1);
-            let maj = g.cell(b).map_or(0.0, |c| g.majorant[c]) * self.density;
+            let maj = g.cell(b).map_or(0.0, |c| g.majorant[c]) * self.extinction_max;
             if end > t && !f(t, end, maj) {
                 return;
             }
@@ -250,15 +298,17 @@ impl Medium {
         }
     }
 
-    /// Extinction at world point `p`.
-    pub fn extinction(&self, p: &P3) -> f32 {
+    /// The density grid at world point `p`.
+    pub fn density(&self, p: &P3) -> f32 {
         let q = self.to_index.transform_point(p);
-        self.grid.sample([q.x, q.y, q.z]) * self.density
+        self.grid.sample([q.x, q.y, q.z])
     }
 
-    /// Delta tracking: where along the ray, before `t_max`, it collides with
-    /// the medium (a real collision; its albedo then says what scatters).
-    pub fn sample_distance(&self, o: &P3, d: &V3, t_max: f32, rng: &mut Rng) -> Option<f32> {
+    /// Spectral tracking: where along the ray, before `t_max`, a path
+    /// scatters in the medium, `throughput` weighted on the way (and at the
+    /// scattering, by what it scatters). None: it goes through (or, its
+    /// throughput 0, is absorbed).
+    pub fn sample_scattering(&self, o: &P3, d: &V3, t_max: f32, throughput: &mut V3, rng: &mut Rng) -> Option<f32> {
         let (t0, t1) = self.span(o, d, t_max)?;
         let mut hit = None;
         self.blocks(o, d, t0, t1, |a, b, maj| {
@@ -271,10 +321,22 @@ impl Medium {
                 if t >= b {
                     return true;
                 }
-                if rng.next() * maj < self.extinction(&(o + d * t)) {
+                let rho = self.density(&(o + d * t));
+                let sigma_s = self.scattering * rho;
+                let sigma_n = (V3::repeat(maj) - (self.scattering + self.absorption) * rho).map(|x| x.max(0.0));
+                let cs = sigma_s.component_mul(throughput).abs().max();
+                let cn = sigma_n.component_mul(throughput).abs().max();
+                if cs + cn <= 0.0 {
+                    *throughput = V3::zeros();
+                    return false;
+                }
+                let ps = cs / (cs + cn);
+                if rng.next() < ps {
+                    *throughput = throughput.component_mul(&sigma_s) / (maj * ps);
                     hit = Some(t);
                     return false;
                 }
+                *throughput = throughput.component_mul(&sigma_n) / (maj * (1.0 - ps));
             }
         });
         hit
@@ -282,9 +344,10 @@ impl Medium {
 
     /// Ratio tracking: the transmittance along the ray up to `t_max`
     /// (unbiased; roulette once it is small).
-    pub fn transmittance(&self, o: &P3, d: &V3, t_max: f32, rng: &mut Rng) -> f32 {
-        let Some((t0, t1)) = self.span(o, d, t_max) else { return 1.0 };
-        let mut tr = 1.0f32;
+    pub fn transmittance(&self, o: &P3, d: &V3, t_max: f32, rng: &mut Rng) -> V3 {
+        let Some((t0, t1)) = self.span(o, d, t_max) else { return V3::repeat(1.0) };
+        let mut tr = V3::repeat(1.0);
+        let extinction = self.scattering + self.absorption;
         self.blocks(o, d, t0, t1, |a, b, maj| {
             if maj <= 0.0 {
                 return true;
@@ -295,10 +358,11 @@ impl Medium {
                 if t >= b {
                     return true;
                 }
-                tr *= 1.0 - (self.extinction(&(o + d * t)) / maj).min(1.0);
-                if tr < 0.1 {
+                let rho = self.density(&(o + d * t));
+                tr = tr.component_mul(&(V3::repeat(1.0) - extinction * (rho / maj)).map(|x| x.max(0.0)));
+                if tr.max() < 0.1 {
                     if rng.next() < 0.5 {
-                        tr = 0.0;
+                        tr = V3::zeros();
                         return false;
                     }
                     tr *= 2.0;
@@ -330,20 +394,36 @@ mod tests {
 
     #[test]
     fn a_slab_transmits_as_beer_lambert() {
-        // 1 unit of density 1 per voxel of 0.1: a box 2 wide, crossed in x
+        // Density 1 in voxels of 0.1: a box 2 wide, crossed in x. Scatters 1,
+        // absorbs red and green less than blue
         let scale = Matrix4::new_scaling(0.1);
-        let m = Medium::new("slab".into(), BlockGrid::new(&cube(20, 1.0)), scale, 1.0, V3::repeat(1.0), 0.0).unwrap();
+        let shading = VolumeShading { density_channel: "density".into(), scattering: V3::repeat(0.5), absorption: V3::new(0.0, 0.25, 1.0), g: 0.0 };
+        let m = Medium::new("slab".into(), BlockGrid::new(&cube(20, 1.0)), scale, &shading).unwrap();
         let o = P3::new(-1.0, 1.0, 1.0);
         let d = V3::new(1.0, 0.0, 0.0);
         let mut rng = Rng::new(7);
         let n = 4000;
-        let mean = (0..n).map(|_| m.transmittance(&o, &d, f32::INFINITY, &mut rng)).sum::<f32>() / n as f32;
-        // Through 2 units: the voxels' centres 0..1.9, and half a voxel's
-        // ramp at each side from the trilinear lookups
-        let expected = (-2.0f32).exp();
-        assert!((mean - expected).abs() < 0.02, "{mean} vs {expected}");
-        // Delta tracking agrees: the share of rays crossing without a collision
-        let through = (0..n).filter(|_| m.sample_distance(&o, &d, f32::INFINITY, &mut rng).is_none()).count() as f32 / n as f32;
-        assert!((through - expected).abs() < 0.03, "{through} vs {expected}");
+        let mean = (0..n).fold(V3::zeros(), |s, _| s + m.transmittance(&o, &d, f32::INFINITY, &mut rng)) / n as f32;
+        // Through 2 units: the voxels' centres 0..1.9, and half a voxel's ramp
+        // at each side from the trilinear lookups
+        let expected = (shading.scattering + shading.absorption).map(|k| (-2.0 * k).exp());
+        assert!((mean - expected).abs().max() < 0.02, "{mean:?} vs {expected:?}");
+        // Spectral tracking agrees: what crosses without scattering carries
+        // the same, per channel
+        let through = (0..n).fold(V3::zeros(), |s, _| {
+            let mut w = V3::repeat(1.0);
+            match m.sample_scattering(&o, &d, f32::INFINITY, &mut w, &mut rng) {
+                None => s + w,
+                Some(_) => s,
+            }
+        }) / n as f32;
+        assert!((through - expected).abs().max() < 0.03, "{through:?} vs {expected:?}");
+    }
+
+    #[test]
+    fn arnold_defaults() {
+        let s = VolumeShading::default();
+        assert!((s.scattering - V3::repeat(0.5)).abs().max() < 1e-6);
+        assert!((s.absorption - V3::repeat(1.0)).abs().max() < 1e-3, "transparent e⁻¹ at depth 1");
     }
 }

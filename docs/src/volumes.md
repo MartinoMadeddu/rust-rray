@@ -19,16 +19,29 @@ not in its file is a note.
 
 ## How it renders
 
-- **Its density grid** (the field named `density`, else the first float
-  grid) is the extinction, per unit of world distance, as Arnold's
-  `density`. Voxels are kept in blocks of 8³, only those holding density;
-  values between voxel centres are trilinear.
-- **Shading** is, for now, Arnold's `standard_volume` defaults: a grey
-  scatter (albedo 0.5), isotropic. Volume shaders are read next.
-- **Unbiased tracking**: delta tracking finds where a ray scatters in it,
-  ratio tracking how much light a shadow ray carries through it, both
-  against the largest density of each block, walked block by block (empty
-  ones skipped).
+- **Its density grid** (the field its shader's Density Channel names, else
+  the first float grid) scales its scattering and absorption. Voxels are
+  kept in blocks of 8³, only those holding density; values between voxel
+  centres are trilinear.
+- **Its shader**: the material bound to it, by its `volume` output. Rray
+  reads Arnold's `standard_volume` (Imago's `ai_standard_volume`), so one
+  material shades it in both:
+
+  | Input | Read as |
+  |---|---|
+  | `density`, `density_channel` | A multiplier on the grid, and which grid |
+  | `scatter`, `scatter_color` | Scattering: density × scatter × scatter colour |
+  | `transparent`, `transparent_depth` | Absorption: what is left of light after Transparent Depth at density 1 (default e⁻¹ at 1) |
+  | `scatter_anisotropy` | Henyey-Greenstein: −1 backwards, 0 evenly, 1 forwards |
+
+  A connected input keeps its default, with a note; with no shader bound, a
+  volume renders with `standard_volume`'s defaults.
+- **Unbiased tracking**: spectral tracking finds where a ray scatters in it
+  (delta tracking whose weights carry colour, so absorption may differ by
+  channel), ratio tracking how much light a shadow ray carries through it,
+  both against the largest extinction of each block, walked block by block
+  (empty ones skipped). Volumes that overlap are tracked one after the
+  other: an approximation there.
 - **Shadows**: volumes shadow surfaces and each other, and shadow rays from
   every light (sun, USD lights, the dome) pass through them.
 - **Volume Depth** (`rray:volumeDepth`, Arnold's `GI_volume_depth`): how many
@@ -38,6 +51,7 @@ not in its file is a note.
 
 ## Not yet
 
-Volume shaders (Arnold's `standard_volume`, MaterialX's volume nodes),
-emission and fire, motion blur from `vel`, volume AOVs and LPE `V` events,
-frustum-transformed grids.
+Emission and fire (`standard_volume`'s emission and blackbody), colour and
+other inputs read from grids or connections, MaterialX's volume nodes,
+motion blur from `vel`, volume AOVs and LPE `V` events, frustum-transformed
+grids.

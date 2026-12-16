@@ -137,6 +137,9 @@ pub struct VolumeDesc {
     /// Its box in world space: every grid's voxels; None when no grid was
     /// found
     pub bounds: Option<([f64; 3], [f64; 3])>,
+    /// Its material's volume shader read (Arnold's `standard_volume`), else
+    /// its defaults
+    pub shading: rray_render::volume::VolumeShading,
 }
 
 /// One grid of a volume, from its file's header.
