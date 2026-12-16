@@ -6,6 +6,10 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+Volumes: VDB smoke, clouds and fire, with Rray's own volume shader.
+
 ### Added
 
 - Volumes, first step: USD `Volume` prims are read, with each `field:`
