@@ -349,6 +349,11 @@ impl<'s> Ctx<'s> {
                 }
             }
             rs::PrimKind::RenderSettings(r) => self.render_settings_scene(path.as_str(), r),
+            rs::PrimKind::Volume(v) => {
+                if self.proto_depth == 0 {
+                    self.volume_scene(path.as_str(), v, &world, &inh);
+                }
+            }
             _ => match ty.as_str() {
                 "BasisCurves" => *self.skipped.entry("BasisCurves (import disabled)".into()).or_default() += 1,
                 "Skeleton" | "SkelAnimation" => {
@@ -473,6 +478,32 @@ impl<'s> Ctx<'s> {
             key,
         };
         self.emit_curves(input, world, inh, out, t_read);
+    }
+
+    /// A volume: its grids found in their files' headers (each file read
+    /// once), its box in world space. Grids not found are left out with a
+    /// note; a volume with none is not rendered.
+    fn volume_scene(&mut self, path: &str, v: &rs::Volume, world: &M4, inh: &Inherit) {
+        self.stats.volumes += 1;
+        let mut grids = vec![];
+        for f in &v.fields {
+            let header = self.vdb_headers.entry(f.file.clone()).or_insert_with(|| crate::volumes::headers(&f.file)).clone();
+            match header {
+                Err(e) => self.warnings.push(format!("volume {path}: field {}: {e}", f.name)),
+                Ok(all) => {
+                    let wanted = if f.grid.is_empty() { &f.name } else { &f.grid };
+                    match all.iter().filter(|g| g.grid == *wanted).nth(f.index) {
+                        Some(g) => grids.push(VolumeGrid { field: f.name.clone(), index: f.index, ..g.clone() }),
+                        None => self.warnings.push(format!("volume {path}: field {}: no grid {wanted} in {}", f.name, f.file)),
+                    }
+                }
+            }
+        }
+        if grids.is_empty() {
+            return;
+        }
+        let bounds = crate::volumes::world_bounds(&grids, world);
+        self.volumes.push(VolumeDesc { path: path.to_string(), world: *world, grids, material: inh.material.clone().map(|m| format!("mat:{m}")), bounds });
     }
 
     fn points_scene(&mut self, p: &rs::Points, t: f64, world: &M4, inh: &Inherit, out: &mut Emit) {

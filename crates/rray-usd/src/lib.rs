@@ -60,6 +60,7 @@ pub mod session;
 mod stage;
 mod types;
 mod values;
+mod volumes;
 pub mod to_scene;
 pub mod export;
 mod xform;
@@ -219,6 +220,9 @@ struct Ctx<'s> {
     /// Scene-layer import: prototypes asked for that the scene layer doesn't hold
     missing_protos: usize,
     lights: Vec<LightDesc>,
+    volumes: Vec<VolumeDesc>,
+    /// VDB files' grids, read once per file: (headers, or why not)
+    vdb_headers: HashMap<String, Result<Vec<VolumeGrid>, String>>,
     /// Live edits: keep what rebuilding a mesh needs
     keep_live: bool,
     /// Per plain mesh built: (its job, its node, subdivision level, shadow opacity)

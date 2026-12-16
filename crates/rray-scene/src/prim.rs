@@ -389,6 +389,31 @@ pub enum PrimKind {
     Light(Box<Light>),
     Camera(Box<Camera>),
     RenderSettings(Box<RenderSettings>),
+    /// A UsdVol `Volume`: grids of OpenVDB files
+    Volume(Box<Volume>),
+}
+
+/// UsdVolVolume: its fields, each a grid of an OpenVDB file (an
+/// `OpenVDBAsset` prim named by a `field:<name>` relationship).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Volume {
+    pub fields: Vec<VolumeField>,
+}
+
+/// One field of a volume.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct VolumeField {
+    /// The relationship's name after `field:` (`density`): what shaders ask
+    /// for
+    pub name: String,
+    /// The `OpenVDBAsset` prim
+    pub asset: String,
+    /// Its `filePath` at the scene's time (a sequence's frame), resolved
+    pub file: String,
+    /// The grid's name in the file (`fieldName`); empty: the field's name
+    pub grid: String,
+    /// `fieldIndex`: which of several grids of that name (0, the first)
+    pub index: usize,
 }
 
 /// UsdGeomImageable `purpose`.

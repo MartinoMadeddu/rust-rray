@@ -4,7 +4,7 @@
 
 | Area | Limitation |
 |---|---|
-| USD | `.mtlx` references are found in `.usda` root layers only (not binary or nested layers). Most MaterialX standard-library nodes aren't implemented yet. Collection-based material bindings, UsdSkel skinning, NURBS, volumes and RenderProduct/RenderVar aren't supported. Textures inside `.usdz` archives aren't extracted. |
+| USD | `.mtlx` references are found in `.usda` root layers only (not binary or nested layers). Most MaterialX standard-library nodes aren't implemented yet. Collection-based material bindings, UsdSkel skinning and NURBS aren't supported. Volumes are read (their VDB grids found) but not rendered yet. Textures inside `.usdz` archives aren't extracted. |
 | Geometry | Subdivision is uniform (no adaptive refinement), UVs refine linearly, no displacement. |
 | Subsurface | Random walk inside closed meshes (Chiang 2016's mapping, as Cycles): entered by a rough refraction through the material's specular interface (its IOR and roughness, as Cycles since 4.0), out as a diffuse; its first steps stratified by the path's sampler, its channel chosen by what it carries (spectral MIS). Test scenes: `tests/scenes/sss_slab.usda`, `sss_terminator.usda`. An open mesh or a single sheet shades as diffuse, with a warning. Not guided yet. |
 | Curves | Hair: MaterialX `chiang_hair_bsdf` (Chiang 2016), and Rray Hair (`rray_hair`) on it; Rray Hair's medulla is a simplified Yan 2015; other materials shade them as surfaces. No round-tube mode for thick curves. Curve leaves use axis-aligned boxes (split into up to 3 pieces). Oriented bounding boxes, as Embree uses for hair, would traverse faster but build slower; they're planned once load times match other renderers. |

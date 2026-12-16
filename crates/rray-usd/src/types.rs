@@ -123,6 +123,40 @@ pub struct UsdChunk {
     pub motion: Option<Arc<rray_render::geom::MotionKeys>>,
 }
 
+/// A volume to render: a UsdVol `Volume` with its grids, as found. Grids'
+/// voxels are read when it renders.
+#[derive(Clone, Debug)]
+pub struct VolumeDesc {
+    pub path: String,
+    /// Object→world
+    pub world: nalgebra::Matrix4<f64>,
+    pub grids: Vec<VolumeGrid>,
+    /// Its material's key, as `chunks` name theirs (`mat:<path>`); None: the
+    /// default (its `density` grid, white, isotropic)
+    pub material: Option<String>,
+    /// Its box in world space: every grid's voxels; None when no grid was
+    /// found
+    pub bounds: Option<([f64; 3], [f64; 3])>,
+}
+
+/// One grid of a volume, from its file's header.
+#[derive(Clone, Debug)]
+pub struct VolumeGrid {
+    /// The field's name (`density`): what shaders ask for
+    pub field: String,
+    pub file: String,
+    /// Its name in the file
+    pub grid: String,
+    /// Which grid of that name in the file (0, the first)
+    pub index: usize,
+    /// `float`, `vec3s`, …
+    pub value_type: String,
+    pub voxel_size: [f64; 3],
+    /// Its voxels' box in the volume's space (the file's world space)
+    pub bounds: Option<([f64; 3], [f64; 3])>,
+    pub active_voxels: Option<u64>,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct UsdStats {
     /// Curve prims imported and their stored segments (each prototype counted once)
@@ -137,6 +171,7 @@ pub struct UsdStats {
     pub gprims: usize,
     pub instances: usize,
     pub point_instancers: usize,
+    pub volumes: usize,
     /// Render geometry produced (triangles + analytic spheres), after instancing expansion.
     /// Not to be confused with USD *prims* (scene-graph nodes), counted in `prims`.
     pub triangles: usize,
@@ -187,6 +222,8 @@ pub struct UsdImport {
     /// `InstanceDesc::map` indexes this
     pub bindings: Vec<UsdBinding>,
     pub lights: Vec<LightDesc>,
+    /// Volumes, with their grids' headers
+    pub volumes: Vec<VolumeDesc>,
     /// Light linking (`lights`' bits already set): each chunk's and each
     /// binding part's link group, and the groups
     pub links: crate::links::Links,

@@ -36,6 +36,9 @@ stl_io = "0.8"
 roxmltree = "0.20"
 # Pure-Rust OpenUSD: .usda/.usdc/.usdz with composition
 openusd = { git = "https://github.com/MartinoMadeddu/openusd", branch = "xms" }
+# OpenVDB files read in Rust (a port of OpenVDB): volumes' grids, voxels
+# included. Read only; the commit Imago pins, so the two share one copy.
+vdb = { package = "OpenVDB-rs", git = "https://github.com/OxidePicturesAlliance/vdb", rev = "88639ae15514a2f2fc2e00d4e8c7307f20ff3beb", default-features = false, features = ["read"] }
 eframe = "0.32"
 rfd = "0.15"
 # Process memory for the GUI stats bar

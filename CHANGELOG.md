@@ -6,6 +6,15 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+### Added
+
+- Volumes, first step: USD `Volume` prims are read, with each `field:`
+  relationship's `OpenVDBAsset` (`filePath`, a sequence's at the frame,
+  `fieldName`, `fieldIndex`). Their grids are found in the VDB files'
+  headers with the `vdb` crate (a Rust port of OpenVDB, the commit Imago
+  uses): type, voxel size, box. `rray -info` lists each volume; a grid not
+  found is a note. Not rendered yet.
+
 ## [0.3.46] - 2026-12-09
 
 ### Added

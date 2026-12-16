@@ -580,6 +580,7 @@ impl<'s> Translator<'s> {
                 }
                 "Camera" => PrimKind::Camera(Box::new(self.camera(prim))),
                 "RenderSettings" => PrimKind::RenderSettings(Box::new(self.render_settings(prim))),
+                "Volume" => PrimKind::Volume(Box::new(self.volume(prim))),
                 _ => PrimKind::Group,
             }
         };
@@ -1009,6 +1010,44 @@ impl<'s> Translator<'s> {
             parts.push("no outputs".to_string());
         }
         format!("material {} · {}", prim.path(), parts.join(" · "))
+    }
+
+    // ----- volumes ---------------------------------------------------------------
+
+    /// A `Volume`'s fields: each `field:<name>` relationship's `OpenVDBAsset`,
+    /// its file at the scene's time (`filePath` is time-sampled for a
+    /// sequence), grid name and index. Fields of other kinds (Field3D) are
+    /// left out with a note.
+    fn volume(&mut self, prim: &Prim) -> rs::Volume {
+        let mut fields = vec![];
+        for prop in prim.property_names().unwrap_or_default() {
+            let Some(name) = prop.as_str().strip_prefix("field:") else { continue };
+            let Some(target) = prim.relationship(prop.as_str()).targets().ok().and_then(|t| t.first().map(|p| p.to_string())) else {
+                continue;
+            };
+            let Ok(asset) = self.stage.prim(target.as_str()) else { continue };
+            let ty = type_of(&asset);
+            if ty != "OpenVDBAsset" {
+                self.warnings.push(format!("volume {}: field {name} is a {ty}, not an OpenVDBAsset: left out", prim.path()));
+                continue;
+            }
+            let file = self.value(&asset, "filePath").and_then(shader_value).and_then(|v| match v {
+                rs::ShaderValue::Asset(s) | rs::ShaderValue::String(s) => Some(s),
+                _ => None,
+            });
+            let Some(file) = file else {
+                self.warnings.push(format!("volume {}: field {name} names no file", prim.path()));
+                continue;
+            };
+            fields.push(rs::VolumeField {
+                name: name.to_string(),
+                asset: target.clone(),
+                file,
+                grid: self.token_of(&asset, "fieldName").unwrap_or_default(),
+                index: self.value(&asset, "fieldIndex").and_then(scalar).map_or(0, |i| i.max(0.0) as usize),
+            });
+        }
+        rs::Volume { fields }
     }
 
     // ----- lights, cameras, settings ----------------------------------------------

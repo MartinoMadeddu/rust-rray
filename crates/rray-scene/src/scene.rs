@@ -121,6 +121,9 @@ pub struct Summary {
     pub lights: usize,
     pub cameras: usize,
     pub render_settings: usize,
+    /// Volumes and their fields
+    pub volumes: usize,
+    pub volume_fields: usize,
     /// Prims with an animated transform, points, or primvar
     pub animated_xforms: usize,
     pub animated_points: usize,
@@ -140,6 +143,7 @@ impl std::fmt::Display for Summary {
             "materials {} ({} shader nodes, {} from .mtlx documents) · lights {} · cameras {} · render settings {}",
             self.materials, self.shader_nodes, self.mtlx_materials, self.lights, self.cameras, self.render_settings
         )?;
+        writeln!(f, "volumes {} ({} fields)", self.volumes, self.volume_fields)?;
         write!(
             f,
             "animated: transforms {} · points {} · primvars {} · {} time samples",
@@ -384,6 +388,10 @@ impl Scene {
                 K::Light(_) => s.lights += 1,
                 K::Camera(_) => s.cameras += 1,
                 K::RenderSettings(_) => s.render_settings += 1,
+                K::Volume(v) => {
+                    s.volumes += 1;
+                    s.volume_fields += v.fields.len();
+                }
             }
         }
         s

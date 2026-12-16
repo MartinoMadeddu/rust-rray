@@ -35,7 +35,8 @@ transform, like an instance. Nothing is baked into world space.
 | **Cube, Cylinder, Cone, Capsule, Plane** | Yes. Tessellated. |
 | **Points** | Yes. One sphere per point, radius = width / 2. |
 | **BasisCurves** | Yes. See [Curves](#curves). |
-| NurbsCurves, HermiteCurves, NurbsPatch, TetMesh, Volume | No. Skipped (listed in import notes). |
+| Volume | Read, not rendered yet: its `field:` relationships' `OpenVDBAsset`s (`filePath`, a sequence's at the frame, `fieldName`, `fieldIndex`), each grid found in its file's header. `rray -info` lists them; a grid not found is a note. |
+| NurbsCurves, HermiteCurves, NurbsPatch, TetMesh | No. Skipped (listed in import notes). |
 | UsdSkel | No. Skinned meshes render in their authored pose (one import note). |
 
 ### Subdivision surfaces

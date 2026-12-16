@@ -12,8 +12,11 @@ rray-mtlx.workspace = true
 rray-shade.workspace = true
 rray-render.workspace = true
 openusd.workspace = true
+vdb.workspace = true
 nalgebra.workspace = true
 rayon.workspace = true
 
 [dev-dependencies]
+# Test volumes written
+vdb = { workspace = true, features = ["write"] }
 image.workspace = true

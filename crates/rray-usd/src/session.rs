@@ -108,6 +108,19 @@ impl Session {
             imp.lights.len(),
             imp.cameras.len()
         ));
+        // Volumes: listed, not rendered yet
+        for v in &imp.volumes {
+            let grids: Vec<String> = v
+                .grids
+                .iter()
+                .map(|g| {
+                    let n = if g.grid == g.field { g.field.clone() } else { format!("{} ({})", g.field, g.grid) };
+                    format!("{n} {} {:.3}", g.value_type, g.voxel_size[0])
+                })
+                .collect();
+            let size = v.bounds.map_or(String::new(), |(a, b)| format!(" · {:.2} × {:.2} × {:.2}", b[0] - a[0], b[1] - a[1], b[2] - a[2]));
+            log(&format!("Volume {}: {}{size} · not rendered yet", v.path, grids.join(", ")));
+        }
         let t_import = t0.elapsed();
         let mut warnings = std::mem::take(&mut imp.warnings);
 
