@@ -6,6 +6,10 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-17
+
+Eyes and anything else behind glass lit by the dim side of an HDRI.
+
 ### Fixed
 
 - Things behind glass (an eye's iris in its cornea, a room behind a window)
