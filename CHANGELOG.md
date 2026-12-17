@@ -6,6 +6,11 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+### Changed
+
+- Rray Volume's `multiple_scattering` shows as **Multiple Scatter Approx**
+  (its folder too): it approximates, it does not trace the bounces.
+
 ## [0.4.0] - 2026-12-16
 
 Volumes: VDB smoke, clouds and fire, with Rray's own volume shader.
