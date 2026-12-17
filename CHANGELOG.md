@@ -6,6 +6,15 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+### Fixed
+
+- Things behind glass (an eye's iris in its cornea, a room behind a window)
+  are lit by the dim parts of an HDRI again. Environment sampling leaves the
+  parts below the map's average to bounce rays, which were not added
+  through glass, so an iris lit from the dim side of an HDRI (the key light
+  behind the head) went black. The environment through glass is now shared
+  by MIS between shadow rays and bounce rays, as it is in the open.
+
 ### Changed
 
 - Rray Volume's `multiple_scattering` shows as **Multiple Scatter Approx**

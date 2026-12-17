@@ -80,6 +80,15 @@ impl<'a> Tracer<'a> {
         // lights) is already delivered by the tinted shadow rays, so it isn't added
         // again ("caustics off"); emissive surfaces still are (shadow rays don't sample them)
         let mut through_transmission = false;
+        // Where the path came into transmissive surfaces from, while
+        // `through_transmission`: that vertex's BSDF pdf, its environment
+        // samples, its link group, whether it skipped light sampling, and its
+        // depth. The environment reached through them is added under MIS
+        // against that vertex's environment sampling: compensated sampling
+        // (`Environment`) leaves the parts of the map below its average to
+        // BSDF sampling, so a shadow ray through glass can't carry them alone
+        // (an eye's iris, lit from the dim side of an HDRI, went black).
+        let mut before_glass: Option<(f32, u32, u16, bool, u32)> = None;
         // The previous vertex skipped light sampling (a transmissive surface reached
         // after a diffuse bounce), so its BSDF ray takes full MIS weight
         let mut prev_skipped_nee = false;
@@ -204,6 +213,7 @@ impl<'a> Tracer<'a> {
                 prev_link = 0;
                 prev_skipped_nee = false;
                 through_transmission = false;
+                before_glass = None;
                 medium = None;
                 path.diff = None;
                 path.cone_spread += self.pixel_spread;
@@ -235,7 +245,22 @@ impl<'a> Tracer<'a> {
                         a.groups[lg(self.lights.env_group)] += c;
                         ends(&lp, a, crate::film::lpe::BACKGROUND, c);
                     }
-                } else if !through_transmission && self.env_on && self.lights.env_light_link & self.scene.link_mask(prev_link).unlit == 0 {
+                } else if through_transmission {
+                    // Through glass, from the vertex before it: MIS against its
+                    // environment sampling, whose shadow rays crossed the glass
+                    if let Some((pdf, n, link, skipped, vertex)) = before_glass.filter(|_| self.env_on) {
+                        if self.lights.env_light_link & self.scene.link_mask(link).unlit == 0 {
+                            let env_pdf = self.env.pdf(&self.to_env(&d)) * n as f32;
+                            let w = if pdf > 0.0 && !skipped { 1.0 - self.env.mis_light_weight(env_pdf, pdf) } else { 1.0 };
+                            let c = add(&mut radiance, throughput.component_mul(&self.env_light(&d)) * w, vertex);
+                            if let Some(a) = aov.as_deref_mut() {
+                                a.light(c, vertex, parts.as_ref());
+                                a.groups[lg(self.lights.env_group)] += c;
+                                ends(&lp, a, lpe.map_or(0, |l| l.alphabet.light(self.lights.env_group)), c);
+                            }
+                        }
+                    }
+                } else if self.env_on && self.lights.env_light_link & self.scene.link_mask(prev_link).unlit == 0 {
                     // MIS against environment sampling (power or balance heuristic, per map)
                     let env_pdf = self.env.pdf(&self.to_env(&d)) * prev_counts.0 as f32;
                     let w = if last_pdf > 0.0 && !prev_skipped_nee { 1.0 - self.env.mis_light_weight(env_pdf, last_pdf) } else { 1.0 };
@@ -338,6 +363,22 @@ impl<'a> Tracer<'a> {
                 }
             }
             if terminal {
+                // The last ray meets glass its vertex's shadow rays cross: on
+                // through it, straight and tinted as they are, to the
+                // environment it completes the MIS of (else that light is lost)
+                if self.transmissive_shadows && path.non_specular && cutouts <= 32 && self.shadow_transmits(&h) {
+                    let (tint, _) = self.shadow_tint(&mut h);
+                    throughput = throughput.component_mul(&tint);
+                    if !through_transmission {
+                        before_glass = Some((last_pdf, prev_counts.0, prev_link, prev_skipped_nee, path.depth.saturating_sub(1)));
+                        through_transmission = true;
+                    }
+                    if throughput.max() > 1e-6 {
+                        cutouts += 1;
+                        ray = Ray::new(self.offset(&h, &ray.direction), ray.direction);
+                        continue;
+                    }
+                }
                 break;
             }
 
@@ -389,6 +430,9 @@ impl<'a> Tracer<'a> {
                     }
                 }
             }
+            // Whether the vertex the ray arriving here came from skipped light
+            // sampling (`before_glass`), before this one's is kept
+            let arriving_skipped = prev_skipped_nee;
             prev_skipped_nee = skip_nee;
             // Last vertex: still sample the BSDF and trace that ray, so light sampling's
             // MIS partner (BSDF sampling) contributes; without it the MIS-weighted light
@@ -465,6 +509,7 @@ impl<'a> Tracer<'a> {
                     path.cone_spread += self.pixel_spread;
                     path.diff = None;
                     through_transmission = false;
+                    before_glass = None;
                     ray = Ray::new(self.offset(&exit, &sample.wi), sample.wi);
                     path.bounce(sample.lobe, false);
                     if !terminal && path.depth >= 3 {
@@ -516,6 +561,8 @@ impl<'a> Tracer<'a> {
                 });
                 p.bounce(set, &shares);
             }
+            // The vertex this ray came from, for `before_glass`
+            let arriving = (last_pdf, prev_counts.0, prev_link, arriving_skipped, path.depth.saturating_sub(1));
             prev = Some((h.P, h.N));
             prev_counts = counts;
             prev_link = h.link;
@@ -538,10 +585,14 @@ impl<'a> Tracer<'a> {
             ray = Ray::new(self.offset(&h, &sample.wi), sample.wi);
             if self.transmissive_shadows {
                 if sample.transmitted && path.non_specular && hit_transmits && self.shadow_transmits(&h) {
+                    if !through_transmission {
+                        before_glass = Some(arriving);
+                    }
                     through_transmission = true;
                 } else if !sample.transmitted && !sample.specular {
                     // A new diffuse / rough reflection: what follows is ordinary indirect light
                     through_transmission = false;
+                    before_glass = None;
                 }
             }
             path.bounce(sample.lobe, sample.specular);
@@ -692,13 +743,15 @@ impl<'a> Tracer<'a> {
             if f.max() <= 0.0 {
                 continue;
             }
-            let (vis, crossed) = self.visibility(self.offset(h, &wi), wi, f32::INFINITY, stats, self.lights.env_shadow_link);
+            let (vis, _) = self.visibility(self.offset(h, &wi), wi, f32::INFINITY, stats, self.lights.env_shadow_link);
             if vis.max() <= 0.0 {
                 continue;
             }
             let light_pdf = env_pdf * n_env as f32;
-            // Full weight through transmissive surfaces (BSDF sampling is suppressed there)
-            let w = if crossed { 1.0 } else { self.env.mis_light_weight(light_pdf, bsdf.pdf(&wi)) };
+            // MIS through transmissive surfaces too: BSDF sampling carries the
+            // environment through them (`before_glass`), and must, as
+            // compensated sampling leaves it the map's dim parts
+            let w = self.env.mis_light_weight(light_pdf, bsdf.pdf(&wi));
             put(&mut sum, self.lights.env_group, f, self.env.radiance(&d_env).component_mul(&vis) * (self.env_scale * w / light_pdf), &wi);
         }
         sum

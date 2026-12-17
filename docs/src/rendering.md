@@ -90,11 +90,19 @@ caustics off:
   light again:
   - transmissive surfaces it then reaches don't sample lights (this is also what keeps path
     regularization's soft caustics from stacking on top of the transmissive shadow);
-  - the environment and area lights it reaches *through* them aren't added.
+  - area lights it reaches *through* them aren't added.
 
-  Light samples that crossed a transmissive surface, and bounce rays leaving a surface that
+  Area-light samples that crossed a transmissive surface, and bounce rays leaving a surface that
   skipped light sampling, take full weight (no MIS split), so no light is lost. Emissive
   surfaces behind glass still show, since shadow rays don't sample them.
+- **The environment through glass is split by MIS**, as it is in the open: its shadow rays
+  through glass and the bounce rays that pass through it to the sky share it, the bounce ray
+  weighted by the surface it left before the glass. Environment sampling is compensated (it
+  samples what is brighter than the map's average, leaving the rest to bounce rays), so shadow
+  rays alone would miss every part of the HDRI dimmer than its average: an eye lit from the dim
+  side of an HDRI, its key light behind the head, had a black iris. The last ray of a path goes
+  on through glass straight, tinted as the shadow rays are, so its share isn't lost at the
+  bounce limit.
 - **Fresnel at each crossing** is the entry-side value at the shadow ray's angle. The shadow ray
   doesn't bend, so using glass→air Fresnel where it leaves would fake total internal reflection
   over most of a ball or torus. By Fresnel reciprocity, real light leaves with the same
