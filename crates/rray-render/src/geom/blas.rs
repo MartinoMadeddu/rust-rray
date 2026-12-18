@@ -90,11 +90,13 @@ pub struct Surface {
 /// ordinary objects.
 /// A deforming BLAS's vertex data at shutter times after the first (motion blur):
 /// `times` start with 0 (the BLAS's own `positions` / `normals`); `positions[k]` /
-/// `normals[k]` belong to `times[k + 1]`. Triangles only (spheres and curves stay put).
+/// `normals[k]` belong to `times[k + 1]`; `curve_verts[k]` likewise, for curves
+/// (empty when no curve moves). Spheres stay put.
 pub struct BlasMotion {
     pub times: Vec<f32>,
     pub positions: Vec<Vec<[f32; 3]>>,
     pub normals: Vec<Vec<[f32; 3]>>,
+    pub curve_verts: Vec<Vec<[f32; 4]>>,
 }
 
 pub struct Blas {
@@ -269,6 +271,9 @@ impl Blas {
         // Deformation: every part's keys on the first moving part's times
         let motion_times: Option<Vec<f32>> = parts.iter().find_map(|p| p.motion.as_ref().map(|m| m.times.clone()));
         let n_keys = motion_times.as_ref().map_or(0, |t| t.len().saturating_sub(1));
+        // Curve vertices per key, only when some part's curves move
+        let curves_move = parts.iter().any(|p| p.motion.as_ref().is_some_and(|m| !m.curve_verts.is_empty()));
+        let mut key_cverts: Vec<Vec<[f32; 4]>> = vec![Vec::new(); if curves_move { n_keys } else { 0 }];
         let (mut key_pos, mut key_nrm): (Vec<Vec<[f32; 3]>>, Vec<Vec<[f32; 3]>>) = (vec![Vec::new(); n_keys], vec![Vec::new(); n_keys]);
         let (mut positions, mut normals, mut uvs, mut sphere_data) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut curve_verts, mut curve_normals, mut curve_table) = (Vec::new(), Vec::new(), Vec::new());
@@ -370,6 +375,14 @@ impl Blas {
             let cv_base = curve_verts.len() as u32;
             let nverts = part.curve_verts.len();
             curve_verts.extend_from_slice(&part.curve_verts);
+            // This part's curve vertices at the later keys (still ones repeat)
+            let part_ckeys: Vec<Vec<[f32; 4]>> = match &motion_times {
+                Some(times) if curves_move => super::mesh::curve_keys_on(&part.curve_verts, part.motion.as_ref(), times),
+                _ => Vec::new(),
+            };
+            for (k, v) in part_ckeys.iter().enumerate() {
+                key_cverts[k].extend_from_slice(v);
+            }
             if with_cn {
                 if part.curve_normals.len() == nverts {
                     curve_normals.extend_from_slice(&part.curve_normals);
@@ -401,7 +414,7 @@ impl Blas {
             let ct0 = curve_table.len();
             curve_table.extend(part.curves.iter().map(|c| [c[0] + cv_base, c[1]]));
             // Curve piece records and boxes, generated in parallel over curves
-            let (table, verts) = (&curve_table, &curve_verts);
+            let (table, verts, ckeys) = (&curve_table, &curve_verts, &part_ckeys);
             let (cp_prims, cp_boxes): (Vec<Prim>, Vec<Aabb3>) = (ct0..table.len())
                 .into_par_iter()
                 .flat_map_iter(|ci| {
@@ -410,11 +423,30 @@ impl Blas {
                         let win = vstart + s * step;
                         let (cp, r) = window_to_bezier(basis, &verts[win as usize..win as usize + window]);
                         let seg = BezierSeg { cp, r, n: [V3::z(); 2], oriented: false };
+                        // Moving: the segment at every later key too (the part's own
+                        // vertex numbering)
+                        let local = (win - cv_base) as usize;
+                        let moved: Vec<BezierSeg> = ckeys
+                            .iter()
+                            .map(|kv| {
+                                let (cp, r) = window_to_bezier(basis, &kv[local..local + window]);
+                                BezierSeg { cp, r, n: [V3::z(); 2], oriented: false }
+                            })
+                            .collect();
                         // With oriented boxes, a segment stays one primitive (its box fits)
-                        let k = if obb { 1 } else { pieces(&cp, seg.max_radius()) };
+                        let k = if obb { 1 } else { moved.iter().fold(pieces(&cp, seg.max_radius()), |k, m| k.max(pieces(&m.cp, m.max_radius()))) };
                         (0..k).map(move |piece| {
-                            let sub = if k == 1 { seg } else { seg.split(piece as f32 / k as f32, (piece + 1) as f32 / k as f32) };
-                            let (mn, mx) = sub.bounds();
+                            let (a, b) = (piece as f32 / k as f32, (piece + 1) as f32 / k as f32);
+                            let bounds = |s: &BezierSeg| if k == 1 { s.bounds() } else { s.split(a, b).bounds() };
+                            // The box covers the piece at every key (and, as the
+                            // vertices move linearly between keys, at every time
+                            // between: a Bézier's points are linear in its vertices)
+                            let (mut mn, mut mx) = bounds(&seg);
+                            for m in &moved {
+                                let (a, b) = bounds(m);
+                                mn = mn.inf(&a);
+                                mx = mx.sup(&b);
+                            }
                             (Prim { v: [CURVE_BASE | (piece << 4) | k, win, ci as u32], part: pi32 }, pad3(mn, mx))
                         })
                     })
@@ -446,7 +478,7 @@ impl Blas {
         let triangles = prims.iter().filter(|p| p.v[0] < CURVE_BASE).count();
         positions.shrink_to_fit();
         curve_verts.shrink_to_fit();
-        let motion = motion_times.map(|times| BlasMotion { times, positions: key_pos, normals: if with_n { key_nrm } else { Vec::new() } });
+        let motion = motion_times.map(|times| BlasMotion { times, positions: key_pos, normals: if with_n { key_nrm } else { Vec::new() }, curve_verts: key_cverts });
         let mut blas = Blas {
             positions,
             motion,
@@ -497,7 +529,7 @@ impl Blas {
                 out.push([s[0], s[1], s[2]]);
                 s[3]
             } else if pr.v[0] >= CURVE_BASE {
-                let (seg, _, _) = this.curve_segment(pr);
+                let (seg, _, _) = this.curve_segment(pr, 0.0);
                 out.extend(seg.cp.iter().map(|p| [p.x, p.y, p.z]));
                 seg.max_radius()
             } else {
@@ -511,13 +543,28 @@ impl Blas {
 
     /// Rebuild a curve segment from its vertex window; returns (segment, piece, pieces).
     #[inline]
-    fn curve_segment(&self, pr: &Prim) -> (BezierSeg, u32, u32) {
+    /// A curve primitive's segment at shutter time `time` (moving curves; still
+    /// ones as stored).
+    fn curve_segment(&self, pr: &Prim, time: f32) -> (BezierSeg, u32, u32) {
         let code = pr.v[0] - CURVE_BASE;
         let (piece, count) = ((code >> 4) & 0xFFF, (code & 0xF).max(1));
         let part = pr.part as usize;
         let basis = self.part_basis[part];
         let win = pr.v[1] as usize;
-        let (cp, r) = window_to_bezier(basis, &self.curve_verts[win..win + basis.window() as usize]);
+        let window = basis.window() as usize;
+        let (cp, r) = match self.motion.as_ref().filter(|m| !m.curve_verts.is_empty()) {
+            Some(m) => {
+                let (k, w) = Self::key_segment(m, time);
+                let key = |k: usize| -> &[[f32; 4]] { if k == 0 { &self.curve_verts } else { &m.curve_verts[k - 1] } };
+                let (a, b) = (&key(k)[win..win + window], &key(k + 1)[win..win + window]);
+                let mut at = [[0.0f32; 4]; 4];
+                for i in 0..window {
+                    at[i] = std::array::from_fn(|c| a[i][c] + (b[i][c] - a[i][c]) * w);
+                }
+                window_to_bezier(basis, &at[..window])
+            }
+            None => window_to_bezier(basis, &self.curve_verts[win..win + window]),
+        };
         let oriented = self.part_oriented[part];
         let n = if oriented {
             let (a, b) = basis.end_vertices();
@@ -577,7 +624,7 @@ impl Blas {
     pub fn intersect(&self, i: u32, o: &P3, d: &V3, t_max: f32, spread: f32, time: f32) -> Option<(f32, f32, f32)> {
         let pr = &self.prims[i as usize];
         if pr.v[0] >= CURVE_BASE && pr.v[0] != SPHERE {
-            let (seg, piece, k) = self.curve_segment(pr);
+            let (seg, piece, k) = self.curve_segment(pr, time);
             if k == 1 {
                 return seg.intersect(o, d, t_max, spread);
             }
@@ -644,7 +691,7 @@ impl Blas {
     pub fn surface(&self, i: u32, p: &P3, u: f32, v: f32, d: &V3, time: f32) -> Surface {
         let pr = &self.prims[i as usize];
         if pr.v[0] >= CURVE_BASE && pr.v[0] != SPHERE {
-            let (seg, _, _) = self.curve_segment(pr);
+            let (seg, _, _) = self.curve_segment(pr, time);
             let (n, ng, tangent) = seg.surface(u, v, d);
             // uv: the authored st if present, else (along the whole curve root → tip, across the fibre)
             let part = pr.part as usize;
@@ -778,5 +825,49 @@ impl Blas {
             + self.prims.capacity() * std::mem::size_of::<Prim>()
             + self.primvars.iter().map(|p| p.vertex.capacity() * 4).sum::<usize>();
         (geo, self.bvh.as_ref().map_or(0, FlatBvh::memory))
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+    use crate::accel::bvh::{Counters, RtRay};
+    use crate::geom::mesh::PartMotion;
+
+    /// A vertical curve moving from x = 0 to x = 1 over the shutter: a ray
+    /// straight at x = s hits it at time s, through the BVH, and misses it at
+    /// other times.
+    #[test]
+    fn a_moving_curve_is_hit_where_it_is_at_each_time() {
+        let mut part = Part { curve_basis: Basis::Linear, ..Part::default() };
+        part.curve_verts = vec![[0.0, -1.0, 0.0, 0.025], [0.0, 1.0, 0.0, 0.025]];
+        part.curves = vec![[0, 1]];
+        part.motion = Some(PartMotion {
+            times: vec![0.0, 1.0],
+            positions: vec![Vec::new()],
+            normals: Vec::new(),
+            curve_verts: vec![vec![[1.0, -1.0, 0.0, 0.025], [1.0, 1.0, 0.0, 0.025]]],
+        });
+        let blas = Blas::build(vec![part]);
+        let bvh = blas.bvh.as_ref().unwrap();
+        let hit = |x: f32, time: f32| {
+            let (o, d) = (P3::new(x, 0.0, 5.0), V3::new(0.0, 0.0, -1.0));
+            let mut t_max = f32::INFINITY;
+            let mut found = false;
+            bvh.closest(&RtRay::new(o, d), &mut t_max, &mut Counters::default(), |f, n, tm, _| {
+                for j in f..f + n {
+                    if let Some((t, _, _)) = blas.intersect(j, &o, &d, *tm, 0.0, time) {
+                        *tm = t;
+                        found = true;
+                    }
+                }
+            });
+            found
+        };
+        for k in 0..=10 {
+            let s = k as f32 / 10.0;
+            assert!(hit(s, s), "at x = {s}, time {s}");
+            assert!(!hit(s, (s + 0.5) % 1.0), "not at x = {s}, time {}", (s + 0.5) % 1.0);
+        }
     }
 }

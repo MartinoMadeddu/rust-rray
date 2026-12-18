@@ -448,7 +448,7 @@ fn build_mesh(mut job: MeshJob) -> BuiltMesh {
         }
         let positions = per_key.iter().map(|k| k[pi].positions.clone()).collect();
         let normals = if part.normals.is_empty() { Vec::new() } else { per_key.iter().map(|k| k[pi].normals.clone()).collect() };
-        part.motion = Some(rray_render::geom::PartMotion { times: times.clone(), positions, normals });
+        part.motion = Some(rray_render::geom::PartMotion { times: times.clone(), positions, normals, curve_verts: Vec::new() });
     }
     built
 }

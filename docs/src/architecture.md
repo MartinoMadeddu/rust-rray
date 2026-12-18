@@ -429,8 +429,16 @@ fresh load and in `rray` unless the matching flag was given.
   `Part::append` and `Blas::build` merge keys on one time list (static parts repeat theirs);
   the BLAS keeps them as `BlasMotion`, triangle boxes cover every key, and `intersect` /
   `surface` interpolate vertices and normals at the ray's time (`pos_t` / `nrm_t`; static BLASes
-  read their arrays as before). Spheres and curves don't deform.
-- Next (4b-2): `velocities`, animated PointInstancer arrays, deforming curves.
+  read their arrays as before). Spheres don't deform.
+- **Deforming curves (4b-2):** a BasisCurves prim whose points change during the shutter gets
+  the same keys (`Ctx::point_keys`); `emit_curves` fills its native-basis vertices once more per
+  key (radii, normals and st as at the first) into `PartMotion::curve_verts`. `Part::append`
+  merges them (`curve_keys_on`), the BLAS keeps them as `BlasMotion::curve_verts` (only when
+  some part's curves move), each segment's box covers it at every key (a Bézier's points are
+  linear in its vertices, so linear interpolation stays inside), and `curve_segment(pr, time)`
+  interpolates the segment's window at the ray's time. Oriented boxes are not fitted for moving
+  BLASes (as before).
+- Next: `velocities`, animated PointInstancer arrays.
 
 ## Colour (`rray-color`)
 

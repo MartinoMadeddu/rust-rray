@@ -6,6 +6,12 @@ a release moves it under its version (see
 
 ## [Unreleased]
 
+### Added
+
+- Motion blur on deforming curves: hair and fur whose points move during
+  the shutter blur, as deforming meshes do (every basis; widths, normals and
+  UVs as at shutter open). Imago's moving curves blur with it.
+
 ## [0.4.1] - 2026-12-17
 
 Eyes and anything else behind glass lit by the dim side of an HDRI.

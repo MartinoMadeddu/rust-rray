@@ -543,9 +543,13 @@ Supported: **camera motion** (the camera's transform between shutter open and cl
 interpolated linearly between the samples inside the shutter (component-wise, as USD
 interpolates resolved matrices), so large rotations between two samples shear slightly; more
 samples give smoother arcs. **Deforming meshes** (animated `points`, subdivision surfaces
-included) blur too: their vertices and normals are interpolated at each ray's time. Not yet:
-PointInstancers whose positions / orientations are themselves animated, `velocities`, and
-deforming curves or points. A static scene, or
+included) blur too: their vertices and normals are interpolated at each ray's time. So do
+**deforming curves** (hair, fur: animated `points` on BasisCurves, every basis): their control
+vertices are interpolated at each ray's time, widths, normals and UVs kept as at shutter open.
+Not yet: PointInstancers whose positions / orientations are themselves animated, `velocities`,
+and deforming points. Thin things moving fast (hair, a wire) are in few of a pixel's samples:
+adaptive sampling can stop such a pixel before it sees them, losing part of the blur, so render
+motion-blurred hair with **Adaptive** off or a higher minimum. A static scene, or
 any render without a shutter, is bit-identical to before: the time dimension is only drawn when
 motion blur is on.
 

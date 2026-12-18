@@ -451,7 +451,15 @@ impl<'s> Ctx<'s> {
         let t_read = Instant::now();
         let key = self.surface_key_scene(&c.primvars, t, inh);
         let rs::Curves { curve_type, basis, wrap, curve_vertex_counts, points, widths, normals, mut primvars } = c;
-        let Some(points) = points.into_at(t) else { return };
+        // Deforming during the shutter (motion blur): the points at shutter open
+        // and the later keys, as for meshes; otherwise the frame's
+        let (points, motion) = match self.point_keys(&points, t) {
+            Some((open, times, keys)) => (open, Some((times, keys))),
+            None => match points.into_at(t) {
+                Some(p) => (p, None),
+                None => return,
+            },
+        };
         let counts: Vec<i64> = curve_vertex_counts.iter().map(|&n| n as i64).collect();
         if points.is_empty() || counts.is_empty() {
             return;
@@ -476,6 +484,7 @@ impl<'s> Ctx<'s> {
             st,
             label: prim.path.as_str().to_string(),
             key,
+            motion,
         };
         self.emit_curves(input, world, inh, out, t_read);
     }

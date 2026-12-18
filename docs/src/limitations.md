@@ -13,7 +13,7 @@
 | Volumes | Emission lights other things only through bounces (not light-sampled); no inputs from grids or connections, MaterialX volume nodes or motion blur yet. Overlapping volumes are approximated (see [Volumes](volumes.md)). |
 | Lights | No mesh or portal lights, RectLight textures or IES profiles. Transmissive shadows ignore refraction; sharp refractive caustics need a dedicated technique (manifold next-event estimation, planned). |
 | Camera | Far clipping isn't applied (near is). No lens shapes (bokeh blades) or tilt-shift. |
-| Motion blur | Camera, transforms and deforming meshes only: not yet `velocities`, animated PointInstancer arrays or deforming curves. Transforms interpolate linearly (large rotations between samples shear slightly). Motion blur is in `rray`; the GUI renders instants. |
+| Motion blur | Camera, transforms, deforming meshes and curves: not yet `velocities` or animated PointInstancer arrays. Adaptive sampling can stop pixels before thin fast-moving things (hair) reach them, losing part of their blur. Transforms interpolate linearly (large rotations between samples shear slightly). Motion blur is in `rray`; the GUI renders instants. |
 | Scene layer | Prims under `over` (undefined) prims are traversed, unlike USD's default. Ptex textures aren't supported. |
 | Colour | Textures in a log or LUT colour space are approximated by their primaries (a warning says so). |
 | GUI export | Material edits are written for `open_pbr_surface`, `standard_surface` and `UsdPreviewSurface` shaders only (not `.mtlx`-defined or other renderers' shaders). |

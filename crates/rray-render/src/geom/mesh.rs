@@ -123,6 +123,36 @@ pub struct PartMotion {
     pub times: Vec<f32>,
     pub positions: Vec<Vec<[f32; 3]>>,
     pub normals: Vec<Vec<[f32; 3]>>,
+    /// The part's curve vertices (`[x, y, z, radius]`, as `Part::curve_verts`) at
+    /// the same later keys; empty when its curves don't move
+    pub curve_verts: Vec<Vec<[f32; 4]>>,
+}
+
+/// A part's curve vertices at every key of `times` after the first, as
+/// [`keys_on`] does for its points: its own keys where the times match,
+/// interpolated between them otherwise, repeated when its curves don't move.
+pub fn curve_keys_on(verts: &[[f32; 4]], motion: Option<&PartMotion>, times: &[f32]) -> Vec<Vec<[f32; 4]>> {
+    let Some(m) = motion.filter(|m| !m.curve_verts.is_empty() && m.times.len() >= 2) else {
+        return times.iter().skip(1).map(|_| verts.to_vec()).collect();
+    };
+    let key = |k: usize| -> &[[f32; 4]] { if k == 0 { verts } else { &m.curve_verts[k - 1] } };
+    times
+        .iter()
+        .skip(1)
+        .map(|&t| {
+            if let Some(k) = m.times.iter().position(|&x| x == t).filter(|&k| k > 0) {
+                return m.curve_verts[k - 1].clone();
+            }
+            let n = m.times.len();
+            let mut i = 0;
+            while i + 2 < n && t > m.times[i + 1] {
+                i += 1;
+            }
+            let (t0, t1) = (m.times[i], m.times[i + 1]);
+            let w = if t1 > t0 { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 };
+            key(i).iter().zip(key(i + 1)).map(|(a, b)| std::array::from_fn(|c| a[c] + (b[c] - a[c]) * w)).collect()
+        })
+        .collect()
 }
 
 /// A part's vertex data at every key of `times` after the first (a static part
@@ -252,7 +282,18 @@ impl Part {
             for (a, b) in sn.iter_mut().zip(on) {
                 a.extend(b);
             }
-            self.motion = Some(PartMotion { times, positions: sp, normals: if with_n { sn } else { Vec::new() } });
+            // Curve vertices: kept per key when either side's curves move
+            let curves_move = [&self.motion, &o.motion].iter().any(|m| m.as_ref().is_some_and(|m| !m.curve_verts.is_empty()));
+            let curve_verts = if curves_move {
+                let mut sc = curve_keys_on(&self.curve_verts, self.motion.as_ref(), &times);
+                for (a, b) in sc.iter_mut().zip(curve_keys_on(&o.curve_verts, o.motion.as_ref(), &times)) {
+                    a.extend(b);
+                }
+                sc
+            } else {
+                Vec::new()
+            };
+            self.motion = Some(PartMotion { times, positions: sp, normals: if with_n { sn } else { Vec::new() }, curve_verts });
             o.motion = None;
         }
         // Primvars by name: identical constants stay constant; otherwise both sides

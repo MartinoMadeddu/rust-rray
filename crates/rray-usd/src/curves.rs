@@ -5,7 +5,7 @@ use crate::*;
 impl<'s> Ctx<'s> {
     /// Everything after reading a BasisCurves prim (shared by both import paths).
     pub(crate) fn emit_curves(&mut self, input: CurveInput, world: &M4, inh: &Inherit, out: &mut Emit, t_read: Instant) {
-        let CurveInput { points, counts, curve_type, basis, wrap, widths, normals, st, label, key } = input;
+        let CurveInput { points, counts, curve_type, basis, wrap, widths, normals, st, label, key, motion } = input;
         let cubic = curve_type.as_deref() != Some("linear");
         let basis = if !cubic {
             Basis::Linear
@@ -148,11 +148,15 @@ impl<'s> Ctx<'s> {
 
         // ---- Fill (parallel over groups of curves, each writing its own slice) ----
         let mut verts = vec![[0.0f32; 4]; out_len];
+        let mut key_verts: Vec<Vec<[f32; 4]>> = Vec::new();
         let mut nrms: Vec<[f32; 3]> = if oriented { vec![[0.0; 3]; out_len] } else { Vec::new() };
         let mut stv: Vec<[f32; 2]> = if st_per_vertex { vec![[0.0; 2]; out_len] } else { Vec::new() };
         {
-            let (points, widths, normals, st_vals, bake, nm) = (&points, &widths, &normals, &st_vals, &bake, &nm);
-            let fill = |l: &Lay, v: &mut [[f32; 4]], n: &mut [[f32; 3]], s: &mut [[f32; 2]]| {
+            let (widths, normals, st_vals, bake, nm) = (&widths, &normals, &st_vals, &bake, &nm);
+            // `points`: the frame's (or shutter open's), or a later motion key's;
+            // `full`: normals and st written too (not for motion keys)
+            let fill = |l: &Lay, v: &mut [[f32; 4]], n: &mut [[f32; 3]], s: &mut [[f32; 2]], points: &[[f32; 3]], full: bool| {
+                let (oriented, st_per_vertex) = (oriented && full, st_per_vertex && full);
                 let (b0, c) = (l.b0, l.c);
                 // Map a vertex to its varying (per segment end) value
                 let vary_index = |i: usize| {
@@ -240,10 +244,37 @@ impl<'s> Ctx<'s> {
                     let e = k + l.n_out;
                     let ns = if oriented { &mut gn[k..e] } else { &mut gn[..0] };
                     let ss = if st_per_vertex { &mut gs[k..e] } else { &mut gs[..0] };
-                    fill(l, &mut gv[k..e], ns, ss);
+                    fill(l, &mut gv[k..e], ns, ss, &points, true);
                     k = e;
                 }
             });
+            // Deforming (motion blur): the vertices again at each later key, the
+            // radii, normals and st as at the first
+            if let Some((_, keys)) = &motion {
+                key_verts = keys
+                    .iter()
+                    .map(|kp| {
+                        let mut kv = vec![[0.0f32; 4]; out_len];
+                        let mut tasks = Vec::with_capacity(lays.len() / GROUP + 1);
+                        let mut vrest = &mut kv[..];
+                        for group in lays.chunks(GROUP) {
+                            let len: usize = group.iter().map(|l| l.n_out).sum();
+                            let (gv, rest) = std::mem::take(&mut vrest).split_at_mut(len);
+                            vrest = rest;
+                            tasks.push((group, gv));
+                        }
+                        tasks.into_par_iter().for_each(|(group, gv)| {
+                            let mut k = 0usize;
+                            for l in group {
+                                let e = k + l.n_out;
+                                fill(l, &mut gv[k..e], &mut [], &mut [], kp, false);
+                                k = e;
+                            }
+                        });
+                        kv
+                    })
+                    .collect();
+            }
         }
         let mut part = Part { curve_basis: basis, shadow_opaque: inh.opaque, hair: inh.hair, ..Part::default() };
         part.curves = lays.iter().map(|l| [l.out as u32, l.nseg]).collect();
@@ -255,6 +286,14 @@ impl<'s> Ctx<'s> {
         let st_vertex = stv;
         part.curve_verts = verts;
         part.curve_normals = nrms;
+        if let Some((times, keys)) = motion.filter(|_| !key_verts.is_empty()) {
+            part.motion = Some(rray_render::geom::PartMotion {
+                positions: vec![Vec::new(); keys.len()],
+                times,
+                normals: Vec::new(),
+                curve_verts: key_verts,
+            });
+        }
         self.t_curve_fill += t_fill.elapsed();
         if part.curves.is_empty() {
             return;
@@ -293,4 +332,8 @@ pub(crate) struct CurveInput {
     /// Prim path, for messages
     pub label: String,
     pub key: Option<String>,
+    /// Deforming during the shutter (motion blur): normalized key times
+    /// starting with 0 (`points` are the first), and the points at each later
+    /// key, as meshes have them (`Ctx::point_keys`)
+    pub motion: Option<(Vec<f32>, Vec<Vec<[f32; 3]>>)>,
 }
