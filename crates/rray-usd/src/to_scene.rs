@@ -250,7 +250,7 @@ fn primvar_values(v: Value) -> Option<rs::PrimvarValues> {
     use rayon::prelude::*;
     let big = |n: usize| n >= crate::values::PAR_CONVERT;
     match v {
-        Value::FloatVec(a) => return Some(rs::PrimvarValues::Float(a)),
+        Value::FloatVec(a) => return Some(rs::PrimvarValues::Float(a.into_vec())),
         Value::DoubleVec(a) if big(a.len()) => return Some(rs::PrimvarValues::Float(a.par_iter().map(|&x| x as f32).collect())),
         Value::DoubleVec(a) => return Some(rs::PrimvarValues::Float(a.iter().map(|&x| x as f32).collect())),
         Value::Vec2fVec(a) if big(a.len()) => return Some(rs::PrimvarValues::Float2(a.par_iter().map(|p| [p.x, p.y]).collect())),
@@ -399,7 +399,7 @@ impl<'s> Translator<'s> {
     fn local_xform(&self, prim: &Prim) -> (Sampled<Mat4d>, bool) {
         let ops: Vec<String> = match self.value(prim, "xformOpOrder") {
             Some(Value::TokenVec(v)) => v.iter().map(|t| t.as_str().to_string()).collect(),
-            Some(Value::StringVec(v)) => v,
+            Some(Value::StringVec(v)) => v.into_vec(),
             _ => return (Sampled::default(), false),
         };
         let reset = ops.iter().any(|o| o == "!resetXformStack!");

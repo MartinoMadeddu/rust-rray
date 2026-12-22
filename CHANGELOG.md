@@ -12,6 +12,13 @@ a release moves it under its version (see
   the shutter blur, as deforming meshes do (every basis; widths, normals and
   UVs as at shutter open). Imago's moving curves blur with it.
 
+### Changed
+
+- USD is read by openusd 0.9, upstream's latest, through Imago's fork
+  (branch `xms`: upstream and one commit, a format a program registers once
+  read by every stage, so Imago's Alembic still opens here). Arrays come as
+  `vt::Array`; nothing Rray renders changed.
+
 ## [0.4.1] - 2026-12-17
 
 Eyes and anything else behind glass lit by the dim side of an HDRI.
